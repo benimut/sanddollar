@@ -47,16 +47,16 @@ test.describe('Sand Dollar 設定頁面功能 (Settings E2E)', () => {
     await expect(page.getByRole('heading', { name: '設定與資料維護' })).toBeVisible();
   });
 
-  test('2. 驗證資料備份與還原按鈕存在', async () => {
+  test('2. 驗證資料備份與匯入按鈕存在', async () => {
     // 驗證保留備份按鈕存在且顯示正確文字
     const exportBtn = page.locator('#btn-export-backup');
     await expect(exportBtn).toBeVisible();
     await expect(exportBtn).toContainText('匯出備份 (JSON)');
 
-    // 驗證一鍵還原按鈕存在且顯示正確文字
+    // 驗證匯入備份按鈕存在且顯示正確文字
     const restoreBtn = page.locator('#btn-restore-backup');
     await expect(restoreBtn).toBeVisible();
-    await expect(restoreBtn).toContainText('一鍵還原 (JSON)');
+    await expect(restoreBtn).toContainText('匯入備份 (JSON)');
   });
 
   test('3. 驗證自訂項目管理 (分類、支付方式、收入來源、回饋來源)', async () => {

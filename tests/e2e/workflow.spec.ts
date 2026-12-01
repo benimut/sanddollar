@@ -323,7 +323,7 @@ test.describe('Sand Dollar 端對端核心業務流程 (E2E Workflow)', () => {
     await expect(barCanvas).toBeVisible();
   });
 
-  test('5. 備份與還原：驗證 JSON 備份完整匯出包含收入資料並成功一鍵還原', async () => {
+  test('5. 備份與合併匯入：驗證 JSON 匯出、重複去重預覽與預覽確認合併還原', async () => {
     // 1. 切換至底部導航「設定 (Settings)」分頁（對齊設定頁規格）
     const settingsTab = page.getByRole('navigation').getByRole('tab', { name: /設定/i });
     await settingsTab.click();
@@ -340,7 +340,7 @@ test.describe('Sand Dollar 端對端核心業務流程 (E2E Workflow)', () => {
     // 驗證下載檔案名稱結尾為 .json
     expect(download.suggestedFilename()).toMatch(/\.json$/i);
 
-    // 3. 儲存備份至本機暫存路徑以供還原測試
+    // 3. 儲存備份至本機暫存路徑以供匯入測試
     const tempBackupPath = path.join(os.tmpdir(), `test-backup-${Date.now()}.json`);
     await download.saveAs(tempBackupPath);
 
@@ -368,20 +368,43 @@ test.describe('Sand Dollar 端對端核心業務流程 (E2E Workflow)', () => {
       expect(backupData.data.expenses.length).toBeGreaterThanOrEqual(2);
       expect(backupData.data.incomes.length).toBeGreaterThanOrEqual(2);
 
-      // 5. 執行一鍵還原：將檔案上傳至檔案選擇器
       const fileInput = page.locator('#backup-file-input');
+      const previewDialog = page.getByTestId('backup-import-dialog');
+
+      // 5. 直接匯入剛匯出的備份檔：應先彈出預覽視窗並偵測到全部皆已存在（0 筆新增，確認按鈕停用）
       await fileInput.setInputFiles(tempBackupPath);
+      await expect(previewDialog).toBeVisible({ timeout: 5000 });
+      await expect(previewDialog.getByTestId('backup-preview-empty-notice')).toBeVisible();
+      await expect(previewDialog.locator('#btn-confirm-backup-import')).toBeDisabled();
+      await previewDialog.locator('#btn-cancel-backup-import').click();
+      await expect(previewDialog).toBeHidden();
 
-      // 6. 驗證還原成功提示橫幅
-      const successBanner = page.getByText(/還原成功！已匯入/i);
+      // 6. 透過設定頁「清除所有資料」清空資料庫，模擬全新裝置或空白環境
+      await page.locator('#btn-clear-all-data').click();
+      await page.locator('#btn-confirm-clear-1').click();
+      await page.locator('#btn-confirm-clear-2').click();
+      await expect(page.locator('#clear-success-message')).toBeVisible({ timeout: 5000 });
+
+      // 7. 再次選擇備份檔：預覽視窗應清楚列出將加入的支出與收入內容，點擊確認後才寫入
+      await fileInput.setInputFiles(tempBackupPath);
+      await expect(previewDialog).toBeVisible({ timeout: 5000 });
+      await expect(previewDialog.getByTestId('backup-preview-expenses')).toContainText('支出記錄（將新增 2 筆）');
+      await expect(previewDialog.getByTestId('backup-preview-incomes')).toContainText('收入記錄（將新增 2 筆）');
+      await expect(previewDialog.locator('#btn-confirm-backup-import')).toBeEnabled();
+      await previewDialog.locator('#btn-confirm-backup-import').click();
+      await expect(previewDialog).toBeHidden({ timeout: 5000 });
+
+      // 8. 驗證匯入成功提示橫幅
+      const successBanner = page.locator('#backup-status-message');
       await expect(successBanner).toBeVisible({ timeout: 5000 });
-      await expect(page.getByText(/支出\s*2\s*筆/i)).toBeVisible();
-      await expect(page.getByText(/收入\s*2\s*筆/i)).toBeVisible();
+      await expect(successBanner).toContainText(/匯入成功！已加入/);
+      await expect(successBanner).toContainText(/支出\s*2\s*筆/);
+      await expect(successBanner).toContainText(/收入\s*2\s*筆/);
 
-      // 7. 重新載入頁面，驗證 IndexedDB 資料持久性與完整性
+      // 9. 重新載入頁面，驗證 IndexedDB 資料持久性與完整性
       await page.reload();
 
-      // 8. 切換至「報表」頁籤，驗證還原後預設顯示百分比且切換金額後數據依然完整
+      // 10. 切換至「報表」頁籤，驗證合併還原後預設顯示百分比且切換金額後數據依然完整
       const reportTab = page.getByRole('navigation').getByRole('tab', { name: /報表/i });
       await reportTab.click();
 
