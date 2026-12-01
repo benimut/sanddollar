@@ -22,6 +22,7 @@ import {
   getRewards,
 } from '@/db';
 import type { ExpenseRecord, IncomeRecord, MonthlyReward } from '@/types';
+import { getCurrentMonthString } from '@/utils/date';
 import TransactionList from '@/components/TransactionList.vue';
 import App from '@/App.vue';
 
@@ -129,9 +130,9 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         await db.paymentMethods.add({ name: '現金', isDefault: true });
       }
 
-      // 1. 建立初始支出記錄
+      // 1. 建立初始支出記錄（使用當前月份避免跨月測試失效）
       const initialExpense: ExpenseRecord = {
-        date: '2026-11-10',
+        date: `${getCurrentMonthString()}-10`,
         merchant: '摩斯漢堡',
         paymentMethod: '現金',
         items: [
@@ -228,7 +229,7 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
       }
 
       const initialIncome: IncomeRecord = {
-        date: '2026-11-05',
+        date: `${getCurrentMonthString()}-05`,
         source: '舊公司外包',
         category: '兼職',
         amount: 8000,
@@ -1053,6 +1054,127 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         expect(content).toContain('全聯福利中心');
         expect(content).not.toContain('家樂福');
         expect(content).toContain('NT$ 120');
+      } finally {
+        cleanup();
+      }
+    });
+  });
+
+  describe('唯讀完整明細檢視與點擊商品查看價格趨勢聯動', () => {
+    it('點擊明細卡片應開啟唯讀完整明細彈窗顯示全部商品（超過3筆），且不觸發編輯事件', async () => {
+      await addExpense({
+        date: '2026-11-18',
+        merchant: '全聯福利中心',
+        paymentMethod: '信用卡',
+        invoiceNumber: 'AB-12345678',
+        invoiceRandomCode: '9988',
+        items: [
+          { id: 'i1', type: 'item', name: '鮮奶', category: '餐飲', quantity: 1, unitPrice: 92, subtotal: 92 },
+          { id: 'i2', type: 'item', name: '吐司', category: '餐飲', quantity: 1, unitPrice: 45, subtotal: 45 },
+          { id: 'i3', type: 'item', name: '雞蛋', category: '餐飲', quantity: 1, unitPrice: 68, subtotal: 68 },
+          { id: 'i4', type: 'item', name: '衛生紙', category: '生活', quantity: 1, unitPrice: 129, subtotal: 129 },
+          { id: 'i5', type: 'discount', name: '滿額折扣', category: '生活', quantity: 1, unitPrice: -20, subtotal: -20 },
+        ],
+        totalAmount: 314,
+        note: '週末補貨',
+        isForeign: false,
+        createdAt: 2000,
+        updatedAt: 2000,
+      });
+
+      const onEdit = vi.fn();
+      const { container, cleanup } = mountComponent(TransactionList, {
+        initialMonth: '2026-11',
+        onEdit,
+      });
+
+      try {
+        await flushAsync(100);
+
+        const card = container.querySelector('[data-testid="transaction-card"]') as HTMLElement;
+        expect(card).toBeTruthy();
+        card.click();
+        await flushAsync(50);
+
+        // 不應觸發編輯事件
+        expect(onEdit).not.toHaveBeenCalled();
+
+        // 唯讀彈窗應開啟並完整顯示第 4 項商品、折扣、發票號碼與備註
+        const modal = container.querySelector('[data-testid="transaction-detail-modal"]');
+        expect(modal).toBeTruthy();
+        expect(modal!.textContent).toContain('衛生紙');
+        expect(modal!.textContent).toContain('滿額折扣');
+        expect(modal!.textContent).toContain('AB-12345678');
+        expect(modal!.textContent).toContain('週末補貨');
+        expect(modal!.querySelectorAll('[data-testid="detail-product-item"]')).toHaveLength(4);
+        expect(modal!.querySelectorAll('[data-testid="detail-discount-item"]')).toHaveLength(1);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('在唯讀明細彈窗點擊商品品項，應開啟價格趨勢彈窗並呈現跨月份同商店同商品價格變化', async () => {
+      // 跨月份（10 月與 11 月）於同一商店購買同一商品
+      await addExpense({
+        date: '2026-10-05',
+        merchant: '全家便利商店',
+        paymentMethod: '現金',
+        items: [
+          { id: 'p1', type: 'item', name: '拿鐵咖啡', category: '餐飲', quantity: 1, unitPrice: 55, subtotal: 55 },
+        ],
+        totalAmount: 55,
+        isForeign: false,
+        createdAt: 1000,
+        updatedAt: 1000,
+      });
+
+      await addExpense({
+        date: '2026-11-20',
+        merchant: '全家便利商店',
+        paymentMethod: '現金',
+        items: [
+          { id: 'p2', type: 'item', name: '拿鐵咖啡', category: '餐飲', quantity: 1, unitPrice: 65, subtotal: 65 },
+        ],
+        totalAmount: 65,
+        isForeign: false,
+        createdAt: 2000,
+        updatedAt: 2000,
+      });
+
+      const { container, cleanup } = mountComponent(TransactionList, {
+        initialMonth: '2026-11',
+      });
+
+      try {
+        await flushAsync(100);
+
+        // 1. 點擊 11 月的消費卡片開啟唯讀明細
+        const card = container.querySelector('[data-testid="transaction-card"]') as HTMLElement;
+        card.click();
+        await flushAsync(50);
+
+        // 2. 點擊「拿鐵咖啡」品項開啟價格趨勢視窗
+        const productBtn = container.querySelector('[data-testid="detail-product-item"]') as HTMLButtonElement;
+        expect(productBtn).toBeTruthy();
+        productBtn.click();
+        await flushAsync(50);
+
+        // 3. 驗證價格趨勢視窗開啟且包含跨月份（10月 + 11月）兩筆歷史紀錄
+        const priceModal = container.querySelector('[data-testid="price-history-modal"]');
+        expect(priceModal).toBeTruthy();
+        expect(priceModal!.querySelector('[data-testid="selected-merchant-label"]')?.textContent?.trim()).toBe('全家便利商店');
+        expect(priceModal!.querySelector('[data-testid="selected-product-label"]')?.textContent?.trim()).toBe('拿鐵咖啡');
+        expect(priceModal!.querySelector('[data-testid="summary-latest-price"]')?.textContent).toContain('NT$ 65');
+        expect(priceModal!.querySelector('[data-testid="summary-min-price"]')?.textContent).toContain('NT$ 55');
+        expect(priceModal!.querySelectorAll('[data-testid="price-history-row"]')).toHaveLength(2);
+
+        // 4. 關閉價格趨勢視窗後應返回該筆唯讀明細彈窗
+        const closeBtn = priceModal!.querySelector('[data-testid="btn-close-price-history"]') as HTMLButtonElement;
+        closeBtn.click();
+        await flushAsync(50);
+
+        expect(container.querySelector('[data-testid="price-history-modal"]')).toBeNull();
+        expect(container.querySelector('[data-testid="transaction-detail-modal"]')).toBeTruthy();
       } finally {
         cleanup();
       }
