@@ -718,6 +718,76 @@ describe('投資市場資料 Worker 後端模組 (PR 5a 行為驗證)', () => {
       const bodyB = await resB.text();
       expect(bodyB).not.toContain(SAMPLE_JWT_KEY);
     });
+
+    it('網址正規化：傳入含 /rest/v1 或 /rest/v1/ 的專案網址時，getTrackedAssets() 發出單一 /rest/v1/market_tracked_assets 請求', async () => {
+      const candidateUrls = [
+        'https://demo.supabase.co/rest/v1',
+        'https://demo.supabase.co/rest/v1/',
+      ];
+
+      for (const rawUrl of candidateUrls) {
+        const recordedUrls: string[] = [];
+        const mockFetcher: typeof fetch = vi.fn(async (input) => {
+          const reqUrl =
+            typeof input === 'string'
+              ? input
+              : input instanceof URL
+                ? input.toString()
+                : input.url;
+          recordedUrls.push(reqUrl);
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        });
+
+        const client = createSupabaseClient({
+          url: rawUrl,
+          serviceRoleKey: SAMPLE_SECRET_KEY,
+          fetcher: mockFetcher,
+        });
+
+        await client.getTrackedAssets();
+
+        expect(recordedUrls).toHaveLength(1);
+        expect(recordedUrls[0].startsWith('https://demo.supabase.co/rest/v1/market_tracked_assets')).toBe(
+          true
+        );
+        expect(recordedUrls[0]).not.toContain('/rest/v1/rest/v1/');
+      }
+    });
+
+    it('網址正規化：傳入大寫路徑變體 /REST/V1/ 時，getTrackedAssets() 仍應正規化為單一小寫 /rest/v1/market_tracked_assets', async () => {
+      const recordedUrls: string[] = [];
+      const mockFetcher: typeof fetch = vi.fn(async (input) => {
+        const reqUrl =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        recordedUrls.push(reqUrl);
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      });
+
+      const client = createSupabaseClient({
+        url: 'https://demo.supabase.co/REST/V1/',
+        serviceRoleKey: SAMPLE_SECRET_KEY,
+        fetcher: mockFetcher,
+      });
+
+      await client.getTrackedAssets();
+
+      expect(recordedUrls).toHaveLength(1);
+      expect(recordedUrls[0].startsWith('https://demo.supabase.co/rest/v1/market_tracked_assets')).toBe(
+        true
+      );
+      expect(recordedUrls[0]).not.toContain('/rest/v1/rest/v1/');
+      expect(recordedUrls[0].toLowerCase()).not.toContain('/rest/v1/rest/v1/');
+    });
   });
 
   describe('2. 外部報價與匯率 Providers 降級機制 (providers.ts)', () => {
