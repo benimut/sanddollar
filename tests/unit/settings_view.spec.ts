@@ -160,7 +160,7 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       expect(tabText, '設定 Tab 不得再包含「備份」文字').not.toContain('備份');
     });
 
-    it('設定頁面完整保留既有的備份與還原功能 (#backup-file-input, #btn-restore-backup, 匯出備份按鈕)', async () => {
+    it('設定頁面具備備份匯出與合併匯入按鈕 (#backup-file-input, #btn-restore-backup, #btn-export-backup)', async () => {
       const { container, cleanup } = mountComponent(App);
       activeCleanups.push(cleanup);
       await flushAsync();
@@ -172,12 +172,13 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       settingsTab?.click();
       await flushAsync();
 
-      // 驗證必備備份還原 DOM 元素
+      // 驗證必備備份匯入 DOM 元素
       const backupFileInput = container.querySelector('#backup-file-input');
       expect(backupFileInput, '介面必須具備備份檔案選擇器 (#backup-file-input)').not.toBeNull();
 
       const restoreBackupBtn = container.querySelector('#btn-restore-backup');
-      expect(restoreBackupBtn, '介面必須具備一鍵還原按鈕 (#btn-restore-backup)').not.toBeNull();
+      expect(restoreBackupBtn, '介面必須具備匯入備份按鈕 (#btn-restore-backup)').not.toBeNull();
+      expect(restoreBackupBtn?.textContent).toContain('匯入備份 (JSON)');
 
       // 驗證匯出備份按鈕存在
       const allButtons = Array.from(container.querySelectorAll('button')) as HTMLButtonElement[];
@@ -187,7 +188,10 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       expect(exportBtn, '介面必須具備匯出備份按鈕').toBeDefined();
     });
 
-    it('測試還原訊息：還原成功時，介面訊息應包含「支付方式」、「收入來源」、「回饋來源」之筆數回饋', async () => {
+    it('選擇備份檔後先列出會加入的內容預覽（未寫入），取消不異動資料，確認後才合併寫入並顯示各類筆數', async () => {
+      // 預先存入一筆既有支付方式，確認合併匯入會保留不覆蓋
+      await db.paymentMethods.add({ name: '現金', isDefault: false, isPreferred: true });
+
       const SettingsViewComp = await loadSettingsViewComponent();
       const { container, cleanup } = mountComponent(SettingsViewComp);
       activeCleanups.push(cleanup);
@@ -196,8 +200,138 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       const backupFileInput = container.querySelector('#backup-file-input') as HTMLInputElement;
       expect(backupFileInput, '介面必須具備備份檔案選擇器 (#backup-file-input)').not.toBeNull();
 
-      // 構造備份 JSON 檔案內容，包含支付方式、收入來源、回饋來源
       const mockBackup = {
+        version: 1,
+        exportedAt: '2026-11-20T08:00:00.000Z',
+        data: {
+          expenses: [
+            {
+              date: '2026-11-18',
+              merchant: '星巴克',
+              paymentMethod: 'LINE Pay',
+              totalAmount: 165,
+              isForeign: false,
+              items: [
+                {
+                  id: 'i-1',
+                  type: 'item',
+                  name: '那堤',
+                  quantity: 1,
+                  unitPrice: 165,
+                  subtotal: 165,
+                  category: '餐飲',
+                },
+              ],
+              createdAt: 1763424000000,
+              updatedAt: 1763424000000,
+            },
+          ],
+          incomes: [
+            {
+              date: '2026-11-15',
+              source: '兼職外包',
+              category: '兼職',
+              amount: 12000,
+              isForeign: false,
+              createdAt: 1763164800000,
+              updatedAt: 1763164800000,
+            },
+          ],
+          rewards: [
+            {
+              yearMonth: '2026-11',
+              sourceName: 'LINE POINTS',
+              amount: 88,
+              createdAt: 1763251200000,
+            },
+          ],
+          categories: [{ name: '餐飲', type: 'expense', isDefault: true }],
+          paymentMethods: [
+            { name: '現金', isDefault: false }, // 與既有重複，應略過
+            { name: 'LINE Pay', isDefault: false },
+          ],
+          incomeSources: [{ name: '兼職外包', isDefault: false }],
+          rewardSources: [{ name: 'LINE POINTS', isDefault: false }],
+          merchants: [{ name: '星巴克', isDefault: false }],
+        },
+      };
+
+      const dispatchBackupFile = async (payloadObj: unknown, fileName = 'backup.json') => {
+        const file = new File([JSON.stringify(payloadObj)], fileName, { type: 'application/json' });
+        Object.defineProperty(backupFileInput, 'files', {
+          value: [file],
+          writable: true,
+          configurable: true,
+        });
+        backupFileInput.dispatchEvent(new Event('change'));
+        await flushAsync(100);
+      };
+
+      // 1. 選檔後應先彈出預覽視窗，此時尚未寫入資料庫
+      await dispatchBackupFile(mockBackup);
+
+      const dialog = container.querySelector('[data-testid="backup-import-dialog"]') as HTMLDialogElement;
+      expect(dialog, '應顯示備份預覽確認視窗').not.toBeNull();
+      expect(dialog.hasAttribute('open')).toBe(true);
+      expect(dialog.textContent).toContain('星巴克');
+      expect(dialog.textContent).toContain('兼職外包');
+      expect(dialog.textContent).toContain('LINE Pay');
+      expect(dialog.textContent).toContain('LINE POINTS');
+      expect(dialog.querySelector('[data-testid="backup-preview-total-add"]')?.textContent).toContain('8');
+      expect(dialog.querySelector('[data-testid="backup-preview-total-skip"]')?.textContent).toContain('1');
+
+      // 尚未點擊確認前，資料庫應維持原狀
+      expect(await db.expenses.count()).toBe(0);
+      expect(await db.paymentMethods.count()).toBe(1);
+
+      // 2. 點擊「取消」應關閉視窗且資料庫完全未寫入
+      const cancelBtn = dialog.querySelector('#btn-cancel-backup-import') as HTMLButtonElement;
+      cancelBtn.click();
+      await flushAsync(50);
+      expect(dialog.hasAttribute('open')).toBe(false);
+      expect(await db.expenses.count()).toBe(0);
+      expect(await db.paymentMethods.count()).toBe(1);
+
+      // 3. 再次選檔並點擊「確認加入」，此時才實際合併寫入資料庫
+      await dispatchBackupFile(mockBackup);
+      const confirmBtn = dialog.querySelector('#btn-confirm-backup-import') as HTMLButtonElement;
+      expect(confirmBtn.disabled).toBe(false);
+      confirmBtn.click();
+      await flushAsync(120);
+
+      expect(dialog.hasAttribute('open')).toBe(false);
+      expect(await db.expenses.count()).toBe(1);
+      expect(await db.incomes.count()).toBe(1);
+      expect(await db.rewards.count()).toBe(1);
+      // 原有「現金」保留，加上新併入的「LINE Pay」共 2 筆
+      expect((await db.paymentMethods.toArray()).map((m) => m.name)).toEqual(
+        expect.arrayContaining(['現金', 'LINE Pay'])
+      );
+
+      const statusEl = container.querySelector('#backup-status-message');
+      const statusText = statusEl?.textContent || '';
+      expect(statusText, '匯入成功訊息應包含「支付方式」筆數回饋').toContain('支付方式 1 筆');
+      expect(statusText, '匯入成功訊息應包含「收入來源」筆數回饋').toContain('收入來源 1 筆');
+      expect(statusText, '匯入成功訊息應包含「回饋來源」筆數回饋').toContain('回饋來源 1 筆');
+      expect(statusText, '匯入成功訊息應包含「店家」筆數回饋').toContain('店家 1 筆');
+      expect(statusText, '應提示略過的重複筆數').toContain('略過 1 筆');
+
+      // 4. 再次選取同一份備份檔：全部已存在，顯示無新項目提示且停用確認按鈕
+      await dispatchBackupFile(mockBackup);
+      expect(dialog.hasAttribute('open')).toBe(true);
+      expect(dialog.querySelector('[data-testid="backup-preview-empty-notice"]')).not.toBeNull();
+      const disabledConfirmBtn = dialog.querySelector('#btn-confirm-backup-import') as HTMLButtonElement;
+      expect(disabledConfirmBtn.disabled).toBe(true);
+    });
+
+    it('選擇含多筆單選預設項目 (isPreferred: true) 的異常備份檔時應直接報錯，不開啟預覽視窗', async () => {
+      const SettingsViewComp = await loadSettingsViewComponent();
+      const { container, cleanup } = mountComponent(SettingsViewComp);
+      activeCleanups.push(cleanup);
+      await flushAsync();
+
+      const backupFileInput = container.querySelector('#backup-file-input') as HTMLInputElement;
+      const invalidBackup = {
         version: 1,
         exportedAt: new Date().toISOString(),
         data: {
@@ -205,30 +339,28 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
           incomes: [],
           rewards: [],
           categories: [],
-          paymentMethods: [{ name: 'LINE Pay', isDefault: false }],
-          incomeSources: [{ name: '兼職外包', isDefault: false }],
-          rewardSources: [{ name: 'LINE POINTS', isDefault: false }],
+          paymentMethods: [
+            { name: '現金', isPreferred: true },
+            { name: '信用卡', isPreferred: true },
+          ],
         },
       };
 
-      const jsonStr = JSON.stringify(mockBackup);
-      const file = new File([jsonStr], 'backup.json', { type: 'application/json' });
-
+      const file = new File([JSON.stringify(invalidBackup)], 'invalid.json', { type: 'application/json' });
       Object.defineProperty(backupFileInput, 'files', {
         value: [file],
         writable: true,
         configurable: true,
       });
-
       backupFileInput.dispatchEvent(new Event('change'));
       await flushAsync(100);
 
-      const statusEl = container.querySelector('.border-teal-200, .bg-teal-50, #backup-status-message') || container;
-      const statusText = statusEl.textContent || '';
+      const dialog = container.querySelector('[data-testid="backup-import-dialog"]') as HTMLDialogElement;
+      expect(dialog.hasAttribute('open')).toBe(false);
 
-      expect(statusText, '還原成功訊息應包含「支付方式」筆數回饋').toContain('支付方式');
-      expect(statusText, '還原成功訊息應包含「收入來源」筆數回饋').toContain('收入來源');
-      expect(statusText, '還原成功訊息應包含「回饋來源」筆數回饋').toContain('回饋來源');
+      const statusEl = container.querySelector('#backup-status-message');
+      expect(statusEl?.textContent).toMatch(/匯入失敗.*支付方式.*isPreferred/);
+      expect(await db.paymentMethods.count()).toBe(0);
     });
   });
 

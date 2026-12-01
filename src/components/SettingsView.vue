@@ -8,13 +8,14 @@
  * 2. 支付方式管理 (Payment Method CRUD)：支援自訂支付方式新增、編輯與刪除。
  * 3. 收入來源管理 (Income Source CRUD)：支援常用收入來源新增、編輯與刪除。
  * 4. 回饋來源管理 (Reward Source CRUD)：支援回饋來源名稱新增、編輯與刪除。
- * 5. 資料備份與還原：整合 exportBackupData 與 importBackupData，支援本機 JSON 檔案備份與一鍵覆寫還原。
+ * 5. 資料備份與還原：整合 exportBackupData、previewBackupImport 與 importBackupData，支援本機 JSON 備份匯出與預覽確認合併匯入。
  * 6. 危險操作區域：支援清空全庫資料 (clearAllDatabaseData)，具備嚴謹二次防呆警示機制。
  */
 
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import SettingsItemManager from './SettingsItemManager.vue';
 import BugReportModal from './BugReportModal.vue';
+import BackupImportModal from './BackupImportModal.vue';
 import {
   AI_INVOICE_MODELS,
   AI_MEDIA_RESOLUTION_OPTIONS,
@@ -52,7 +53,7 @@ import {
   togglePreferredMerchant,
   clearAllDatabaseData,
 } from '@/db';
-import { exportBackupData, importBackupData } from '@/utils/backup';
+import { exportBackupData, previewBackupImport, importBackupData } from '@/utils/backup';
 import { getTodayDateString } from '@/utils/date';
 import { sortByNameNaturally } from '@/utils/sort';
 import {
@@ -66,6 +67,7 @@ import type {
   IncomeSourceRecord,
   RewardSourceRecord,
   MerchantRecord,
+  BackupImportPreviewData,
 } from '@/types';
 
 // ==================== 1. 分類管理狀態 ====================
@@ -374,10 +376,22 @@ async function handleTogglePreferredMerchant(id: number) {
 // ==================== 5. 備份與還原管理 ====================
 /** 備份檔案輸入元素參照 (隱藏之 HTML 檔案選擇器) */
 const fileInputRef = ref<HTMLInputElement | null>(null);
-/** 備份或還原操作之狀態提示訊息 */
+/** 備份或匯入操作之狀態提示訊息 */
 const backupStatusMessage = ref('');
-/** 標記備份或還原是否發生錯誤之狀態布林值 */
+/** 標記備份或匯入是否發生錯誤之狀態布林值 */
 const isBackupError = ref(false);
+/** 是否開啟備份合併預覽確認視窗 */
+const isImportModalOpen = ref(false);
+/** 待確認匯入之原始 JSON 字串 */
+const pendingImportJson = ref('');
+/** 待確認匯入之檔案名稱 */
+const pendingImportFileName = ref('');
+/** 預覽計算出的合併新增項目與統計資訊 */
+const importPreviewData = ref<BackupImportPreviewData | null>(null);
+/** 是否正在執行備份寫入 */
+const isImportingBackup = ref(false);
+/** 預覽視窗確認寫入階段之錯誤訊息 */
+const importModalError = ref('');
 
 /**
  * 匯出本地備份檔案
@@ -416,7 +430,18 @@ function triggerFileInput() {
 }
 
 /**
- * 處理還原檔案選擇
+ * 清空預覽確認暫存狀態
+ */
+function resetPendingImportState() {
+  isImportModalOpen.value = false;
+  pendingImportJson.value = '';
+  pendingImportFileName.value = '';
+  importPreviewData.value = null;
+  importModalError.value = '';
+}
+
+/**
+ * 處理備份檔案選擇：先進行格式驗證與差異比對，開啟預覽確認視窗，確認後才寫入資料庫
  */
 async function handleFileChange(event: Event) {
   const target = event.target as HTMLInputElement;
@@ -427,19 +452,25 @@ async function handleFileChange(event: Event) {
   reader.onload = async (e) => {
     try {
       const content = e.target?.result as string;
-      const result = await importBackupData(content, 'overwrite');
+      const previewResult = await previewBackupImport(content);
 
-      if (result.success) {
-        backupStatusMessage.value = `還原成功！已匯入：支出 ${result.importedCount.expenses} 筆、收入 ${result.importedCount.incomes} 筆、回饋 ${result.importedCount.rewards} 筆、分類 ${result.importedCount.categories} 筆、支付方式 ${result.importedCount.paymentMethods ?? 0} 筆、收入來源 ${result.importedCount.incomeSources ?? 0} 筆、回饋來源 ${result.importedCount.rewardSources ?? 0} 筆、店家 ${result.importedCount.merchants ?? 0} 筆`;
+      if (previewResult.success && previewResult.preview) {
+        pendingImportJson.value = content;
+        pendingImportFileName.value = file.name;
+        importPreviewData.value = previewResult.preview;
+        importModalError.value = '';
+        backupStatusMessage.value = '';
         isBackupError.value = false;
-        await loadAllData();
+        isImportModalOpen.value = true;
       } else {
-        backupStatusMessage.value = `還原失敗：${result.error || '資料格式錯誤'}`;
+        resetPendingImportState();
+        backupStatusMessage.value = `匯入失敗：${previewResult.error || '資料格式錯誤'}`;
         isBackupError.value = true;
       }
     } catch (err: unknown) {
+      resetPendingImportState();
       const errorMessage = err instanceof Error ? err.message : String(err) || '檔案解析異常';
-      backupStatusMessage.value = `還原失敗：${errorMessage}`;
+      backupStatusMessage.value = `匯入失敗：${errorMessage}`;
       isBackupError.value = true;
     } finally {
       if (fileInputRef.value) {
@@ -449,6 +480,52 @@ async function handleFileChange(event: Event) {
   };
 
   reader.readAsText(file);
+}
+
+/**
+ * 取消匯入並關閉預覽視窗（不異動資料庫）
+ */
+function handleCancelImport() {
+  if (isImportingBackup.value) return;
+  resetPendingImportState();
+}
+
+/**
+ * 使用者確認預覽內容後，執行實際合併寫入資料庫
+ */
+async function handleConfirmImport() {
+  if (isImportingBackup.value || !pendingImportJson.value) return;
+
+  isImportingBackup.value = true;
+  importModalError.value = '';
+  try {
+    const result = await importBackupData(pendingImportJson.value);
+
+    if (result.success) {
+      const totalSkipped =
+        result.skippedCount.expenses +
+        result.skippedCount.incomes +
+        result.skippedCount.rewards +
+        result.skippedCount.categories +
+        result.skippedCount.paymentMethods +
+        result.skippedCount.incomeSources +
+        result.skippedCount.rewardSources +
+        result.skippedCount.merchants;
+
+      const skippedSuffix = totalSkipped > 0 ? `（已存在略過 ${totalSkipped} 筆）` : '';
+      backupStatusMessage.value = `匯入成功！已加入：支出 ${result.importedCount.expenses} 筆、收入 ${result.importedCount.incomes} 筆、回饋 ${result.importedCount.rewards} 筆、分類 ${result.importedCount.categories} 筆、支付方式 ${result.importedCount.paymentMethods} 筆、收入來源 ${result.importedCount.incomeSources} 筆、回饋來源 ${result.importedCount.rewardSources} 筆、店家 ${result.importedCount.merchants} 筆${skippedSuffix}`;
+      isBackupError.value = false;
+      resetPendingImportState();
+      await loadAllData();
+    } else {
+      importModalError.value = `匯入失敗：${result.error || '資料格式錯誤'}`;
+    }
+  } catch (err: unknown) {
+    const errorMessage = err instanceof Error ? err.message : String(err) || '寫入資料庫異常';
+    importModalError.value = `匯入失敗：${errorMessage}`;
+  } finally {
+    isImportingBackup.value = false;
+  }
 }
 
 // ==================== 6. 危險區域：清除所有資料 (二次同意) ====================
@@ -1059,7 +1136,9 @@ onUnmounted(() => {
         <span class="text-base">💾</span>
         <div>
           <h3 class="text-sm font-bold text-slate-700">資料備份與還原</h3>
-          <p class="text-xs text-slate-500">將記帳與各項設定匯出為 JSON，或由本機檔案還原</p>
+          <p class="text-xs text-slate-500">
+            將記帳與各項設定匯出為 JSON，或由本機檔案合併匯入（保留既有資料）
+          </p>
         </div>
       </div>
 
@@ -1075,7 +1154,7 @@ onUnmounted(() => {
           <span>匯出備份 (JSON)</span>
         </button>
 
-        <!-- 一鍵還原按鈕 -->
+        <!-- 匯入備份按鈕（合併預覽確認） -->
         <button
           id="btn-restore-backup"
           type="button"
@@ -1083,7 +1162,7 @@ onUnmounted(() => {
           @click="triggerFileInput"
         >
           <span>📂</span>
-          <span>一鍵還原 (JSON)</span>
+          <span>匯入備份 (JSON)</span>
         </button>
 
         <!-- 隱藏檔案選取器 -->
@@ -1100,6 +1179,7 @@ onUnmounted(() => {
       <!-- 備份狀態提示 -->
       <div
         v-if="backupStatusMessage"
+        id="backup-status-message"
         class="p-3 rounded-xl text-xs font-medium border"
         :class="isBackupError ? 'bg-rose-50 text-rose-700 border-rose-200' : 'bg-teal-50 text-teal-800 border-teal-200'"
       >
@@ -1261,6 +1341,17 @@ onUnmounted(() => {
     <BugReportModal
       :is-open="isBugReportModalOpen"
       @close="isBugReportModalOpen = false"
+    />
+
+    <!-- 備份合併匯入預覽確認視窗 -->
+    <BackupImportModal
+      :is-open="isImportModalOpen"
+      :file-name="pendingImportFileName"
+      :preview="importPreviewData"
+      :is-importing="isImportingBackup"
+      :error-message="importModalError"
+      @confirm="handleConfirmImport"
+      @cancel="handleCancelImport"
     />
   </div>
 </template>
