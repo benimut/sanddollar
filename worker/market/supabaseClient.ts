@@ -132,10 +132,23 @@ function extractSafeSupabaseErrorMessage(
 }
 
 /**
+ * 正規化 Supabase 專案根網址，確保後續組裝 `/rest/v1/{table}` 端點時不會重複出現路徑段。
+ * - 修剪前後空白並移除尾端所有 `/`
+ * - 反覆移除尾端 `/rest/v1`（不分大小寫）及其後殘留的 `/`，提供多次重複保護
+ */
+export function normalizeSupabaseBaseUrl(rawUrl: string): string {
+  let normalized = rawUrl.trim().replace(/\/+$/, '');
+  while (/\/rest\/v1$/i.test(normalized)) {
+    normalized = normalized.replace(/\/rest\/v1$/i, '').replace(/\/+$/, '');
+  }
+  return normalized;
+}
+
+/**
  * 建立以原生 fetch() 實作的輕量級 Supabase PostgREST 客戶端。
  */
 export function createSupabaseClient(options: CreateSupabaseClientOptions) {
-  const baseUrl = options.url.trim().replace(/\/+$/, '');
+  const baseUrl = normalizeSupabaseBaseUrl(options.url);
   const serviceRoleKey = options.serviceRoleKey.trim();
   const fetcher = options.fetcher ?? fetch;
   const authHeaders = buildSupabaseAuthHeaders(serviceRoleKey);
