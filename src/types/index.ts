@@ -248,31 +248,91 @@ export interface BackupDataPayload {
 }
 
 /**
+ * 備份各資料表筆數統計介面
+ */
+export interface BackupTableCounts {
+  /** 支出記錄筆數 */
+  expenses: number;
+  /** 收入記錄筆數 */
+  incomes: number;
+  /** 每月回饋記錄筆數 */
+  rewards: number;
+  /** 分類記錄筆數 */
+  categories: number;
+  /** 支付方式記錄筆數 */
+  paymentMethods: number;
+  /** 收入來源記錄筆數 */
+  incomeSources: number;
+  /** 回饋來源記錄筆數 */
+  rewardSources: number;
+  /** 店家記錄筆數 */
+  merchants: number;
+}
+
+/**
+ * 備份匯入預覽項目集合（僅包含與資料庫既有資料去重後實際將加入之項目）
+ */
+export interface BackupImportPreviewItems {
+  /** 將加入之支出記錄陣列 */
+  expenses: Omit<ExpenseRecord, 'id'>[];
+  /** 將加入之收入記錄陣列 */
+  incomes: Omit<IncomeRecord, 'id'>[];
+  /** 將加入之每月回饋記錄陣列 */
+  rewards: Omit<MonthlyReward, 'id'>[];
+  /** 將加入之分類記錄陣列 */
+  categories: Omit<CategoryRecord, 'id'>[];
+  /** 將加入之支付方式記錄陣列 */
+  paymentMethods: Omit<PaymentMethodRecord, 'id'>[];
+  /** 將加入之收入來源記錄陣列 */
+  incomeSources: Omit<IncomeSourceRecord, 'id'>[];
+  /** 將加入之回饋來源記錄陣列 */
+  rewardSources: Omit<RewardSourceRecord, 'id'>[];
+  /** 將加入之店家記錄陣列 */
+  merchants: Omit<MerchantRecord, 'id'>[];
+}
+
+/**
+ * 備份匯入預覽資料明細
+ */
+export interface BackupImportPreviewData {
+  /** 備份檔匯出時間戳記（若有） */
+  exportedAt?: string;
+  /** 實際會新增寫入資料庫的項目清單 */
+  toAdd: BackupImportPreviewItems;
+  /** 各資料表預計新增筆數 */
+  toAddCount: BackupTableCounts;
+  /** 各資料表因已存在而略過的筆數 */
+  skippedCount: BackupTableCounts;
+  /** 全部預計新增總筆數 */
+  totalToAdd: number;
+  /** 全部略過重複總筆數 */
+  totalSkipped: number;
+}
+
+/**
+ * 備份匯入預覽回傳結果介面
+ */
+export interface BackupImportPreviewResult {
+  /** 預覽解析與格式驗證是否成功 */
+  success: boolean;
+  /** 驗證通過後之合併預覽明細 */
+  preview?: BackupImportPreviewData;
+  /** 錯誤訊息字串（若驗證或解析失敗） */
+  error?: string;
+}
+
+/**
  * 匯入結果統計資訊介面
  */
 export interface ImportBackupResult {
   /** 是否匯入成功 */
   success: boolean;
-  /** 各資料表成功匯入的筆數統計物件 */
-  importedCount: {
-    /** 匯入之支出記錄筆數 */
-    expenses: number;
-    /** 匯入之收入記錄筆數 */
-    incomes: number;
-    /** 匯入之每月回饋記錄筆數 */
-    rewards: number;
-    /** 匯入之分類記錄筆數 */
-    categories: number;
-    /** 匯入之支付方式記錄筆數 */
-    paymentMethods: number;
-    /** 匯入之收入來源記錄筆數 */
-    incomeSources?: number;
-    /** 匯入之回饋來源記錄筆數 */
-    rewardSources?: number;
-    /** 匯入之店家記錄筆數 */
-    merchants?: number;
-  };
+  /** 各資料表實際新增寫入的筆數統計物件 */
+  importedCount: BackupTableCounts;
+  /** 各資料表因已存在而略過的筆數統計物件 */
+  skippedCount: BackupTableCounts;
   /** 錯誤訊息字串 (若失敗時提供具體失敗原因) */
   error?: string;
 }
+
 

@@ -6,10 +6,10 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { TrackerDatabase } from '@/db';
-import { exportBackupData, importBackupData } from '@/utils/backup';
+import { exportBackupData, previewBackupImport, importBackupData } from '@/utils/backup';
 import type { IncomeSourceRecord, RewardSourceRecord } from '@/types';
 
-describe('備份與還原工具層 - 收入來源與回饋來源擴充 (settings_backup.spec.ts)', () => {
+describe('備份與合併匯入工具層 - 收入來源與回饋來源擴充 (settings_backup.spec.ts)', () => {
   let testDb: TrackerDatabase;
 
   beforeEach(async () => {
@@ -23,6 +23,7 @@ describe('備份與還原工具層 - 收入來源與回饋來源擴充 (settings
     if (testDb.paymentMethods) await testDb.paymentMethods.clear();
     if (testDb.incomeSources) await testDb.incomeSources.clear();
     if (testDb.rewardSources) await testDb.rewardSources.clear();
+    if (testDb.merchants) await testDb.merchants.clear();
   });
 
   afterEach(async () => {
@@ -72,58 +73,13 @@ describe('備份與還原工具層 - 收入來源與回饋來源擴充 (settings
     });
   });
 
-  describe('還原測試 (importBackupData)', () => {
-    describe('覆寫模式 (overwrite)', () => {
-      it('應清空既有 incomeSources 與 rewardSources，並匯入備份中的新項目', async () => {
-        // 預先寫入既有舊資料
-        await testDb.incomeSources.add({ name: '舊薪資帳戶', isDefault: false });
-        await testDb.rewardSources.add({ name: '舊點數平台', isDefault: false });
-
-        const backupData = {
-          version: 1,
-          exportedAt: new Date().toISOString(),
-          data: {
-            expenses: [],
-            incomes: [],
-            rewards: [],
-            categories: [],
-            paymentMethods: [],
-            incomeSources: [
-              { name: '新公司薪資', isDefault: true },
-              { name: '股利發放', isDefault: false },
-            ],
-            rewardSources: [
-              { name: '玉山 Pi 點數', isDefault: true },
-              { name: 'LINE POINTS', isDefault: false },
-            ],
-          },
-        };
-
-        const result = await importBackupData(JSON.stringify(backupData), 'overwrite', testDb);
-
-        expect(result.success).toBe(true);
-
-        const currentIncomeSources = await testDb.incomeSources.toArray();
-        expect(currentIncomeSources).toHaveLength(2);
-        expect(currentIncomeSources.map((s) => s.name)).toEqual(
-          expect.arrayContaining(['新公司薪資', '股利發放'])
-        );
-        expect(currentIncomeSources.some((s) => s.name === '舊薪資帳戶')).toBe(false);
-
-        const currentRewardSources = await testDb.rewardSources.toArray();
-        expect(currentRewardSources).toHaveLength(2);
-        expect(currentRewardSources.map((s) => s.name)).toEqual(
-          expect.arrayContaining(['玉山 Pi 點數', 'LINE POINTS'])
-        );
-        expect(currentRewardSources.some((s) => s.name === '舊點數平台')).toBe(false);
-      });
-    });
-
-    describe('追加模式 (merge)', () => {
-      it('應保留既有記錄，並將新項目去重追加至 incomeSources 與 rewardSources（同名項目不重複新增）', async () => {
+  describe('合併匯入與預覽測試 (previewBackupImport / importBackupData)', () => {
+    describe('純合併去重 (merge)', () => {
+      it('應保留既有記錄，預覽與寫入皆僅將新項目去重追加至 incomeSources、rewardSources 與 merchants', async () => {
         // 預先寫入既有資料
-        await testDb.incomeSources.add({ name: '基本工資', isDefault: true });
-        await testDb.rewardSources.add({ name: '信用卡紅利', isDefault: true });
+        await testDb.incomeSources.add({ name: '基本工資', isDefault: true, isPreferred: true });
+        await testDb.rewardSources.add({ name: '信用卡紅利', isDefault: true, isPreferred: true });
+        await testDb.merchants.add({ name: '全家便利商店', isDefault: false, isPreferred: true });
 
         const backupData = {
           version: 1,
@@ -136,35 +92,72 @@ describe('備份與還原工具層 - 收入來源與回饋來源擴充 (settings
             paymentMethods: [],
             incomeSources: [
               { name: '基本工資', isDefault: true }, // 重複項目，不應新增
-              { name: '年終獎金', isDefault: false }, // 新項目，應追加
+              { name: '年終獎金', isDefault: false, isPreferred: true }, // 新項目，系統已有預設應轉非預設
             ],
             rewardSources: [
               { name: '信用卡紅利', isDefault: true }, // 重複項目，不應新增
               { name: '街口幣', isDefault: false }, // 新項目，應追加
             ],
+            merchants: [
+              { name: '全家便利商店', isDefault: false }, // 重複項目，不應新增
+              { name: '星巴克', isDefault: false, isPreferred: true }, // 新項目，保留常用狀態
+            ],
           },
         };
 
-        const result = await importBackupData(JSON.stringify(backupData), 'merge', testDb);
+        const jsonStr = JSON.stringify(backupData);
 
+        // 先驗證預覽內容準確且不寫入
+        const previewRes = await previewBackupImport(jsonStr, testDb);
+        expect(previewRes.success).toBe(true);
+        expect(previewRes.preview?.toAdd.incomeSources.map((s) => s.name)).toEqual(['年終獎金']);
+        expect(previewRes.preview?.toAdd.rewardSources.map((r) => r.name)).toEqual(['街口幣']);
+        expect(previewRes.preview?.toAdd.merchants.map((m) => m.name)).toEqual(['星巴克']);
+        expect(previewRes.preview?.skippedCount).toMatchObject({
+          incomeSources: 1,
+          rewardSources: 1,
+          merchants: 1,
+        });
+        expect(await testDb.incomeSources.count()).toBe(1);
+
+        // 確認後實際合併匯入
+        const result = await importBackupData(jsonStr, testDb);
         expect(result.success).toBe(true);
+        expect(result.importedCount).toMatchObject({
+          incomeSources: 1,
+          rewardSources: 1,
+          merchants: 1,
+        });
+        expect(result.skippedCount).toMatchObject({
+          incomeSources: 1,
+          rewardSources: 1,
+          merchants: 1,
+        });
 
         const currentIncomeSources = await testDb.incomeSources.toArray();
         expect(currentIncomeSources).toHaveLength(2);
         expect(currentIncomeSources.map((s) => s.name)).toEqual(
           expect.arrayContaining(['基本工資', '年終獎金'])
         );
+        expect(currentIncomeSources.filter((s) => s.isPreferred === true)).toHaveLength(1);
 
         const currentRewardSources = await testDb.rewardSources.toArray();
         expect(currentRewardSources).toHaveLength(2);
         expect(currentRewardSources.map((s) => s.name)).toEqual(
           expect.arrayContaining(['信用卡紅利', '街口幣'])
         );
+
+        const currentMerchants = await testDb.merchants.toArray();
+        expect(currentMerchants).toHaveLength(2);
+        expect(currentMerchants.filter((m) => m.isPreferred === true)).toHaveLength(2);
       });
     });
 
     describe('向下相容舊版備份測試', () => {
-      it('若備份 JSON 的 data 缺少 incomeSources 或 rewardSources，應正常還原成功（不報錯），缺少的表格維持安全相容處理', async () => {
+      it('若備份 JSON 的 data 缺少 incomeSources 或 rewardSources，應正常合併成功且不清空既有資料', async () => {
+        await testDb.incomeSources.add({ name: '既有薪資帳戶', isDefault: false });
+        await testDb.rewardSources.add({ name: '既有點數平台', isDefault: false });
+
         // 舊版備份格式完全不包含 incomeSources 與 rewardSources 欄位
         const legacyBackupData = {
           version: 1,
@@ -178,8 +171,11 @@ describe('備份與還原工具層 - 收入來源與回饋來源擴充 (settings
           },
         };
 
-        const result = await importBackupData(JSON.stringify(legacyBackupData), 'overwrite', testDb);
+        const result = await importBackupData(JSON.stringify(legacyBackupData), testDb);
         expect(result.success).toBe(true);
+        // 原有資料必須保留不被清空
+        expect((await testDb.incomeSources.toArray()).map((s) => s.name)).toContain('既有薪資帳戶');
+        expect((await testDb.rewardSources.toArray()).map((s) => s.name)).toContain('既有點數平台');
 
         // 僅缺少 incomeSources 但有 rewardSources
         const partialBackupWithoutIncomeSources = {
@@ -197,12 +193,13 @@ describe('備份與還原工具層 - 收入來源與回饋來源擴充 (settings
 
         const resultPartial1 = await importBackupData(
           JSON.stringify(partialBackupWithoutIncomeSources),
-          'overwrite',
           testDb
         );
         expect(resultPartial1.success).toBe(true);
         const rewardSourcesAfterPartial1 = await testDb.rewardSources.toArray();
-        expect(rewardSourcesAfterPartial1.map((s) => s.name)).toContain('LINE POINTS');
+        expect(rewardSourcesAfterPartial1.map((s) => s.name)).toEqual(
+          expect.arrayContaining(['既有點數平台', 'LINE POINTS'])
+        );
 
         // 僅缺少 rewardSources 但有 incomeSources
         const partialBackupWithoutRewardSources = {
@@ -220,12 +217,13 @@ describe('備份與還原工具層 - 收入來源與回饋來源擴充 (settings
 
         const resultPartial2 = await importBackupData(
           JSON.stringify(partialBackupWithoutRewardSources),
-          'overwrite',
           testDb
         );
         expect(resultPartial2.success).toBe(true);
         const incomeSourcesAfterPartial2 = await testDb.incomeSources.toArray();
-        expect(incomeSourcesAfterPartial2.map((s) => s.name)).toContain('兼職打工');
+        expect(incomeSourcesAfterPartial2.map((s) => s.name)).toEqual(
+          expect.arrayContaining(['既有薪資帳戶', '兼職打工'])
+        );
       });
     });
 
@@ -244,7 +242,7 @@ describe('備份與還原工具層 - 收入來源與回饋來源擴充 (settings
           },
         };
 
-        const result = await importBackupData(JSON.stringify(invalidData), 'overwrite', testDb);
+        const result = await importBackupData(JSON.stringify(invalidData), testDb);
 
         expect(result.success).toBe(false);
         expect(result.error).toBeDefined();
@@ -265,7 +263,7 @@ describe('備份與還原工具層 - 收入來源與回饋來源擴充 (settings
           },
         };
 
-        const result = await importBackupData(JSON.stringify(invalidData), 'overwrite', testDb);
+        const result = await importBackupData(JSON.stringify(invalidData), testDb);
 
         expect(result.success).toBe(false);
         expect(result.error).toBeDefined();
