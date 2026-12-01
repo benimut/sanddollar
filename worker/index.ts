@@ -8,7 +8,10 @@
  * 3. 依據前端設定頁選擇（模型、thinking_level、resolution）經白名單與相容性檢核後呼叫模型並回傳結構化 JSON 與效能遙測。
  * 4. 提供 GET /api/auth 檢查／完成 Cloudflare Access 認證；非 /api/* 路徑委派予 Workers Static Assets 託管 Vue SPA。
  * 5. 提供 POST /api/report-bug 端點，驗證錯誤回報請求並透過 GitHub REST API 自動建立 Issue。
+ * 6. 掛載 /api/market/* 公開市場行情快取 API 與每日 Cron 排程（委派予 worker/market/handlers）。
  */
+
+import { handleMarketRequest, runMarketCronSync } from './market/handlers';
 
 /** Cloudflare Worker 環境綁定與 Secret 介面 */
 interface Env {
@@ -22,6 +25,10 @@ interface Env {
   GITHUB_OWNER?: string;
   /** 目標 GitHub 倉庫名稱（預設為 sanddollar） */
   GITHUB_REPO?: string;
+  /** 透過 Cloudflare Worker Secret 注入之 Supabase 專案網址 */
+  SUPABASE_URL?: string;
+  /** 透過 Cloudflare Worker Secret 注入之 Supabase Service Role / Secret 金鑰 */
+  SUPABASE_SERVICE_ROLE_KEY?: string;
 }
 
 /** 支援之圖片 MIME 類型白名單 */
@@ -1523,10 +1530,25 @@ export default {
       return handleReportBug(request, env);
     }
 
+    if (url.pathname.startsWith('/api/market/')) {
+      return handleMarketRequest(request, env, url);
+    }
+
     if (url.pathname.startsWith('/api/')) {
       return jsonResponse({ error: '找不到對應的 API 路徑' }, 404);
     }
 
     return env.ASSETS.fetch(request);
+  },
+
+  /**
+   * Cloudflare Worker Cron 排程進入點（定時同步台股、美股、基金與匯率快取）
+   */
+  async scheduled(
+    controller: ScheduledController,
+    env: Env,
+    ctx: ExecutionContext
+  ): Promise<void> {
+    ctx.waitUntil(runMarketCronSync(controller.cron, env));
   },
 };
