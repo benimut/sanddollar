@@ -25,6 +25,8 @@ import {
 import { shiftMonth, getCurrentMonthString } from '@/utils/date';
 import { sortStringsNaturally, compareByDateAndCreatedDesc } from '@/utils/sort';
 import type { ExpenseRecord, IncomeRecord, MonthlyReward, TransactionEditTarget } from '@/types';
+import TransactionDetailModal from './TransactionDetailModal.vue';
+import PriceHistoryModal from './PriceHistoryModal.vue';
 
 const props = withDefaults(
   defineProps<{
@@ -61,6 +63,12 @@ const expenses = ref<ExpenseRecord[]>([]);
 const incomes = ref<IncomeRecord[]>([]);
 const rewards = ref<MonthlyReward[]>([]);
 const isLoading = ref(false);
+
+// 唯讀明細檢視與商品價格趨勢彈窗狀態
+const detailTarget = ref<TransactionEditTarget | null>(null);
+const isPriceHistoryOpen = ref(false);
+const priceHistoryMerchant = ref('');
+const priceHistoryProduct = ref('');
 
 /**
  * 載入所有資料庫記錄與分類、支付方式清單
@@ -305,6 +313,31 @@ function handleEdit(
 }
 
 /**
+ * 開啟單筆明細唯讀完整檢視彈窗（不進入編輯模式）
+ */
+function handleViewDetail(
+  type: 'expense' | 'income' | 'reward',
+  item: ExpenseRecord | IncomeRecord | MonthlyReward
+): void {
+  if (type === 'expense') {
+    detailTarget.value = { type: 'expense', data: item as ExpenseRecord };
+  } else if (type === 'income') {
+    detailTarget.value = { type: 'income', data: item as IncomeRecord };
+  } else {
+    detailTarget.value = { type: 'reward', data: item as MonthlyReward };
+  }
+}
+
+/**
+ * 從支出明細點擊商品品項時，開啟同商店同產品之價格趨勢圖表彈窗
+ */
+function handleOpenPriceHistory(payload: { merchant: string; productName: string }): void {
+  priceHistoryMerchant.value = payload.merchant;
+  priceHistoryProduct.value = payload.productName;
+  isPriceHistoryOpen.value = true;
+}
+
+/**
  * 統一明細列表渲染項目介面
  */
 interface DisplayTransactionItem {
@@ -516,8 +549,10 @@ function formatAmount(num: number): string {
       <div
         v-for="tx in displayTransactions"
         :key="tx.key"
-        class="bg-white rounded-xl p-3.5 border border-slate-100 border-l-4 shadow-sm flex items-center gap-3"
+        data-testid="transaction-card"
+        class="bg-white rounded-xl p-3.5 border border-slate-100 border-l-4 shadow-sm flex items-center gap-3 cursor-pointer hover:bg-slate-50/70 transition-colors"
         :class="tx.accentBorderClass"
+        @click="handleViewDetail(tx.type, tx.raw)"
       >
         <!-- 左側：商店/來源名稱（收入分類置於上方）、商品明細與備註 -->
         <div class="flex-1 min-w-0 space-y-1">
@@ -557,7 +592,7 @@ function formatAmount(num: number): string {
             class="btn-edit p-1.5 rounded-lg text-teal-600 hover:text-teal-800 hover:bg-teal-50 transition-colors"
             :aria-label="tx.editAriaLabel"
             title="編輯"
-            @click="handleEdit(tx.type, tx.raw)"
+            @click.stop="handleEdit(tx.type, tx.raw)"
           >
             <Pencil class="w-3.5 h-3.5" aria-hidden="true" />
           </button>
@@ -566,12 +601,29 @@ function formatAmount(num: number): string {
             class="btn-delete p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 transition-colors"
             :aria-label="tx.deleteAriaLabel"
             title="刪除"
-            @click="handleDelete(tx.type, tx.id)"
+            @click.stop="handleDelete(tx.type, tx.id)"
           >
             <Trash2 class="w-3.5 h-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>
     </div>
+
+    <!-- 單筆明細唯讀完整內容檢視彈窗 -->
+    <TransactionDetailModal
+      :is-open="Boolean(detailTarget) && !isPriceHistoryOpen"
+      :target="detailTarget"
+      @close="detailTarget = null"
+      @view-price-history="handleOpenPriceHistory"
+    />
+
+    <!-- 同一商店同一產品之價格變化圖表全螢幕彈窗 -->
+    <PriceHistoryModal
+      :is-open="isPriceHistoryOpen"
+      :expenses="expenses"
+      :initial-merchant="priceHistoryMerchant"
+      :initial-product-name="priceHistoryProduct"
+      @close="isPriceHistoryOpen = false"
+    />
   </div>
 </template>
