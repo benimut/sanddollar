@@ -4,7 +4,7 @@
  * @description Sanddollar 投資模組綜合績效報表與視覺化圖表檢視元件
  *
  * 核心業務職責：
- * 1. 帳戶與日期篩選：支援全部／單一投資帳戶切換、區間快選（本月／近3月／YTD／全部）與自訂起訖日期。
+ * 1. 帳戶與日期篩選：支援全部／單一投資帳戶切換、區間快選（本月／近 3 月／近 6 月／近 1 年／YTD／全部）與自訂起訖日期。
  * 2. 區間績效總覽卡片：呈現期末總資產、累積淨投入、各幣別現金餘額、已實現／未實現損益、配息、匯差、費用、總報酬率與 XIRR。
  * 3. 日線走勢與最大回撤圖表：整合 Chart.js LineController 繪製總資產與累積淨投入對比折線，並標示 Max Drawdown。
  * 4. 4 維度資產配置圖表：整合 Chart.js DoughnutController，支援「標的 / 類別 / 帳戶 / 幣別」即時切換。
@@ -64,13 +64,16 @@ Chart.register(
   Filler,
 );
 
+/** 損益漲跌配色方案型別：'green_up' / 'intl' 為綠賺紅賠，'red_up' / 'tw' 為紅賺綠賠 */
+type PnlScheme = 'green_up' | 'red_up' | 'intl' | 'tw';
+
 const props = withDefaults(
   defineProps<{
-    /** 損益漲跌配色慣例：'tw' 為台股紅漲綠跌（預設），'intl' 為國際綠漲紅跌 */
-    pnlScheme?: 'tw' | 'intl';
+    /** 損益漲跌配色慣例：預設 'green_up'（綠賺紅賠），同時支援 'intl'、'red_up' 與 'tw' */
+    pnlScheme?: PnlScheme;
   }>(),
   {
-    pnlScheme: 'tw',
+    pnlScheme: 'green_up',
   },
 );
 
@@ -91,7 +94,16 @@ const selectedAccountId = ref<string>('all');
 const todayStr = () => getTodayDateString();
 const startDate = ref<string>(`${todayStr().slice(0, 4)}-01-01`);
 const endDate = ref<string>(todayStr());
-const activeQuickRange = ref<'month' | '3m' | 'ytd' | 'all' | 'custom'>('all');
+type QuickRangeKey = 'month' | '3m' | '6m' | '1y' | 'ytd' | 'all';
+const QUICK_RANGE_OPTIONS: ReadonlyArray<{ key: QuickRangeKey; label: string }> = [
+  { key: 'month', label: '本月' },
+  { key: '3m', label: '近 3 月' },
+  { key: '6m', label: '近 6 月' },
+  { key: '1y', label: '近 1 年' },
+  { key: 'ytd', label: 'YTD' },
+  { key: 'all', label: '全部' },
+];
+const activeQuickRange = ref<QuickRangeKey | 'custom'>('all');
 
 /** 圓餅圖配置維度與長條圖分桶粒度 */
 type AllocationDimension = 'symbol' | 'assetClass' | 'account' | 'currency';
@@ -172,9 +184,9 @@ function resolveAllTimeBounds(): { minDate: string; maxDate: string } {
 }
 
 /**
- * 套用區間快選（本月 / 近3月 / YTD / 全部）
+ * 套用區間快選（本月 / 近 3 月 / 近 6 月 / 近 1 年 / YTD / 全部）
  */
-function applyQuickRange(range: 'month' | '3m' | 'ytd' | 'all'): void {
+function applyQuickRange(range: QuickRangeKey): void {
   activeQuickRange.value = range;
   const today = todayStr();
   const currentMonth = today.slice(0, 7);
@@ -183,8 +195,13 @@ function applyQuickRange(range: 'month' | '3m' | 'ytd' | 'all'): void {
     startDate.value = `${currentMonth}-01`;
     endDate.value = today;
   } else if (range === '3m') {
-    const threeMonthsStart = shiftMonth(currentMonth, -2);
-    startDate.value = `${threeMonthsStart}-01`;
+    startDate.value = `${shiftMonth(currentMonth, -2)}-01`;
+    endDate.value = today;
+  } else if (range === '6m') {
+    startDate.value = `${shiftMonth(currentMonth, -5)}-01`;
+    endDate.value = today;
+  } else if (range === '1y') {
+    startDate.value = `${shiftMonth(currentMonth, -11)}-01`;
     endDate.value = today;
   } else if (range === 'ytd') {
     startDate.value = `${today.slice(0, 4)}-01-01`;
@@ -193,6 +210,11 @@ function applyQuickRange(range: 'month' | '3m' | 'ytd' | 'all'): void {
     const bounds = resolveAllTimeBounds();
     startDate.value = bounds.minDate;
     endDate.value = bounds.maxDate;
+  }
+
+  // 若非初次載入且使用者手動點擊快選，立即重算報表確保數值同步更新
+  if (!isLoading.value) {
+    recomputeReport();
   }
 }
 
@@ -497,10 +519,13 @@ const sortedRankings = computed<SymbolRankingRow[]>(() => {
 // 顯示格式化與損益配色工具
 // ============================================================================
 
+/**
+ * 依據損益數值正負與當前配色方案回傳對應文字色階類別
+ */
 function getPnlColorClass(value: number): string {
-  if (Math.abs(value) <= 1e-8) return 'text-slate-600';
+  if (Math.abs(value) <= 1e-8) return 'text-slate-500';
   const isPositive = value > 0;
-  if (props.pnlScheme === 'tw') {
+  if (props.pnlScheme === 'red_up' || props.pnlScheme === 'tw') {
     return isPositive ? 'text-rose-600' : 'text-emerald-600';
   }
   return isPositive ? 'text-emerald-600' : 'text-rose-600';
@@ -615,52 +640,18 @@ onUnmounted(() => {
       <!-- 區間快選按鈕 -->
       <div class="flex flex-wrap items-center gap-1.5 text-xs">
         <button
+          v-for="opt in QUICK_RANGE_OPTIONS"
+          :key="opt.key"
           type="button"
           class="px-2.5 py-1 rounded-lg border font-medium transition-colors"
           :class="
-            activeQuickRange === 'month'
+            activeQuickRange === opt.key
               ? 'bg-teal-700 text-white border-teal-700'
               : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
           "
-          @click="applyQuickRange('month')"
+          @click="applyQuickRange(opt.key)"
         >
-          本月
-        </button>
-        <button
-          type="button"
-          class="px-2.5 py-1 rounded-lg border font-medium transition-colors"
-          :class="
-            activeQuickRange === '3m'
-              ? 'bg-teal-700 text-white border-teal-700'
-              : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-          "
-          @click="applyQuickRange('3m')"
-        >
-          近3月
-        </button>
-        <button
-          type="button"
-          class="px-2.5 py-1 rounded-lg border font-medium transition-colors"
-          :class="
-            activeQuickRange === 'ytd'
-              ? 'bg-teal-700 text-white border-teal-700'
-              : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-          "
-          @click="applyQuickRange('ytd')"
-        >
-          YTD
-        </button>
-        <button
-          type="button"
-          class="px-2.5 py-1 rounded-lg border font-medium transition-colors"
-          :class="
-            activeQuickRange === 'all'
-              ? 'bg-teal-700 text-white border-teal-700'
-              : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-          "
-          @click="applyQuickRange('all')"
-        >
-          全部
+          {{ opt.label }}
         </button>
       </div>
 
@@ -672,7 +663,7 @@ onUnmounted(() => {
           v-model="startDate"
           type="date"
           aria-label="報表開始日期"
-          class="border border-slate-200 rounded-lg px-2 py-1 text-xs bg-white text-slate-700"
+          class="border border-slate-200 rounded-lg px-2 py-1 text-xs bg-white text-slate-700 tabular-nums"
           @input="handleCustomDateChange"
           @change="handleCustomDateChange"
         />
@@ -682,7 +673,7 @@ onUnmounted(() => {
           v-model="endDate"
           type="date"
           aria-label="報表結束日期"
-          class="border border-slate-200 rounded-lg px-2 py-1 text-xs bg-white text-slate-700"
+          class="border border-slate-200 rounded-lg px-2 py-1 text-xs bg-white text-slate-700 tabular-nums"
           @input="handleCustomDateChange"
           @change="handleCustomDateChange"
         />
@@ -700,7 +691,7 @@ onUnmounted(() => {
     >
       <div class="flex items-center justify-between">
         <h3 class="text-base font-bold text-slate-800">區間績效總覽</h3>
-        <span class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
+        <span class="text-[11px] font-medium px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 tabular-nums">
           {{ startDate }} ~ {{ endDate }}
         </span>
       </div>
@@ -709,24 +700,24 @@ onUnmounted(() => {
       <div class="grid grid-cols-2 gap-3">
         <div class="bg-teal-50/60 rounded-xl p-3 border border-teal-100">
           <span class="block text-xs text-teal-700 font-medium mb-1">期末總資產</span>
-          <span class="text-lg font-extrabold text-teal-900">
+          <span class="text-lg font-extrabold text-teal-900 tabular-nums">
             NT$ {{ formatTwd(report.overview.totalAssetsTwd) }}
           </span>
         </div>
 
         <div class="bg-slate-50 rounded-xl p-3 border border-slate-200">
           <span class="block text-xs text-slate-500 font-medium mb-1">累積淨投入</span>
-          <span class="text-lg font-extrabold text-slate-800">
+          <span class="text-lg font-extrabold text-slate-800 tabular-nums">
             NT$ {{ formatTwd(report.overview.netCapitalTwd) }}
           </span>
         </div>
 
         <div class="bg-slate-50 rounded-xl p-3 border border-slate-100">
           <span class="block text-xs text-slate-500 font-medium mb-1">總報酬／報酬率</span>
-          <span class="text-base font-extrabold" :class="getPnlColorClass(report.overview.totalReturnTwd)">
+          <span class="text-base font-extrabold tabular-nums" :class="getPnlColorClass(report.overview.totalReturnTwd)">
             NT$ {{ formatSignedTwd(report.overview.totalReturnTwd) }}
           </span>
-          <span class="block text-xs font-semibold mt-0.5" :class="getPnlColorClass(report.overview.totalReturnTwd)">
+          <span class="block text-xs font-semibold mt-0.5 tabular-nums" :class="getPnlColorClass(report.overview.totalReturnTwd)">
             ({{ formatPercent(report.overview.totalReturnRate) }})
           </span>
         </div>
@@ -734,12 +725,12 @@ onUnmounted(() => {
         <div class="bg-slate-50 rounded-xl p-3 border border-slate-100">
           <span class="block text-xs text-slate-500 font-medium mb-1">年化報酬率 (XIRR)</span>
           <span
-            class="text-base font-extrabold"
+            class="text-base font-extrabold tabular-nums"
             :class="report.overview.xirr !== null ? getPnlColorClass(report.overview.xirr) : 'text-slate-500'"
           >
             {{ formatPercent(report.overview.xirr) }}
           </span>
-          <span class="block text-[11px] text-slate-400 mt-0.5">
+          <span class="block text-[11px] text-slate-400 mt-0.5 tabular-nums">
             持倉市值 NT$ {{ formatTwd(report.overview.totalMarketValueTwd) }}
           </span>
         </div>
@@ -749,28 +740,28 @@ onUnmounted(() => {
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-100 text-xs">
         <div class="p-2 rounded-lg bg-slate-50">
           <span class="block text-slate-500">未實現損益</span>
-          <span class="font-bold" :class="getPnlColorClass(report.overview.unrealizedPnlTwd)">
+          <span class="font-bold tabular-nums" :class="getPnlColorClass(report.overview.unrealizedPnlTwd)">
             NT$ {{ formatSignedTwd(report.overview.unrealizedPnlTwd) }}
           </span>
         </div>
         <div class="p-2 rounded-lg bg-slate-50">
           <span class="block text-slate-500">已實現價差</span>
-          <span class="font-bold" :class="getPnlColorClass(report.overview.realizedTradingPnlTwd)">
+          <span class="font-bold tabular-nums" :class="getPnlColorClass(report.overview.realizedTradingPnlTwd)">
             NT$ {{ formatSignedTwd(report.overview.realizedTradingPnlTwd) }}
           </span>
         </div>
         <div class="p-2 rounded-lg bg-slate-50">
           <span class="block text-slate-500">現金股利／配息</span>
-          <span class="font-bold" :class="getPnlColorClass(report.overview.dividendTwd)">
+          <span class="font-bold tabular-nums" :class="getPnlColorClass(report.overview.dividendTwd)">
             NT$ {{ formatSignedTwd(report.overview.dividendTwd) }}
           </span>
         </div>
         <div class="p-2 rounded-lg bg-slate-50">
           <span class="block text-slate-500">已實現匯差 / 費用</span>
-          <span class="font-bold" :class="getPnlColorClass(report.overview.realizedFxPnlTwd)">
+          <span class="font-bold tabular-nums" :class="getPnlColorClass(report.overview.realizedFxPnlTwd)">
             {{ formatSignedTwd(report.overview.realizedFxPnlTwd) }}
           </span>
-          <span class="text-slate-400"> / -{{ formatTwd(report.overview.totalFeesTwd) }}</span>
+          <span class="text-slate-400 tabular-nums"> / -{{ formatTwd(report.overview.totalFeesTwd) }}</span>
         </div>
       </div>
 
@@ -781,7 +772,7 @@ onUnmounted(() => {
       >
         <div class="flex items-center justify-between text-slate-500 font-medium">
           <span>可用現金明細</span>
-          <span>合計約當 NT$ {{ formatTwd(report.overview.totalCashTwd) }}</span>
+          <span class="tabular-nums">合計約當 NT$ {{ formatTwd(report.overview.totalCashTwd) }}</span>
         </div>
         <div class="flex flex-wrap gap-2">
           <span
@@ -790,8 +781,8 @@ onUnmounted(() => {
             class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700"
           >
             <span class="font-semibold">{{ cash.currency }}</span>
-            <span>{{ formatNumber(cash.balance, 2) }}</span>
-            <span v-if="cash.currency !== 'TWD'" class="text-[11px] text-slate-500">
+            <span class="tabular-nums">{{ formatNumber(cash.balance, 2) }}</span>
+            <span v-if="cash.currency !== 'TWD'" class="text-[11px] text-slate-500 tabular-nums">
               (約 NT$ {{ formatTwd(cash.twdEquivalent) }})
             </span>
           </span>
@@ -805,7 +796,7 @@ onUnmounted(() => {
         <h3 class="text-base font-bold text-slate-800">資產走勢與最大回撤</h3>
         <div
           v-if="report"
-          class="text-[11px] px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-100 text-amber-800 font-medium"
+          class="text-[11px] px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-100 text-amber-800 font-medium tabular-nums"
         >
           最大回撤：NT$ {{ formatTwd(report.dailySeries.maxDrawdownAmountTwd) }}
           ({{ formatPercent(report.dailySeries.maxDrawdownRate, false) }})
@@ -902,7 +893,7 @@ onUnmounted(() => {
             ></span>
             <span class="text-slate-700 truncate">{{ slice.label }}</span>
           </div>
-          <div class="text-right shrink-0">
+          <div class="text-right shrink-0 tabular-nums">
             <span class="font-semibold text-slate-800">NT$ {{ formatTwd(slice.amountTwd) }}</span>
             <span class="text-slate-500 ml-1.5">({{ (slice.ratio * 100).toFixed(1) }}%)</span>
           </div>
@@ -1043,7 +1034,7 @@ onUnmounted(() => {
                 </span>
               </div>
 
-              <div class="text-right shrink-0">
+              <div class="text-right shrink-0 tabular-nums">
                 <span class="text-sm font-extrabold" :class="getPnlColorClass(row.totalReturnTwd)">
                   NT$ {{ formatSignedTwd(row.totalReturnTwd) }}
                 </span>
@@ -1056,19 +1047,19 @@ onUnmounted(() => {
             <div class="grid grid-cols-4 gap-1.5 text-[11px] text-slate-600">
               <div>
                 <span class="block text-slate-400">交易 / 勝率</span>
-                <span class="font-medium">
+                <span class="font-medium tabular-nums">
                   {{ row.tradeCount }} 次 / {{ row.winRate !== null ? formatPercent(row.winRate, false) : '—' }}
                 </span>
               </div>
               <div>
                 <span class="block text-slate-400">已實現</span>
-                <span class="font-medium" :class="getPnlColorClass(row.realizedPnlTwd)">
+                <span class="font-medium tabular-nums" :class="getPnlColorClass(row.realizedPnlTwd)">
                   {{ formatSignedTwd(row.realizedPnlTwd) }}
                 </span>
               </div>
               <div>
                 <span class="block text-slate-400">配息 / 未實現</span>
-                <span class="font-medium">
+                <span class="font-medium tabular-nums">
                   {{ formatTwd(row.dividendTwd) }} /
                   <span :class="getPnlColorClass(row.unrealizedPnlTwd)">
                     {{ formatSignedTwd(row.unrealizedPnlTwd) }}
@@ -1077,7 +1068,7 @@ onUnmounted(() => {
               </div>
               <div class="text-right">
                 <span class="block text-slate-400">持有 / 費用</span>
-                <span class="font-medium">
+                <span class="font-medium tabular-nums">
                   {{ formatNumber(row.holdingQuantity) }} 股 · {{ formatTwd(row.totalFeesTwd) }}
                 </span>
               </div>
@@ -1099,11 +1090,11 @@ onUnmounted(() => {
               :key="lot.buyEventId"
               class="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-slate-50 border border-slate-100"
             >
-              <div>
+              <div class="tabular-nums">
                 <span class="font-medium text-slate-700">買進日 {{ lot.buyDate }}</span>
                 <span class="text-slate-400 ml-2">剩餘 {{ formatNumber(lot.remainingQuantity) }} 股</span>
               </div>
-              <div class="text-right text-slate-600">
+              <div class="text-right text-slate-600 tabular-nums">
                 <span>單位成本 {{ formatNumber(lot.unitCost) }} {{ lot.currency }}</span>
                 <span class="block text-[11px] text-slate-400">
                   剩餘台幣成本 NT$ {{ formatTwd(lot.remainingTwdCost) }}

@@ -9,6 +9,7 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createApp, nextTick } from 'vue';
 import { calculateXirr, generateInvestmentReport } from '@/investment/engine/reportEngine';
+import { replayLedger } from '@/investment/engine/ledgerEngine';
 import InvestmentReportView from '@/components/investment/InvestmentReportView.vue';
 import {
   investmentDb,
@@ -1213,5 +1214,381 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
     } finally {
       cleanup();
     }
+  });
+
+  it('預設盈虧配色必為「綠賺紅賠」（green_up / intl），並支援 green_up、red_up、intl 與 tw 切換', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-30T12:00:00+08:00'));
+
+    const mountWithScheme = async (pnlScheme?: string) => {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const app = createApp(
+        InvestmentReportView,
+        pnlScheme !== undefined ? { pnlScheme } : undefined,
+      );
+      app.mount(container);
+      await flushAsyncWork();
+
+      // 切換至「近3月」(2026-04-01 ~ 2026-06-30)，使畫面同時呈現正報酬 (+29,866) 與負已實現價差 (-2,094)
+      const threeMonthBtn = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('button'),
+      ).find((b) => b.textContent?.replace(/\s+/g, '') === '近3月');
+      expect(threeMonthBtn).toBeDefined();
+      threeMonthBtn!.click();
+      await flushAsyncWork();
+
+      const overviewCard = container.querySelector('[data-testid="inv-overview-card"]');
+      expect(overviewCard).not.toBeNull();
+
+      const spans = Array.from(overviewCard!.querySelectorAll('span'));
+      const positiveEl = spans.find((el) => el.textContent?.includes('+29,866'));
+      const negativeEl = spans.find((el) => el.textContent?.includes('-2,094'));
+      expect(positiveEl, '總覽卡片應顯示正數總報酬 +29,866').toBeDefined();
+      expect(negativeEl, '總覽卡片應顯示負數已實現價差 -2,094').toBeDefined();
+
+      return {
+        positiveEl: positiveEl!,
+        negativeEl: negativeEl!,
+        cleanup: () => {
+          app.unmount();
+          container.remove();
+        },
+      };
+    };
+
+    // 1. 未傳入 pnlScheme 時，預設必為綠賺紅賠
+    const defaultMount = await mountWithScheme();
+    try {
+      expect(defaultMount.positiveEl.classList.contains('text-emerald-600')).toBe(true);
+      expect(defaultMount.positiveEl.classList.contains('text-rose-600')).toBe(false);
+      expect(defaultMount.negativeEl.classList.contains('text-rose-600')).toBe(true);
+      expect(defaultMount.negativeEl.classList.contains('text-emerald-600')).toBe(false);
+    } finally {
+      defaultMount.cleanup();
+    }
+
+    // 2. 傳入 'green_up' 與 'intl' 時皆為綠賺紅賠
+    for (const scheme of ['green_up', 'intl']) {
+      const res = await mountWithScheme(scheme);
+      try {
+        expect(res.positiveEl.classList.contains('text-emerald-600')).toBe(true);
+        expect(res.positiveEl.classList.contains('text-rose-600')).toBe(false);
+        expect(res.negativeEl.classList.contains('text-rose-600')).toBe(true);
+        expect(res.negativeEl.classList.contains('text-emerald-600')).toBe(false);
+      } finally {
+        res.cleanup();
+      }
+    }
+
+    // 3. 傳入 'red_up' 與 'tw' 時皆為紅賺綠賠
+    for (const scheme of ['red_up', 'tw']) {
+      const res = await mountWithScheme(scheme);
+      try {
+        expect(res.positiveEl.classList.contains('text-rose-600')).toBe(true);
+        expect(res.positiveEl.classList.contains('text-emerald-600')).toBe(false);
+        expect(res.negativeEl.classList.contains('text-emerald-600')).toBe(true);
+        expect(res.negativeEl.classList.contains('text-rose-600')).toBe(false);
+      } finally {
+        res.cleanup();
+      }
+    }
+  });
+
+  it('區間快選必包含「近 6 月」與「近 1 年」按鈕，點擊後會更新起訖日期並重新計算報表數據', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-06-30T12:00:00+08:00'));
+
+    // 補充一個橫跨至 2025 年的帳戶與 2025-10-15 配息事件，區分近 6 月與近 1 年的報表數據
+    const extraAccountId = await addInvestmentAccount(
+      {
+        name: '歷史配息帳戶',
+        initialCapitalTwd: 50000,
+        initialCapitalDate: '2025-01-01',
+        createdAt: 500,
+        updatedAt: 500,
+      },
+      investmentDb,
+    );
+    await addInvestmentEvent(
+      {
+        accountId: extraAccountId,
+        date: '2025-10-15',
+        type: 'dividend',
+        currency: 'TWD',
+        symbol: '2330',
+        assetName: '台積電',
+        amount: 500,
+        createdAt: 501,
+        updatedAt: 501,
+      },
+      investmentDb,
+    );
+
+    const { container, cleanup } = mountInvestmentReportView();
+    await flushAsyncWork();
+
+    try {
+      const findButtonByNormalizedText = (target: string) =>
+        Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+          (b) => b.textContent?.replace(/\s+/g, '') === target,
+        );
+
+      const startInput = container.querySelector<HTMLInputElement>(
+        'input[type="date"][aria-label*="開始"], #inv-report-start-date',
+      );
+      const endInput = container.querySelector<HTMLInputElement>(
+        'input[type="date"][aria-label*="結束"], #inv-report-end-date',
+      );
+      expect(startInput).not.toBeNull();
+      expect(endInput).not.toBeNull();
+
+      const sixMonthBtn = findButtonByNormalizedText('近6月');
+      const oneYearBtn = findButtonByNormalizedText('近1年');
+      expect(sixMonthBtn, '畫面上應存在「近 6 月」快選按鈕').toBeDefined();
+      expect(oneYearBtn, '畫面上應存在「近 1 年」快選按鈕').toBeDefined();
+
+      // 先切換至「本月」（2026-06 無配息），確保後續快選確實觸發數據重算
+      const thisMonthBtn = findButtonByNormalizedText('本月');
+      expect(thisMonthBtn).toBeDefined();
+      thisMonthBtn!.click();
+      await flushAsyncWork();
+      expect(startInput!.value).toBe('2026-06-01');
+      expect((container.textContent ?? '').replace(/,/g, '')).not.toContain('+3100');
+
+      // 1. 點擊「近 6 月」：日期應涵蓋約半年（2025-12-30 ~ 2026-01-01 起至 2026-06-30），含 2026 年配息 3,100（不含 2025-10-15）
+      sixMonthBtn!.click();
+      await flushAsyncWork();
+      expect(endInput!.value).toBe('2026-06-30');
+      expect(startInput!.value >= '2025-12-30' && startInput!.value <= '2026-01-01').toBe(true);
+      const sixMonthText = (container.textContent ?? '').replace(/,/g, '');
+      expect(sixMonthText).toContain('+3100');
+      expect(sixMonthText).not.toContain('+3600');
+
+      // 2. 點擊「近 1 年」：日期應涵蓋約一年（2025-06-30 ~ 2025-07-01 起至 2026-06-30），納入 2025-10-15 配息使合計達 3,600
+      oneYearBtn!.click();
+      await flushAsyncWork();
+      expect(endInput!.value).toBe('2026-06-30');
+      expect(startInput!.value >= '2025-06-30' && startInput!.value <= '2025-07-01').toBe(true);
+      const oneYearText = (container.textContent ?? '').replace(/,/g, '');
+      expect(oneYearText).toContain('+3600');
+    } finally {
+      cleanup();
+    }
+  });
+});
+
+// ============================================================================
+// 8. reportEngine 日線模擬對齊 ledgerEngine 一致性驗證
+// ============================================================================
+describe('reportEngine - 日線模擬對齊 ledgerEngine 一致性驗證', () => {
+  it('手動指定批次 (allocationMode: "manual") 部分賣出後，無市價快照之日線應反映指定沖銷後的剩餘帳面成本（與 replayLedger 一致）', () => {
+    const accounts = [makeAccount(1, 100000, '2026-01-01', '個別辨認測試帳戶')];
+    const events: InvestmentEvent[] = [
+      // 批次 #1：較早買入之低成本 10 股 @ 500 (成本 5,000)
+      makeEvent(1, {
+        accountId: 1,
+        date: '2026-01-01',
+        type: 'buy',
+        currency: 'TWD',
+        symbol: '2330',
+        assetName: '台積電',
+        assetType: 'tw_stock',
+        quantity: 10,
+        unitPrice: 500,
+        fee: 0,
+      }),
+      // 批次 #2：較晚買入之高成本 10 股 @ 1,000 (成本 10,000)
+      makeEvent(2, {
+        accountId: 1,
+        date: '2026-01-02',
+        type: 'buy',
+        currency: 'TWD',
+        symbol: '2330',
+        assetName: '台積電',
+        assetType: 'tw_stock',
+        quantity: 10,
+        unitPrice: 1000,
+        fee: 0,
+      }),
+      // 2026-01-03 手動指定賣出高成本批次 #2 中的 6 股 @ 1,200 (收回現金 7,200；批次 #2 剩 4 股成本 4,000，批次 #1 仍剩 10 股成本 5,000)
+      makeEvent(3, {
+        accountId: 1,
+        date: '2026-01-03',
+        type: 'sell',
+        currency: 'TWD',
+        symbol: '2330',
+        assetName: '台積電',
+        assetType: 'tw_stock',
+        quantity: 6,
+        unitPrice: 1200,
+        fee: 0,
+        tax: 0,
+        allocationMode: 'manual',
+        lotAllocations: [{ buyEventId: 2, quantity: 6 }],
+      }),
+    ];
+
+    const report = generateInvestmentReport({
+      accounts,
+      events,
+      priceSnapshots: [],
+      startDate: '2026-01-01',
+      endDate: '2026-01-03',
+    });
+
+    // 每日日線在無市價快照時，其現金與持倉剩餘帳面成本須與 replayLedger 完全對齊
+    for (const point of report.dailySeries.points) {
+      const ledgerAtDay = replayLedger(
+        accounts,
+        events.filter((ev) => ev.date <= point.date),
+      );
+      const expectedCash = ledgerAtDay.accountStates[1].cashPools.TWD.balance;
+      const expectedCost = ledgerAtDay.holdings.reduce(
+        (sum, h) => sum + h.totalCostTwd,
+        0,
+      );
+      expect(point.cashTwd).toBeCloseTo(expectedCash, 6);
+      expect(point.marketValueTwd).toBeCloseTo(expectedCost, 6);
+      expect(point.totalAssetsTwd).toBeCloseTo(expectedCash + expectedCost, 6);
+    }
+
+    // 明確檢核 2026-01-03：剩餘成本應為 5,000 + 4,000 = 9,000（而非 FIFO 錯誤扣減後的 12,000）
+    const day3 = report.dailySeries.points.find((p) => p.date === '2026-01-03')!;
+    expect(day3.cashTwd).toBe(92200);
+    expect(day3.marketValueTwd).toBe(9000);
+    expect(day3.totalAssetsTwd).toBe(101200);
+  });
+
+  it('反分割畸零股退現 (reverse_split 附 amount) 時，對各批次原幣剩餘成本的沖減比例應與 replayLedger 完全一致', () => {
+    const accounts = [makeAccount(1, 0, '2026-01-01', '外幣反分割測試帳戶')];
+    const events: InvestmentEvent[] = [
+      // 2026-01-01：以 1 USD = 30 TWD 換匯並買進批次 #3（5 股 @ 100 USD -> 原幣成本 500 USD，台幣成本 15,000 TWD）
+      makeEvent(1, {
+        accountId: 1,
+        date: '2026-01-01',
+        type: 'deposit',
+        currency: 'TWD',
+        amount: 15000,
+      }),
+      makeEvent(2, {
+        accountId: 1,
+        date: '2026-01-01',
+        type: 'fx_exchange',
+        currency: 'TWD',
+        fromCurrency: 'TWD',
+        fromAmount: 15000,
+        toCurrency: 'USD',
+        toAmount: 500,
+      }),
+      makeEvent(3, {
+        accountId: 1,
+        date: '2026-01-01',
+        type: 'buy',
+        currency: 'USD',
+        symbol: 'XYZ',
+        assetName: 'XYZ Corp',
+        assetType: 'us_stock',
+        quantity: 5,
+        unitPrice: 100,
+        fee: 0,
+      }),
+      // 2026-01-02：以 1 USD = 40 TWD 換匯並買進批次 #6（10 股 @ 100 USD -> 原幣成本 1,000 USD，台幣成本 40,000 TWD）
+      makeEvent(4, {
+        accountId: 1,
+        date: '2026-01-02',
+        type: 'deposit',
+        currency: 'TWD',
+        amount: 40000,
+      }),
+      makeEvent(5, {
+        accountId: 1,
+        date: '2026-01-02',
+        type: 'fx_exchange',
+        currency: 'TWD',
+        fromCurrency: 'TWD',
+        fromAmount: 40000,
+        toCurrency: 'USD',
+        toAmount: 1000,
+      }),
+      makeEvent(6, {
+        accountId: 1,
+        date: '2026-01-02',
+        type: 'buy',
+        currency: 'USD',
+        symbol: 'XYZ',
+        assetName: 'XYZ Corp',
+        assetType: 'us_stock',
+        quantity: 10,
+        unitPrice: 100,
+        fee: 0,
+      }),
+      // 2026-01-03：4 合 1 反分割 + 畸零股退現 300 USD（佔總原幣成本 1,500 USD 之 20%）
+      // 兩批次應各自依原幣剩餘成本比例沖減 20%：#3 剩 12,000 TWD (1.25 股)，#6 剩 32,000 TWD (1.75 股)
+      makeEvent(7, {
+        accountId: 1,
+        date: '2026-01-03',
+        type: 'corporate_action',
+        currency: 'USD',
+        symbol: 'XYZ',
+        actionKind: 'reverse_split',
+        ratioNumerator: 1,
+        ratioDenominator: 4,
+        amount: 300,
+      }),
+      // 2026-01-04：手動賣出批次 #3 全部 1.25 股，藉此驗證個別批次在反分割後的剩餘成本亦與 replayLedger 一致
+      makeEvent(8, {
+        accountId: 1,
+        date: '2026-01-04',
+        type: 'sell',
+        currency: 'USD',
+        symbol: 'XYZ',
+        assetName: 'XYZ Corp',
+        assetType: 'us_stock',
+        quantity: 1.25,
+        unitPrice: 120,
+        fee: 0,
+        tax: 0,
+        allocationMode: 'manual',
+        lotAllocations: [{ buyEventId: 3, quantity: 1.25 }],
+      }),
+    ];
+
+    const fxSnapshots: MarketFxSnapshot[] = [
+      makeFx('USD', '2026-01-01', 30),
+      makeFx('USD', '2026-01-02', 40),
+    ];
+
+    const report = generateInvestmentReport({
+      accounts,
+      events,
+      priceSnapshots: [],
+      fxSnapshots,
+      startDate: '2026-01-01',
+      endDate: '2026-01-04',
+    });
+
+    for (const point of report.dailySeries.points) {
+      const ledgerAtDay = replayLedger(
+        accounts,
+        events.filter((ev) => ev.date <= point.date),
+        {
+          fxSnapshots: fxSnapshots.filter((f) => f.date <= point.date),
+        },
+      );
+      const expectedCostTwd = ledgerAtDay.holdings.reduce(
+        (sum, h) => sum + h.totalCostTwd,
+        0,
+      );
+      expect(point.marketValueTwd).toBeCloseTo(expectedCostTwd, 6);
+    }
+
+    // 2026-01-03 反分割後合計剩餘台幣成本應為 12,000 + 32,000 = 44,000
+    const day3 = report.dailySeries.points.find((p) => p.date === '2026-01-03')!;
+    expect(day3.marketValueTwd).toBeCloseTo(44000, 6);
+
+    // 2026-01-04 賣出批次 #3 後，剩餘批次 #6 之台幣成本應為 32,000
+    const day4 = report.dailySeries.points.find((p) => p.date === '2026-01-04')!;
+    expect(day4.marketValueTwd).toBeCloseTo(32000, 6);
   });
 });

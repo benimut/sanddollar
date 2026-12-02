@@ -22,6 +22,7 @@ import type {
   InvestmentCurrency,
   InvestmentEvent,
   LedgerReplayResult,
+  LotAllocationItem,
   MarketFxSnapshot,
   MarketPriceSnapshot,
   OpenLot,
@@ -554,7 +555,9 @@ export function calculateXirr(cashFlows: XirrCashFlow[]): number | null {
 // ============================================================================
 
 interface SimHoldingLotInfo {
-  quantity: number;
+  buyEventId: number;
+  remainingQuantity: number;
+  remainingCost: number;
   costTwd: number;
   currency: InvestmentCurrency;
   buyFxRate: number;
@@ -567,7 +570,7 @@ interface SimAccountState {
   activated: boolean;
   netCapitalTwd: number;
   cashPools: Record<string, CashPoolState>;
-  /** 各標的簡化持倉（按 FIFO 追蹤剩餘股數與台幣成本，用於日線無市價時備援與區間費率估算） */
+  /** 各標的持倉批次（支援個別辨認與 FIFO，與 ledgerEngine 完全對齊） */
   symbolLots: Record<string, SimHoldingLotInfo[]>;
 }
 
@@ -692,6 +695,49 @@ function creditSimPool(pool: CashPoolState, amount: number, twdCostToAdd: number
 }
 
 /**
+ * 非換匯情境（配息、賣股所得、畸零股退現）流入現金池：沿用現有均匯或 lastKnownAvgRate，不查閱外部匯率快照
+ */
+function creditSimPoolByKnownRate(pool: CashPoolState, amount: number): number {
+  if (amount <= 0) return 0;
+  const rate = getSimEffectiveRate(pool);
+  const twdAmount = amount * rate;
+  creditSimPool(pool, amount, twdAmount);
+  return twdAmount;
+}
+
+/**
+ * 檢查模擬帳戶特定幣別現金池餘額是否足以支應扣款
+ */
+function hasSimCashSufficient(
+  acc: SimAccountState,
+  currency: string,
+  requiredAmount: number,
+): boolean {
+  const pool = getSimPool(acc, currency);
+  return pool.balance + LEDGER_EPSILON >= requiredAmount;
+}
+
+/**
+ * 依 FIFO 原則計算模擬賣出批次分配清單
+ */
+function computeSimFifoAllocations(
+  availableLots: SimHoldingLotInfo[],
+  sellQuantity: number,
+): LotAllocationItem[] {
+  let remaining = sellQuantity;
+  const allocations: LotAllocationItem[] = [];
+  for (const lot of availableLots) {
+    if (remaining <= LEDGER_EPSILON) break;
+    const take = Math.min(lot.remainingQuantity, remaining);
+    if (take > LEDGER_EPSILON) {
+      allocations.push({ buyEventId: lot.buyEventId, quantity: take });
+      remaining -= take;
+    }
+  }
+  return allocations;
+}
+
+/**
  * 單筆事件在時間軸上的台幣費用與台幣現金流快照資訊
  */
 interface EventAnalyticsMeta {
@@ -768,9 +814,9 @@ function createTimelineSimulator(
   };
 
   /**
-   * 套用單筆投資事件至模擬狀態並回傳費用與流向中繼資訊
+   * 套用單筆投資事件至模擬狀態並回傳費用與流向中繼資訊（與 ledgerEngine.ts 規則完全對齊）
    */
-  const applyEvent = (event: InvestmentEvent): EventAnalyticsMeta => {
+  const applyEvent = (event: InvestmentEvent, fallbackId = 0): EventAnalyticsMeta => {
     activateAccountsUpTo(event.date);
 
     const acc = states[event.accountId];
@@ -803,7 +849,7 @@ function createTimelineSimulator(
     switch (event.type) {
       case 'deposit': {
         const amount = event.amount ?? 0;
-        if (event.currency === 'TWD' && amount > 0) {
+        if (event.currency === 'TWD' && Number.isFinite(amount) && amount > 0) {
           creditSimPool(getSimPool(acc, 'TWD'), amount, amount);
           acc.netCapitalTwd += amount;
         }
@@ -811,7 +857,13 @@ function createTimelineSimulator(
       }
       case 'withdraw': {
         const amount = event.amount ?? 0;
-        if (amount <= 0) break;
+        if (!Number.isFinite(amount) || amount <= 0 || fee < 0) break;
+        if (feeCurrency === event.currency) {
+          if (!hasSimCashSufficient(acc, event.currency, amount + fee)) break;
+        } else {
+          if (!hasSimCashSufficient(acc, event.currency, amount)) break;
+          if (fee > 0 && !hasSimCashSufficient(acc, feeCurrency, fee)) break;
+        }
         meta.feeTwd = computeEventFeesTwd();
 
         const pool = getSimPool(acc, event.currency);
@@ -829,9 +881,26 @@ function createTimelineSimulator(
         break;
       }
       case 'transfer': {
-        const target = event.targetAccountId !== undefined ? states[event.targetAccountId] : undefined;
+        const targetId = event.targetAccountId;
+        const target = targetId !== undefined ? states[targetId] : undefined;
         const amount = event.amount ?? 0;
-        if (!target || amount <= 0) break;
+        if (
+          !target ||
+          targetId === event.accountId ||
+          (event.toCurrency && event.toCurrency !== event.currency) ||
+          (event.fromCurrency && event.fromCurrency !== event.currency) ||
+          !Number.isFinite(amount) ||
+          amount <= 0 ||
+          fee < 0
+        ) {
+          break;
+        }
+        if (feeCurrency === event.currency) {
+          if (!hasSimCashSufficient(acc, event.currency, amount + fee)) break;
+        } else {
+          if (!hasSimCashSufficient(acc, event.currency, amount)) break;
+          if (fee > 0 && !hasSimCashSufficient(acc, feeCurrency, fee)) break;
+        }
         meta.feeTwd = computeEventFeesTwd();
 
         const transferredTwd = deductSimPool(getSimPool(acc, event.currency), amount);
@@ -842,12 +911,20 @@ function createTimelineSimulator(
       }
       case 'dividend': {
         const gross = event.amount ?? 0;
-        meta.feeTwd = computeEventFeesTwd();
+        if (!Number.isFinite(gross) || gross < 0 || fee < 0 || tax < 0) break;
         const net = feeCurrency === event.currency ? gross - fee - tax : gross - tax;
+        if (feeCurrency !== event.currency && fee > 0 && !hasSimCashSufficient(acc, feeCurrency, fee)) {
+          break;
+        }
+        if (net < 0 && !hasSimCashSufficient(acc, event.currency, Math.abs(net))) {
+          break;
+        }
+        meta.feeTwd = computeEventFeesTwd();
+
         const pool = getSimPool(acc, event.currency);
         if (net >= 0) {
-          const rate = resolveCurrencyRate(acc, event.currency, event.date);
-          creditSimPool(pool, net, net * rate);
+          // 非換匯入池：餘額為 0 時沿用 lastKnownAvgRate，與 ledgerEngine 完全一致
+          creditSimPoolByKnownRate(pool, net);
         } else {
           deductSimPool(pool, Math.abs(net));
         }
@@ -858,7 +935,29 @@ function createTimelineSimulator(
       }
       case 'fx_exchange': {
         const { fromCurrency, toCurrency, fromAmount = 0, toAmount = 0 } = event;
-        if (!fromCurrency || !toCurrency || fromAmount <= 0 || toAmount <= 0) break;
+        if (
+          !fromCurrency ||
+          !toCurrency ||
+          fromCurrency === toCurrency ||
+          !Number.isFinite(fromAmount) ||
+          !Number.isFinite(toAmount) ||
+          fromAmount <= 0 ||
+          toAmount <= 0 ||
+          fee < 0
+        ) {
+          break;
+        }
+        if (feeCurrency === fromCurrency) {
+          if (!hasSimCashSufficient(acc, fromCurrency, fromAmount + fee)) break;
+        } else {
+          if (!hasSimCashSufficient(acc, fromCurrency, fromAmount)) break;
+          if (fee > 0 && feeCurrency !== toCurrency && !hasSimCashSufficient(acc, feeCurrency, fee)) {
+            break;
+          }
+          if (fee > 0 && feeCurrency === toCurrency && toAmount < fee) {
+            if (!hasSimCashSufficient(acc, toCurrency, fee - toAmount)) break;
+          }
+        }
         meta.feeTwd = computeEventFeesTwd();
 
         const deductQty = feeCurrency === fromCurrency ? fromAmount + fee : fromAmount;
@@ -882,59 +981,98 @@ function createTimelineSimulator(
       }
       case 'corporate_action': {
         const { actionKind, symbol, ratioNumerator, ratioDenominator } = event;
-        if (!symbol || !ratioNumerator || !ratioDenominator || ratioNumerator <= 0 || ratioDenominator <= 0) {
+        if (
+          (actionKind !== 'split' && actionKind !== 'reverse_split') ||
+          !symbol ||
+          !ratioNumerator ||
+          !ratioDenominator ||
+          ratioNumerator <= 0 ||
+          ratioDenominator <= 0
+        ) {
           break;
         }
-        const lots = acc.symbolLots[symbol];
-        if (!lots || lots.length === 0) break;
+        const allLots = acc.symbolLots[symbol] ?? [];
+        const targetLots = allLots.filter((l) => l.remainingQuantity > LEDGER_EPSILON);
+        if (targetLots.length === 0) break;
         const ratio = ratioNumerator / ratioDenominator;
 
         if (actionKind === 'split') {
-          for (const lot of lots) lot.quantity *= ratio;
+          for (const lot of targetLots) lot.remainingQuantity *= ratio;
           break;
         }
-        if (actionKind === 'reverse_split') {
-          const cashInLieu = event.amount ?? 0;
-          if (cashInLieu <= 0) {
-            for (const lot of lots) lot.quantity *= ratio;
-            break;
-          }
-          const scaled = lots.map((l) => l.quantity * ratio);
-          const totalTheo = scaled.reduce((s, q) => s + q, 0);
-          const targetTotal = Math.floor(totalTheo + 1e-10);
-          let trim = Math.max(0, totalTheo - targetTotal);
-          lots.forEach((l, i) => {
-            l.quantity = scaled[i];
+
+        const cashInLieu = event.amount ?? 0;
+        if (cashInLieu < 0) break;
+
+        const scaled = targetLots.map((l) => l.remainingQuantity * ratio);
+        if (cashInLieu <= 0) {
+          targetLots.forEach((l, i) => {
+            l.remainingQuantity = scaled[i];
           });
-          for (let i = lots.length - 1; i >= 0 && trim > LEDGER_EPSILON; i -= 1) {
-            const cut = Math.min(lots[i].quantity, trim);
-            lots[i].quantity -= cut;
+          break;
+        }
+
+        const totalTheo = scaled.reduce((s, q) => s + q, 0);
+        const targetTotal = Math.floor(totalTheo + 1e-10);
+        let trim = Math.max(0, totalTheo - targetTotal);
+        targetLots.forEach((l, i) => {
+          l.remainingQuantity = scaled[i];
+        });
+        if (trim > LEDGER_EPSILON) {
+          for (let i = targetLots.length - 1; i >= 0 && trim > LEDGER_EPSILON; i -= 1) {
+            const cut = Math.min(targetLots[i].remainingQuantity, trim);
+            targetLots[i].remainingQuantity -= cut;
             trim -= cut;
-            if (lots[i].quantity <= LEDGER_EPSILON) lots[i].quantity = 0;
-          }
-          const totalCost = lots.reduce((s, l) => s + l.costTwd, 0);
-          const fxRate = resolveCurrencyRate(acc, event.currency, event.date);
-          const cashInLieuTwd = cashInLieu * fxRate;
-          if (totalCost > LEDGER_EPSILON) {
-            const ratioReduce = Math.min(1, cashInLieuTwd / totalCost);
-            for (const lot of lots) {
-              lot.costTwd = Math.max(0, lot.costTwd * (1 - ratioReduce));
+            if (targetLots[i].remainingQuantity <= LEDGER_EPSILON) {
+              targetLots[i].remainingQuantity = 0;
             }
           }
-          creditSimPool(getSimPool(acc, event.currency), cashInLieu, cashInLieuTwd);
         }
+
+        // 依各未沖銷批次「原幣剩餘成本比例」扣減原幣與台幣帳面成本（超過總原幣成本時才完全歸零）
+        const totalRemainingCost = targetLots.reduce((sum, l) => sum + l.remainingCost, 0);
+        const actualCostOffset = Math.min(totalRemainingCost, cashInLieu);
+
+        if (totalRemainingCost > LEDGER_EPSILON && actualCostOffset > 0) {
+          let remainingOffset = actualCostOffset;
+          targetLots.forEach((lot, idx) => {
+            const offsetForLot =
+              idx === targetLots.length - 1
+                ? Math.min(lot.remainingCost, remainingOffset)
+                : Math.min(
+                    lot.remainingCost,
+                    actualCostOffset * (lot.remainingCost / totalRemainingCost),
+                  );
+            const costRatio =
+              lot.remainingCost > LEDGER_EPSILON ? offsetForLot / lot.remainingCost : 0;
+            lot.remainingCost -= offsetForLot;
+            lot.costTwd = Math.max(0, lot.costTwd * (1 - costRatio));
+            remainingOffset -= offsetForLot;
+          });
+        }
+
+        creditSimPoolByKnownRate(getSimPool(acc, event.currency), cashInLieu);
+        acc.symbolLots[symbol] = allLots.filter((l) => l.remainingQuantity > LEDGER_EPSILON);
         break;
       }
       case 'buy': {
         const qty = event.quantity ?? 0;
         const unitPrice = event.unitPrice ?? 0;
-        if (!event.symbol || qty <= 0) break;
-        meta.feeTwd = computeEventFeesTwd();
-
+        if (!event.symbol || !Number.isFinite(qty) || qty <= 0 || unitPrice < 0 || fee < 0 || tax < 0) {
+          break;
+        }
         const principal = qty * unitPrice;
         const mainOut = feeCurrency === event.currency ? principal + fee + tax : principal + tax;
+        if (feeCurrency === event.currency) {
+          if (!hasSimCashSufficient(acc, event.currency, mainOut)) break;
+        } else {
+          if (!hasSimCashSufficient(acc, event.currency, mainOut)) break;
+          if (fee > 0 && !hasSimCashSufficient(acc, feeCurrency, fee)) break;
+        }
+        meta.feeTwd = computeEventFeesTwd();
+
         const mainPool = getSimPool(acc, event.currency);
-        const buyFxRate = resolveCurrencyRate(acc, event.currency, event.date);
+        const buyFxRate = getSimEffectiveRate(mainPool);
         const mainTwdOut = deductSimPool(mainPool, mainOut);
         let extraFeeTwd = 0;
         if (feeCurrency !== event.currency && fee > 0) {
@@ -945,7 +1083,9 @@ function createTimelineSimulator(
 
         const list = acc.symbolLots[event.symbol] ?? [];
         list.push({
-          quantity: qty,
+          buyEventId: event.id ?? fallbackId,
+          remainingQuantity: qty,
+          remainingCost: mainOut,
           costTwd: totalBuyTwd,
           currency: event.currency,
           buyFxRate,
@@ -956,33 +1096,89 @@ function createTimelineSimulator(
       case 'sell': {
         const qty = event.quantity ?? 0;
         const unitPrice = event.unitPrice ?? 0;
-        if (!event.symbol || qty <= 0) break;
-        meta.feeTwd = computeEventFeesTwd();
+        if (!event.symbol || !Number.isFinite(qty) || qty <= 0 || unitPrice < 0 || fee < 0 || tax < 0) {
+          break;
+        }
 
         const lots = acc.symbolLots[event.symbol] ?? [];
-        let remainingToSell = qty;
-        for (const lot of lots) {
-          if (remainingToSell <= LEDGER_EPSILON) break;
-          if (lot.quantity <= LEDGER_EPSILON) continue;
-          if (lot.quantity - remainingToSell <= LEDGER_EPSILON) {
-            remainingToSell = Math.max(0, remainingToSell - lot.quantity);
-            lot.quantity = 0;
-            lot.costTwd = 0;
-          } else {
-            const ratio = remainingToSell / lot.quantity;
-            lot.costTwd -= lot.costTwd * ratio;
-            lot.quantity -= remainingToSell;
-            remainingToSell = 0;
+        const availableLots = lots.filter((l) => l.remainingQuantity > LEDGER_EPSILON);
+        const totalAvailable = availableLots.reduce((sum, l) => sum + l.remainingQuantity, 0);
+        if (qty - totalAvailable > LEDGER_EPSILON) break;
+
+        const useManual =
+          event.allocationMode === 'manual' ||
+          (Array.isArray(event.lotAllocations) && event.lotAllocations.length > 0);
+
+        const lotMap = new Map(availableLots.map((l) => [l.buyEventId, l]));
+        let allocations: LotAllocationItem[];
+
+        if (useManual) {
+          const manualList = event.lotAllocations ?? [];
+          const requestedSum = manualList.reduce((sum, item) => sum + item.quantity, 0);
+          if (Math.abs(requestedSum - qty) > LEDGER_EPSILON) break;
+
+          const requestedByLot = new Map<number, number>();
+          let validManual = true;
+          for (const item of manualList) {
+            if (item.quantity <= 0) {
+              validManual = false;
+              break;
+            }
+            requestedByLot.set(
+              item.buyEventId,
+              (requestedByLot.get(item.buyEventId) ?? 0) + item.quantity,
+            );
           }
+          if (!validManual) break;
+
+          for (const [buyEventId, reqQty] of requestedByLot.entries()) {
+            const lot = lotMap.get(buyEventId);
+            const avail = lot?.remainingQuantity ?? 0;
+            if (!lot || reqQty - avail > LEDGER_EPSILON) {
+              validManual = false;
+              break;
+            }
+          }
+          if (!validManual) break;
+
+          allocations = manualList.map((item) => ({ ...item }));
+        } else {
+          allocations = computeSimFifoAllocations(availableLots, qty);
         }
-        acc.symbolLots[event.symbol] = lots.filter((l) => l.quantity > LEDGER_EPSILON);
 
         const gross = qty * unitPrice;
         const net = feeCurrency === event.currency ? gross - fee - tax : gross - tax;
+        if (net < 0 && !hasSimCashSufficient(acc, event.currency, Math.abs(net))) break;
+        if (feeCurrency !== event.currency && fee > 0 && !hasSimCashSufficient(acc, feeCurrency, fee)) {
+          break;
+        }
+
+        meta.feeTwd = computeEventFeesTwd();
+
+        // 依指定或 FIFO 批次執行沖銷與清倉尾差（1e-8）歸零
+        for (const alloc of allocations) {
+          const lot = lotMap.get(alloc.buyEventId);
+          if (!lot) continue;
+
+          if (lot.remainingQuantity - alloc.quantity <= LEDGER_EPSILON) {
+            lot.remainingQuantity = 0;
+            lot.remainingCost = 0;
+            lot.costTwd = 0;
+          } else {
+            const ratio = alloc.quantity / lot.remainingQuantity;
+            const takenCost = lot.remainingCost * ratio;
+            const takenTwdCost = lot.costTwd * ratio;
+            lot.remainingQuantity -= alloc.quantity;
+            lot.remainingCost -= takenCost;
+            lot.costTwd -= takenTwdCost;
+          }
+        }
+        acc.symbolLots[event.symbol] = lots.filter((l) => l.remainingQuantity > LEDGER_EPSILON);
+
         const pool = getSimPool(acc, event.currency);
         if (net >= 0) {
-          const rate = resolveCurrencyRate(acc, event.currency, event.date);
-          creditSimPool(pool, net, net * rate);
+          // 非換匯入池：餘額為 0 時沿用 lastKnownAvgRate，與 ledgerEngine 完全一致
+          creditSimPoolByKnownRate(pool, net);
         } else {
           deductSimPool(pool, Math.abs(net));
         }
@@ -1034,7 +1230,7 @@ function createTimelineSimulator(
       }
 
       for (const [symbol, lots] of Object.entries(acc.symbolLots)) {
-        const totalQty = lots.reduce((s, l) => s + l.quantity, 0);
+        const totalQty = lots.reduce((s, l) => s + l.remainingQuantity, 0);
         if (totalQty <= LEDGER_EPSILON) continue;
 
         const lotCurrency = lots[0].currency;
@@ -1354,11 +1550,15 @@ export function generateInvestmentReport(
   //    - 產生每日 LOCF 走勢與最大回撤
   const lookup = buildSnapshotLookup(pricesUpToEnd, fxUpToEnd);
   const simulator = createTimelineSimulator(validAccounts, lookup);
+  const eventFallbackIdMap = new Map<InvestmentEvent, number>();
+  eventsUpToEnd.forEach((ev, idx) => {
+    eventFallbackIdMap.set(ev, -(idx + 1));
+  });
 
   const eventMetas = new Map<InvestmentEvent, EventAnalyticsMeta>();
   const eventsBeforeStart = eventsUpToEnd.filter((ev) => ev.date < startDate);
   for (const ev of eventsBeforeStart) {
-    eventMetas.set(ev, simulator.applyEvent(ev));
+    eventMetas.set(ev, simulator.applyEvent(ev, eventFallbackIdMap.get(ev)));
   }
 
   // 在區間開始前若帳戶基準日早於 startDate，確保初始資金已啟用
@@ -1403,7 +1603,7 @@ export function generateInvestmentReport(
     const dayEvents = eventsInRangeByDate.get(date) ?? [];
 
     for (const ev of dayEvents) {
-      const meta = simulator.applyEvent(ev);
+      const meta = simulator.applyEvent(ev, eventFallbackIdMap.get(ev));
       eventMetas.set(ev, meta);
 
       const belongsToTarget = accountId === undefined || ev.accountId === accountId;
