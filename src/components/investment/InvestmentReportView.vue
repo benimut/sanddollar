@@ -40,7 +40,12 @@ import {
   type ReportPeriodBucket,
   type SymbolRankingRow,
 } from '@/investment/engine/reportEngine';
-import { getTodayDateString, shiftMonth } from '@/utils/date';
+import {
+  getTodayDateString,
+  shiftDateByMonths,
+  shiftDateByYears,
+  formatTradingViewDateTick,
+} from '@/utils/date';
 import { isBrowserOffline } from '@/utils/cloudflareApi';
 import { fetchMarketHistory } from '@/investment/utils/marketApi';
 import MarketPriceExplorer from './MarketPriceExplorer.vue';
@@ -123,7 +128,7 @@ const startDate = ref<string>(`${todayStr().slice(0, 4)}-01-01`);
 const endDate = ref<string>(todayStr());
 type QuickRangeKey = 'month' | '3m' | '6m' | '1y' | 'ytd' | 'all';
 const QUICK_RANGE_OPTIONS: ReadonlyArray<{ key: QuickRangeKey; label: string }> = [
-  { key: 'month', label: '本月' },
+  { key: 'month', label: '近 1 月' },
   { key: '3m', label: '近 3 月' },
   { key: '6m', label: '近 6 月' },
   { key: '1y', label: '近 1 年' },
@@ -211,34 +216,20 @@ function resolveAllTimeBounds(): { minDate: string; maxDate: string } {
 }
 
 /**
- * 將 YYYY-MM-DD 日期依指定年數偏移（符合 TradingView 1Y 定義：去年同月同日，遇閏年 2/29 自動退回 2/28）
- */
-function shiftDateByYears(dateStr: string, deltaYears: number): string {
-  const [yearStr, monthStr, dayStr] = dateStr.split('-');
-  const targetYear = Number(yearStr) + deltaYears;
-  const month = Number(monthStr);
-  const day = Number(dayStr);
-  const maxDay = new Date(Date.UTC(targetYear, month, 0)).getUTCDate();
-  const clampedDay = Math.min(day, maxDay);
-  return `${String(targetYear).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
-}
-
-/**
- * 套用區間快選（本月 / 近 3 月 / 近 6 月 / 近 1 年 / 今年 / 全部）
+ * 套用區間快選（近 1 月 / 近 3 月 / 近 6 月 / 近 1 年 / 今年 / 全部，皆對齊 TradingView 定義）
  */
 function applyQuickRange(range: QuickRangeKey): void {
   activeQuickRange.value = range;
   const today = todayStr();
-  const currentMonth = today.slice(0, 7);
 
   if (range === 'month') {
-    startDate.value = `${currentMonth}-01`;
+    startDate.value = shiftDateByMonths(today, -1);
     endDate.value = today;
   } else if (range === '3m') {
-    startDate.value = `${shiftMonth(currentMonth, -2)}-01`;
+    startDate.value = shiftDateByMonths(today, -3);
     endDate.value = today;
   } else if (range === '6m') {
-    startDate.value = `${shiftMonth(currentMonth, -5)}-01`;
+    startDate.value = shiftDateByMonths(today, -6);
     endDate.value = today;
   } else if (range === '1y') {
     startDate.value = shiftDateByYears(today, -1);
@@ -358,13 +349,13 @@ function renderLineChart(): void {
           ticks: {
             maxTicksLimit: 6,
             font: { size: 10 },
-            minRotation: 35,
-            maxRotation: 45,
+            minRotation: 0,
+            maxRotation: 0,
             autoSkip: true,
-            callback(_val, index) {
-              const dateStr = labels[index];
-              if (!dateStr || dateStr.length < 7) return dateStr ?? '';
-              return `${dateStr.slice(2, 4)}'${dateStr.slice(5, 7)}`;
+            autoSkipPadding: 16,
+            callback(val, tickIndex, ticks) {
+              const labelIdx = typeof val === 'number' ? val : Number(val);
+              return formatTradingViewDateTick(labels, labelIdx, tickIndex, ticks);
             },
           },
         },

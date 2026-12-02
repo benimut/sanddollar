@@ -70,3 +70,94 @@ export function shiftMonth(yearMonth: string, offset: number): string {
   const targetDate = new Date(year, month - 1 + offset, 1);
   return formatYearMonth(targetDate);
 }
+
+/**
+ * 依指定月數偏移 'YYYY-MM-DD' 日期（符合 TradingView 1M / 3M / 6M 定義）
+ * 若目標月份天數較少（例如 3/31 往回推 1 個月或閏年 2/29 推 12 個月），自動夾限至目標月底而不溢位至下月
+ *
+ * @param dateStr - 基準日期字串，格式為 'YYYY-MM-DD'
+ * @param deltaMonths - 月數位移量（例如 -1、-3、-6、-12）
+ * @returns 偏移後之 'YYYY-MM-DD' 日期字串
+ */
+export function shiftDateByMonths(dateStr: string, deltaMonths: number): string {
+  const parts = dateStr.trim().split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isInteger(n))) {
+    return dateStr;
+  }
+  const [year, month, day] = parts;
+  // 先將年月換算成 0-based 總月數，避免 Date.setMonth 因日數溢位跳月
+  const totalMonths = year * 12 + (month - 1) + deltaMonths;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = ((totalMonths % 12) + 12) % 12 + 1;
+  const maxDay = new Date(Date.UTC(targetYear, targetMonth, 0)).getUTCDate();
+  const clampedDay = Math.min(day, maxDay);
+
+  return `${String(targetYear).padStart(4, '0')}-${String(targetMonth).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+}
+
+/**
+ * 依指定年數偏移 'YYYY-MM-DD' 日期（符合 TradingView 1Y 定義，遇閏年 2/29 自動退回 2/28）
+ *
+ * @param dateStr - 基準日期字串，格式為 'YYYY-MM-DD'
+ * @param deltaYears - 年數位移量（例如 -1）
+ * @returns 偏移後之 'YYYY-MM-DD' 日期字串
+ */
+export function shiftDateByYears(dateStr: string, deltaYears: number): string {
+  return shiftDateByMonths(dateStr, deltaYears * 12);
+}
+
+/**
+ * 依據 TradingView 時間軸設計，將 Chart.js X 軸日期刻度轉換為水平極簡語境標籤
+ * - 區間 <= 62 天：顯示 'MM/DD'（例如 '12/01'）
+ * - 區間 > 62 天：跨年點顯示 'YYYY'（例如 '2026'）；跨年區間首個刻度顯示 "YY'MM"；其餘顯示 'M月'（例如 '3月'）
+ *
+ * @param labels - 圖表完整的 'YYYY-MM-DD' 日期標籤陣列
+ * @param labelIndex - 當前刻度對應於 labels 的索引
+ * @param tickPosition - 當前刻度在 Chart.js 已篩選 ticks 陣列中的位置
+ * @param ticks - Chart.js 傳入的已篩選刻度陣列
+ * @returns 簡短水平刻度文字
+ */
+export function formatTradingViewDateTick(
+  labels: ReadonlyArray<string>,
+  labelIndex: number,
+  tickPosition: number,
+  ticks?: ReadonlyArray<{ value: number }>,
+): string {
+  const dateStr = labels[labelIndex];
+  if (!dateStr || dateStr.length < 10) return dateStr ?? '';
+
+  const firstDate = labels[0];
+  const lastDate = labels[labels.length - 1];
+  const firstMs = Date.parse(firstDate);
+  const lastMs = Date.parse(lastDate);
+  const spanDays =
+    Number.isFinite(firstMs) && Number.isFinite(lastMs)
+      ? Math.max(0, Math.round((lastMs - firstMs) / 86_400_000))
+      : 0;
+
+  // 短區間（<= 62 天，約 2 個月內）：顯示 MM/DD
+  if (spanDays <= 62) {
+    return `${dateStr.slice(5, 7)}/${dateStr.slice(8, 10)}`;
+  }
+
+  const curYear = dateStr.slice(0, 4);
+  const curMonthNum = Number(dateStr.slice(5, 7));
+  const spansMultipleYears = firstDate.slice(0, 4) !== lastDate.slice(0, 4);
+
+  // 中長區間：與前一個顯示刻度跨年時顯示四位數年份 (YYYY)
+  if (tickPosition > 0 && ticks && ticks[tickPosition - 1]) {
+    const prevIdx = ticks[tickPosition - 1].value;
+    const prevDate = labels[prevIdx];
+    if (prevDate && prevDate.slice(0, 4) !== curYear) {
+      return curYear;
+    }
+  }
+
+  // 跨年區間的第一個刻度標示 YY'MM，方便辨識起始年份
+  if (tickPosition === 0 && spansMultipleYears) {
+    return `${curYear.slice(2, 4)}'${dateStr.slice(5, 7)}`;
+  }
+
+  return `${curMonthNum}月`;
+}
+
