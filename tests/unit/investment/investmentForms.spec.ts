@@ -1,0 +1,2452 @@
+/**
+ * @file investmentForms.spec.ts
+ * @description PR 3 投資記帳表單、跨帳本同步工具與投資明細管理（含批次重配與刪除保護）行為驗證測試套件
+ *
+ * 測試範圍：
+ * 1. src/investment/utils/dailySync.ts（跨帳本單向同步、更新與安全刪除）
+ * 2. src/components/investment/DailySyncSection.vue（預設關閉、分類初始必為空字串與驗證阻擋）
+ * 3. src/components/investment/LotAllocationPicker.vue & InvestmentTradeForm.vue（資金不足鎖定與引導、張/股切換、美股小數、賣出 FIFO/手動配對）
+ * 4. src/components/investment/InvestmentCashForm.vue（入金鎖定 TWD 同步支出、外幣出金台幣等值與同步收入、換匯損益預覽與 feeCurrency、跨帳戶同幣別轉帳防呆）
+ * 5. src/components/investment/InvestmentDividendForm.vue & InvestmentCorporateActionForm.vue（配息同步、公司行動僅支援分割/反分割且預覽股數與畸零股退現）
+ * 6. src/components/investment/InvestmentFormShell.vue（4 段頁籤、preset 預填、編輯既有事件與同步日常更新）
+ * 7. src/components/investment/InvestmentTransactionList.vue & LotReallocateModal.vue（多維篩選、批次重配阻擋、刪除負現金阻擋與跨帳本連動刪除確認）
+ */
+
+import 'fake-indexeddb/auto';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createApp, nextTick, type Component } from 'vue';
+import {
+  db,
+  TrackerDatabase,
+  clearAllDatabaseData,
+  getExpenses,
+  getIncomes,
+} from '@/db';
+import {
+  investmentDb,
+  clearAllInvestmentData,
+  addInvestmentAccount,
+  addInvestmentEvent,
+  getInvestmentEvents,
+} from '@/db/investmentDb';
+import type { InvestmentEvent, OpenLot, LotAllocationItem } from '@/types/investment';
+
+// 待實作模組（PR 3 公開契約）
+import {
+  syncInvestmentEventToDaily,
+  updateSyncedDailyRecord,
+  deleteSyncedDailyRecord,
+} from '@/investment/utils/dailySync';
+import DailySyncSection from '@/components/investment/DailySyncSection.vue';
+import LotAllocationPicker from '@/components/investment/LotAllocationPicker.vue';
+import InvestmentTradeForm from '@/components/investment/InvestmentTradeForm.vue';
+import InvestmentCashForm from '@/components/investment/InvestmentCashForm.vue';
+import InvestmentDividendForm from '@/components/investment/InvestmentDividendForm.vue';
+import InvestmentCorporateActionForm from '@/components/investment/InvestmentCorporateActionForm.vue';
+import InvestmentFormShell from '@/components/investment/InvestmentFormShell.vue';
+import InvestmentTransactionList from '@/components/investment/InvestmentTransactionList.vue';
+import LotReallocateModal from '@/components/investment/LotReallocateModal.vue';
+
+/** 擴充跨帳本同步欄位之投資事件型別（待併入 src/types/investment.ts） */
+type SyncedInvestmentEvent = InvestmentEvent & {
+  syncedDailyType?: 'expense' | 'income';
+  syncedDailyRecordId?: number;
+};
+
+// ============================================================================
+// 測試掛載與 DOM 互動輔助函式
+// ============================================================================
+
+interface MountResult {
+  app: ReturnType<typeof createApp>;
+  vm: unknown;
+  container: HTMLElement;
+  cleanup: () => void;
+}
+
+/** 掛載 Vue 元件至獨立容器 */
+function mountComponent(comp: Component, props: Record<string, unknown> = {}): MountResult {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const app = createApp(comp, props);
+  const vm = app.mount(container);
+
+  return {
+    app,
+    vm,
+    container,
+    cleanup: () => {
+      app.unmount();
+      container.remove();
+    },
+  };
+}
+
+/** 推進微任務與非同步 IndexedDB 讀寫完成 */
+async function flushAsync(ms = 60): Promise<void> {
+  await nextTick();
+  await new Promise((resolve) => setTimeout(resolve, ms));
+  await nextTick();
+}
+
+/** 依按鈕文字尋找按鈕（支援容器內與全域彈窗） */
+function findButtonByText(root: ParentNode, textOrRegex: string | RegExp): HTMLButtonElement | null {
+  const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('button'));
+  return (
+    buttons.find((btn) => {
+      const content = (btn.textContent ?? '').replace(/\s+/g, ' ').trim();
+      return typeof textOrRegex === 'string' ? content.includes(textOrRegex) : textOrRegex.test(content);
+    }) ?? null
+  );
+}
+
+/** 依多個關鍵字尋找最符合之控制項（label 文字、aria-label、placeholder 或 data-testid） */
+function findControlByLabel<T extends HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
+  root: ParentNode,
+  labelPattern: RegExp,
+  selector = 'input, select, textarea',
+): T | null {
+  // 1. 優先比對 <label> 文字對應之 for 屬性或內部表單控制項
+  const labels = Array.from(root.querySelectorAll('label'));
+  for (const label of labels) {
+    const labelText = (label.textContent ?? '').replace(/\s+/g, ' ').trim();
+    if (!labelPattern.test(labelText)) continue;
+
+    const forId = label.getAttribute('for');
+    if (forId) {
+      const target = root.querySelector<T>(`#${CSS.escape(forId)}`);
+      if (target) return target;
+    }
+
+    const inside = label.querySelector<T>(selector);
+    if (inside) return inside;
+
+    const parentField = label.parentElement;
+    if (parentField) {
+      const sibling = parentField.querySelector<T>(selector);
+      if (sibling) return sibling;
+    }
+  }
+
+  // 2. 次之比對 aria-label、placeholder、name、data-testid
+  const controls = Array.from(root.querySelectorAll<T>(selector));
+  return (
+    controls.find((el) => {
+      const candidates = [
+        el.getAttribute('aria-label') ?? '',
+        el.getAttribute('placeholder') ?? '',
+        el.getAttribute('name') ?? '',
+        el.getAttribute('data-testid') ?? '',
+        el.id ?? '',
+      ];
+      return candidates.some((text) => labelPattern.test(text));
+    }) ?? null
+  );
+}
+
+/** 設定輸入框值並派發 input 與 change 事件 */
+async function setInputValue(el: HTMLInputElement | HTMLTextAreaElement, value: string | number): Promise<void> {
+  el.value = String(value);
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  await flushAsync(20);
+}
+
+/** 設定下拉選單值並派發 change 事件 */
+async function setSelectValue(el: HTMLSelectElement, value: string): Promise<void> {
+  el.value = value;
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  await flushAsync(20);
+}
+
+/** 切換核取方塊至目標狀態 */
+async function setCheckboxChecked(el: HTMLInputElement, checked: boolean): Promise<void> {
+  if (el.checked !== checked) {
+    el.click();
+    await flushAsync(30);
+  }
+}
+
+/** 建立測試投資帳戶並回傳 ID */
+async function seedAccount(
+  name = '主交易帳戶',
+  initialCapitalTwd = 100000,
+  initialCapitalDate = '2026-01-01',
+): Promise<number> {
+  const now = Date.now();
+  return await addInvestmentAccount({
+    name,
+    initialCapitalTwd,
+    initialCapitalDate,
+    createdAt: now,
+    updatedAt: now,
+  });
+}
+
+/** 建立測試投資事件並回傳 ID */
+async function seedEvent(
+  event: Omit<SyncedInvestmentEvent, 'id' | 'createdAt' | 'updatedAt'> &
+    Partial<Pick<SyncedInvestmentEvent, 'createdAt' | 'updatedAt'>>,
+): Promise<number> {
+  const now = Date.now();
+  return await addInvestmentEvent({
+    createdAt: now,
+    updatedAt: now,
+    ...(event as Omit<InvestmentEvent, 'id'>),
+  });
+}
+
+/** 種入日常帳本測試用分類、支付方式與收入來源 */
+async function seedDailySettings(): Promise<void> {
+  await db.categories.bulkAdd([
+    { name: '餐飲', type: 'expense', isDefault: true, isPreferred: true },
+    { name: '投資', type: 'expense', isDefault: false, isPreferred: false },
+    { name: '其他', type: 'expense', isDefault: true, isPreferred: false },
+    { name: '薪資', type: 'income', isDefault: true, isPreferred: true },
+    { name: '投資', type: 'income', isDefault: false, isPreferred: false },
+    { name: '股利', type: 'income', isDefault: false, isPreferred: false },
+    { name: '其他', type: 'income', isDefault: true, isPreferred: false },
+  ]);
+  await db.paymentMethods.bulkAdd([
+    { name: '銀行轉帳', isDefault: false, isPreferred: true },
+    { name: '現金', isDefault: true, isPreferred: false },
+  ]);
+  await db.incomeSources.bulkAdd([
+    { name: '券商出金', isDefault: false, isPreferred: true },
+    { name: '現金股利', isDefault: false, isPreferred: false },
+  ]);
+}
+
+// ============================================================================
+// 測試套件主體
+// ============================================================================
+
+describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證', () => {
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    await clearAllInvestmentData(investmentDb);
+    await clearAllDatabaseData();
+    document.body.innerHTML = '';
+  });
+
+  afterEach(async () => {
+    document.body.innerHTML = '';
+    await clearAllInvestmentData(investmentDb);
+    await clearAllDatabaseData();
+  });
+
+  // ==========================================================================
+  // 1. 跨帳本單向同步工具 (src/investment/utils/dailySync.ts)
+  // ==========================================================================
+  describe('1. dailySync.ts 跨帳本單向同步工具契約', () => {
+    let isolatedDailyDb: TrackerDatabase;
+    let seq = 0;
+
+    beforeEach(async () => {
+      seq += 1;
+      isolatedDailyDb = new TrackerDatabase(`TestDailySyncDB_${seq}_${Date.now()}`);
+    });
+
+    afterEach(async () => {
+      await isolatedDailyDb.delete();
+    });
+
+    it('入金同步應建立日常支出 (expenses)，且支援傳入隔離之 dailyDb 不汙染全域 db', async () => {
+      const event: InvestmentEvent = {
+        id: 1,
+        accountId: 1,
+        date: '2026-03-05',
+        type: 'deposit',
+        currency: 'TWD',
+        amount: 50000,
+        note: '三月定期入金',
+        createdAt: 1000,
+        updatedAt: 1000,
+      };
+
+      const syncResult = await syncInvestmentEventToDaily(
+        event,
+        {
+          enabled: true,
+          category: '投資',
+          paymentMethod: '銀行轉帳',
+          accountName: '永豐證券',
+        },
+        isolatedDailyDb,
+      );
+
+      expect(syncResult).toBeDefined();
+      expect(syncResult?.syncedDailyType).toBe('expense');
+      expect(typeof syncResult?.syncedDailyRecordId).toBe('number');
+      expect(syncResult!.syncedDailyRecordId).toBeGreaterThan(0);
+
+      // 隔離資料庫應新增一筆日常支出
+      const expenses = await isolatedDailyDb.expenses.toArray();
+      expect(expenses).toHaveLength(1);
+      expect(expenses[0].id).toBe(syncResult!.syncedDailyRecordId);
+      expect(expenses[0].date).toBe('2026-03-05');
+      expect(expenses[0].totalAmount).toBe(50000);
+      expect(expenses[0].paymentMethod).toBe('銀行轉帳');
+      expect(expenses[0].items[0].category).toBe('投資');
+
+      // 全域日常資料庫不可被寫入
+      const globalExpenses = await getExpenses();
+      expect(globalExpenses).toHaveLength(0);
+    });
+
+    it('台幣出金與外幣出金同步應建立日常收入 (incomes)，外幣出金以 twdEquivalent 入帳', async () => {
+      const twdWithdraw: InvestmentEvent = {
+        id: 2,
+        accountId: 1,
+        date: '2026-03-10',
+        type: 'withdraw',
+        currency: 'TWD',
+        amount: 20000,
+        createdAt: 1001,
+        updatedAt: 1001,
+      };
+
+      const resTwd = await syncInvestmentEventToDaily(
+        twdWithdraw,
+        {
+          enabled: true,
+          category: '投資',
+          incomeSource: '券商出金',
+        },
+        isolatedDailyDb,
+      );
+
+      expect(resTwd?.syncedDailyType).toBe('income');
+
+      const usdWithdraw: InvestmentEvent = {
+        id: 3,
+        accountId: 1,
+        date: '2026-03-12',
+        type: 'withdraw',
+        currency: 'USD',
+        amount: 1000,
+        twdEquivalent: 32500,
+        createdAt: 1002,
+        updatedAt: 1002,
+      };
+
+      const resUsd = await syncInvestmentEventToDaily(
+        usdWithdraw,
+        {
+          enabled: true,
+          category: '投資',
+          incomeSource: '複委託出金',
+        },
+        isolatedDailyDb,
+      );
+
+      expect(resUsd?.syncedDailyType).toBe('income');
+
+      const incomes = await isolatedDailyDb.incomes.toArray();
+      expect(incomes).toHaveLength(2);
+      expect(incomes[0].amount).toBe(20000);
+      expect(incomes[0].category).toBe('投資');
+      expect(incomes[0].source).toBe('券商出金');
+
+      expect(incomes[1].amount).toBe(32500);
+      expect(incomes[1].category).toBe('投資');
+    });
+
+    it('配息同步應建立日常收入，並以實領淨額入帳', async () => {
+      const dividendEvent: InvestmentEvent = {
+        id: 4,
+        accountId: 1,
+        date: '2026-03-18',
+        type: 'dividend',
+        currency: 'TWD',
+        symbol: '0050',
+        amount: 4000,
+        fee: 10,
+        createdAt: 1003,
+        updatedAt: 1003,
+      };
+
+      const res = await syncInvestmentEventToDaily(
+        dividendEvent,
+        {
+          enabled: true,
+          category: '股利',
+          incomeSource: '現金股利',
+        },
+        isolatedDailyDb,
+      );
+
+      expect(res?.syncedDailyType).toBe('income');
+      const incomes = await isolatedDailyDb.incomes.toArray();
+      expect(incomes).toHaveLength(1);
+      expect(incomes[0].amount).toBe(3990);
+      expect(incomes[0].category).toBe('股利');
+      expect(incomes[0].source).toBe('現金股利');
+      expect(incomes[0].date).toBe('2026-03-18');
+    });
+
+    it('若 enabled: true 但 category 為空字串或空白，必須拋出錯誤且絕不預設分類寫入', async () => {
+      const event: InvestmentEvent = {
+        id: 5,
+        accountId: 1,
+        date: '2026-03-20',
+        type: 'deposit',
+        currency: 'TWD',
+        amount: 10000,
+        createdAt: 1004,
+        updatedAt: 1004,
+      };
+
+      await expect(
+        syncInvestmentEventToDaily(
+          event,
+          { enabled: true, category: '', paymentMethod: '銀行轉帳' },
+          isolatedDailyDb,
+        ),
+      ).rejects.toThrow();
+
+      await expect(
+        syncInvestmentEventToDaily(
+          event,
+          { enabled: true, category: '   ', paymentMethod: '銀行轉帳' },
+          isolatedDailyDb,
+        ),
+      ).rejects.toThrow();
+
+      expect(await isolatedDailyDb.expenses.toArray()).toHaveLength(0);
+      expect(await isolatedDailyDb.incomes.toArray()).toHaveLength(0);
+    });
+
+    it('若 enabled: false，不應寫入日常帳本', async () => {
+      const event: InvestmentEvent = {
+        id: 6,
+        accountId: 1,
+        date: '2026-03-21',
+        type: 'deposit',
+        currency: 'TWD',
+        amount: 10000,
+        createdAt: 1005,
+        updatedAt: 1005,
+      };
+
+      const result = await syncInvestmentEventToDaily(
+        event,
+        { enabled: false, category: '' },
+        isolatedDailyDb,
+      );
+
+      expect(result).toBeNull();
+      expect(await isolatedDailyDb.expenses.toArray()).toHaveLength(0);
+    });
+
+    it('updateSyncedDailyRecord 應可更新對應日常支出／收入；若日常端已被刪除則安全略過回傳 { status: "missing" }', async () => {
+      const depositEvent: InvestmentEvent = {
+        id: 7,
+        accountId: 1,
+        date: '2026-03-01',
+        type: 'deposit',
+        currency: 'TWD',
+        amount: 12000,
+        createdAt: 1006,
+        updatedAt: 1006,
+      };
+
+      const synced = await syncInvestmentEventToDaily(
+        depositEvent,
+        { enabled: true, category: '投資', paymentMethod: '銀行轉帳' },
+        isolatedDailyDb,
+      );
+      const recordId = synced!.syncedDailyRecordId;
+
+      // 正常更新存在之日常支出紀錄
+      const updateRes = await updateSyncedDailyRecord(
+        'expense',
+        recordId,
+        {
+          date: '2026-03-02',
+          amount: 18000,
+          category: '投資',
+          paymentMethod: '現金',
+          note: '修改入金金額',
+        },
+        isolatedDailyDb,
+      );
+
+      expect(updateRes).toMatchObject({ status: 'updated' });
+      const updatedExp = await isolatedDailyDb.expenses.get(recordId);
+      expect(updatedExp?.totalAmount).toBe(18000);
+      expect(updatedExp?.date).toBe('2026-03-02');
+      expect(updatedExp?.paymentMethod).toBe('現金');
+
+      // 模擬使用者從日常記帳手動刪除該紀錄
+      await isolatedDailyDb.expenses.delete(recordId);
+
+      // 再次更新已不存在的日常紀錄，絕不拋錯並回傳 { status: 'missing' }
+      const missingRes = await updateSyncedDailyRecord(
+        'expense',
+        recordId,
+        {
+          date: '2026-03-03',
+          amount: 20000,
+          category: '投資',
+        },
+        isolatedDailyDb,
+      );
+
+      expect(missingRes).toMatchObject({ status: 'missing' });
+    });
+
+    it('deleteSyncedDailyRecord 應可刪除對應日常紀錄；若已被刪除則安全略過回傳 { deleted: false }', async () => {
+      const withdrawEvent: InvestmentEvent = {
+        id: 8,
+        accountId: 1,
+        date: '2026-03-15',
+        type: 'withdraw',
+        currency: 'TWD',
+        amount: 8000,
+        createdAt: 1007,
+        updatedAt: 1007,
+      };
+
+      const synced = await syncInvestmentEventToDaily(
+        withdrawEvent,
+        { enabled: true, category: '投資', incomeSource: '券商出金' },
+        isolatedDailyDb,
+      );
+      const recordId = synced!.syncedDailyRecordId;
+
+      const delOk = await deleteSyncedDailyRecord('income', recordId, isolatedDailyDb);
+      expect(delOk).toMatchObject({ deleted: true });
+      expect(await isolatedDailyDb.incomes.get(recordId)).toBeUndefined();
+
+      // 重複刪除（紀錄已不存在）必須安全略過，絕不拋錯
+      const delMissing = await deleteSyncedDailyRecord('income', recordId, isolatedDailyDb);
+      expect(delMissing).toMatchObject({ deleted: false });
+    });
+  });
+
+  // ==========================================================================
+  // 2. DailySyncSection.vue 元件測試
+  // ==========================================================================
+  describe('2. DailySyncSection.vue 同步日常帳本設定區塊行為', () => {
+    it('預設應關閉開關；開啟後載入日常 db 選項，且分類初始值必為空字串 ""（絕不自動選預設或「其他」）', async () => {
+      await seedDailySettings();
+
+      const modelUpdates: Array<{ enabled: boolean; category: string; paymentMethod?: string }> = [];
+      const { container, cleanup } = mountComponent(DailySyncSection, {
+        syncType: 'expense',
+        modelValue: { enabled: false, category: '', paymentMethod: '' },
+        'onUpdate:modelValue': (val: { enabled: boolean; category: string; paymentMethod?: string }) => {
+          modelUpdates.push(val);
+        },
+      });
+
+      try {
+        await flushAsync();
+
+        // 預設應關閉開關
+        const toggle = container.querySelector<HTMLInputElement>('input[type="checkbox"]');
+        expect(toggle, '應包含同步開關 checkbox').not.toBeNull();
+        expect(toggle!.checked).toBe(false);
+
+        // 切換開啟同步
+        await setCheckboxChecked(toggle!, true);
+        await flushAsync(80);
+
+        // 尋找分類下拉選單
+        const categorySelect = findControlByLabel<HTMLSelectElement>(
+          container,
+          /分類|類別|category/i,
+          'select',
+        );
+        expect(categorySelect, '開啟同步後應顯示日常分類下拉選單').not.toBeNull();
+
+        // 應載入日常資料庫內的分類選項
+        const optionTexts = Array.from(categorySelect!.options).map((o) => o.textContent?.trim());
+        expect(optionTexts).toContain('餐飲');
+        expect(optionTexts).toContain('投資');
+        expect(optionTexts).toContain('其他');
+
+        // 最關鍵契約：分類初始值必為空字串 ''，即使 '餐飲' 標記為 isPreferred 也絕不可預選
+        expect(categorySelect!.value).toBe('');
+
+        // 支付方式應載入日常 db 中的支付方式選項
+        const paymentSelect = findControlByLabel<HTMLSelectElement>(
+          container,
+          /支付|付款|payment/i,
+          'select',
+        );
+        expect(paymentSelect, '支出同步應顯示支付方式選單').not.toBeNull();
+        const paymentOptionTexts = Array.from(paymentSelect!.options).map((o) =>
+          o.textContent?.trim(),
+        );
+        expect(paymentOptionTexts).toContain('銀行轉帳');
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('收入同步模式開啟後應載入收入分類與收入來源，未選分類時不可通過驗證', async () => {
+      await seedDailySettings();
+
+      const validStates: boolean[] = [];
+      let currentValue = { enabled: false, category: '', incomeSource: '' };
+
+      const { container, cleanup } = mountComponent(DailySyncSection, {
+        syncType: 'income',
+        modelValue: currentValue,
+        'onUpdate:modelValue': (val: typeof currentValue) => {
+          currentValue = val;
+        },
+        onValidationChange: (isValid: boolean) => {
+          validStates.push(isValid);
+        },
+      });
+
+      try {
+        await flushAsync();
+
+        const toggle = container.querySelector<HTMLInputElement>('input[type="checkbox"]');
+        await setCheckboxChecked(toggle!, true);
+        await flushAsync(80);
+
+        const categorySelect = findControlByLabel<HTMLSelectElement>(
+          container,
+          /分類|類別|category/i,
+          'select',
+        );
+        expect(categorySelect).not.toBeNull();
+        expect(categorySelect!.value).toBe('');
+
+        // 驗證未選分類時畫面顯示錯誤提示且 validationChange 為 false
+        expect(validStates[validStates.length - 1]).toBe(false);
+        expect(container.textContent).toMatch(/請選擇.*分類|分類.*必填/);
+
+        // 確認收入來源有載入
+        const sourceSelect = findControlByLabel<HTMLSelectElement>(
+          container,
+          /來源|source/i,
+          'select',
+        );
+        expect(sourceSelect).not.toBeNull();
+        const sourceOptions = Array.from(sourceSelect!.options).map((o) => o.textContent?.trim());
+        expect(sourceOptions).toContain('券商出金');
+
+        // 選擇分類「股利」後驗證應通過
+        await setSelectValue(categorySelect!, '股利');
+        await flushAsync(40);
+        expect(currentValue.category).toBe('股利');
+        expect(validStates[validStates.length - 1]).toBe(true);
+      } finally {
+        cleanup();
+      }
+    });
+  });
+
+  // ==========================================================================
+  // 3. LotAllocationPicker.vue & InvestmentTradeForm.vue 買賣交易測試
+  // ==========================================================================
+  describe('3. LotAllocationPicker.vue & InvestmentTradeForm.vue 買賣交易與批次選擇', () => {
+    it('買入時若總扣款（含手續費）超過當日帳戶可用餘額，應顯示缺口提示、鎖定儲存並提供觸發 goToCash 之引導按鈕', async () => {
+      const accountId = await seedAccount('台股帳戶', 10000, '2026-01-01');
+      const onGoToCash = vi.fn();
+
+      const { container, cleanup } = mountComponent(InvestmentTradeForm, {
+        initialAccountId: accountId,
+        onGoToCash,
+      });
+
+      try {
+        await flushAsync(80);
+
+        // 確保為買入模式（預設或點擊買入）
+        const buyBtn = findButtonByText(container, /^買入$|^買進$/);
+        if (buyBtn) {
+          buyBtn.click();
+          await flushAsync(30);
+        }
+
+        // 切換或確保單位為「股」
+        const shareUnitBtn = findButtonByText(container, /^股$/);
+        if (shareUnitBtn) {
+          shareUnitBtn.click();
+          await flushAsync(20);
+        }
+
+        const dateInput = findControlByLabel<HTMLInputElement>(container, /日期|date/i, 'input');
+        const symbolInput = findControlByLabel<HTMLInputElement>(container, /代號|標的|symbol/i, 'input');
+        const qtyInput = findControlByLabel<HTMLInputElement>(container, /數量|股數|張數|quantity/i, 'input');
+        const priceInput = findControlByLabel<HTMLInputElement>(container, /單價|價格|成交價|price/i, 'input');
+        const feeInput = findControlByLabel<HTMLInputElement>(container, /手續費|fee/i, 'input');
+
+        if (dateInput) await setInputValue(dateInput, '2026-03-01');
+        await setInputValue(symbolInput!, '2330');
+        await setInputValue(qtyInput!, '20');
+        await setInputValue(priceInput!, '500');
+        await setInputValue(feeInput!, '20');
+        await flushAsync(60);
+
+        // 總扣款 = 20 * 500 + 20 = 10020 > 可用餘額 10000，缺口 20
+        expect(container.textContent).toMatch(/不足|缺口/);
+        expect(container.textContent).toContain('20');
+
+        // 儲存應被鎖定（disabled 或點擊不會寫入資料庫）
+        const submitBtn = findButtonByText(container, /儲存|送出|確認買入|新增交易/);
+        expect(submitBtn, '應存在儲存按鈕').not.toBeNull();
+        if (!submitBtn!.disabled) {
+          submitBtn!.click();
+          await flushAsync(60);
+        } else {
+          expect(submitBtn!.disabled).toBe(true);
+        }
+        expect(await getInvestmentEvents()).toHaveLength(0);
+
+        // 應提供前往入金／資金異動的引導按鈕，點擊後觸發 goToCash emit
+        const goCashBtn = findButtonByText(container, /入金|資金異動|儲值|補資金/);
+        expect(goCashBtn, '資金不足時應提供引導至資金異動之按鈕').not.toBeNull();
+        goCashBtn!.click();
+        await flushAsync(30);
+        expect(onGoToCash).toHaveBeenCalledTimes(1);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('台股支援「張／股」切換（1 張 = 1000 股）；美股支援高精度小數（如 0.125 股）', async () => {
+      const accountId = await seedAccount('雙幣證券帳戶', 2000000, '2026-01-01');
+      // 透過換匯取得 1000 USD 供美股買入
+      await seedEvent({
+        accountId,
+        date: '2026-01-02',
+        type: 'fx_exchange',
+        currency: 'USD',
+        fromCurrency: 'TWD',
+        fromAmount: 32000,
+        toCurrency: 'USD',
+        toAmount: 1000,
+      });
+
+      // 測試 1：台股使用「張」單位（2 張 = 2000 股）
+      const mountTw = mountComponent(InvestmentTradeForm, {
+        initialAccountId: accountId,
+      });
+
+      try {
+        await flushAsync(80);
+
+        const assetTypeSelect = findControlByLabel<HTMLSelectElement>(
+          mountTw.container,
+          /資產類型|類別|商品類型|assetType/i,
+          'select',
+        );
+        if (assetTypeSelect) {
+          await setSelectValue(assetTypeSelect, 'tw_stock');
+        }
+
+        const lotUnitBtn = findButtonByText(mountTw.container, /^張$/);
+        expect(lotUnitBtn, '台股應提供「張」單位切換按鈕').not.toBeNull();
+        lotUnitBtn!.click();
+        await flushAsync(30);
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(mountTw.container, /日期|date/i, 'input')!,
+          '2026-02-01',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(mountTw.container, /代號|標的|symbol/i, 'input')!,
+          '2330',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(mountTw.container, /數量|股數|張數|quantity/i, 'input')!,
+          '2',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(mountTw.container, /單價|價格|成交價|price/i, 'input')!,
+          '500',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(mountTw.container, /手續費|fee/i, 'input')!,
+          '1425',
+        );
+
+        const submitTwBtn = findButtonByText(mountTw.container, /儲存|送出|確認買入|新增交易/);
+        submitTwBtn!.click();
+        await flushAsync(80);
+
+        const eventsAfterTw = await getInvestmentEvents();
+        const twBuy = eventsAfterTw.find((e) => e.type === 'buy' && e.symbol === '2330');
+        expect(twBuy, '應寫入台股買進事件').toBeDefined();
+        expect(twBuy!.quantity).toBe(2000);
+        expect(twBuy!.unitPrice).toBe(500);
+        expect(twBuy!.fee).toBe(1425);
+      } finally {
+        mountTw.cleanup();
+      }
+
+      // 測試 2：美股高精度小數（0.125 股）
+      const mountUs = mountComponent(InvestmentTradeForm, {
+        initialAccountId: accountId,
+      });
+
+      try {
+        await flushAsync(80);
+
+        const assetTypeSelect = findControlByLabel<HTMLSelectElement>(
+          mountUs.container,
+          /資產類型|類別|商品類型|assetType/i,
+          'select',
+        );
+        if (assetTypeSelect) {
+          await setSelectValue(assetTypeSelect, 'us_stock');
+        }
+        const currencySelect = findControlByLabel<HTMLSelectElement>(
+          mountUs.container,
+          /幣別|currency/i,
+          'select',
+        );
+        if (currencySelect) {
+          await setSelectValue(currencySelect, 'USD');
+        }
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(mountUs.container, /日期|date/i, 'input')!,
+          '2026-02-05',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(mountUs.container, /代號|標的|symbol/i, 'input')!,
+          'AAPL',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(mountUs.container, /數量|股數|張數|quantity/i, 'input')!,
+          '0.125',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(mountUs.container, /單價|價格|成交價|price/i, 'input')!,
+          '200',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(mountUs.container, /手續費|fee/i, 'input')!,
+          '0',
+        );
+
+        const submitUsBtn = findButtonByText(mountUs.container, /儲存|送出|確認買入|新增交易/);
+        submitUsBtn!.click();
+        await flushAsync(80);
+
+        const eventsAfterUs = await getInvestmentEvents();
+        const usBuy = eventsAfterUs.find((e) => e.type === 'buy' && e.symbol === 'AAPL');
+        expect(usBuy, '應寫入美股買進事件').toBeDefined();
+        expect(usBuy!.quantity).toBeCloseTo(0.125, 8);
+        expect(usBuy!.currency).toBe('USD');
+      } finally {
+        mountUs.cleanup();
+      }
+    });
+
+    it('賣出整合 LotAllocationPicker：支援手動分配與 [⚡ 依 FIFO 填滿]，即時預覽結轉成本與預估損益並寫入資料庫', async () => {
+      const accountId = await seedAccount('ETF帳戶', 50000, '2026-01-01');
+      const buyAId = await seedEvent({
+        accountId,
+        date: '2026-01-10',
+        type: 'buy',
+        currency: 'TWD',
+        symbol: '0050',
+        assetName: '元大台灣50',
+        assetType: 'tw_etf',
+        quantity: 100,
+        unitPrice: 50,
+        fee: 0,
+      });
+      const buyBId = await seedEvent({
+        accountId,
+        date: '2026-02-10',
+        type: 'buy',
+        currency: 'TWD',
+        symbol: '0050',
+        assetName: '元大台灣50',
+        assetType: 'tw_etf',
+        quantity: 100,
+        unitPrice: 80,
+        fee: 0,
+      });
+
+      const { container, cleanup } = mountComponent(InvestmentTradeForm, {
+        initialAccountId: accountId,
+        initialSide: 'sell',
+      });
+
+      try {
+        await flushAsync(80);
+
+        const sellBtn = findButtonByText(container, /^賣出$/);
+        if (sellBtn) {
+          sellBtn.click();
+          await flushAsync(30);
+        }
+
+        const shareUnitBtn = findButtonByText(container, /^股$/);
+        if (shareUnitBtn) {
+          shareUnitBtn.click();
+          await flushAsync(20);
+        }
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /日期|date/i, 'input')!,
+          '2026-03-01',
+        );
+        const symbolSelectOrInput = findControlByLabel<HTMLInputElement | HTMLSelectElement>(
+          container,
+          /代號|標的|symbol/i,
+          'select, input',
+        );
+        if (symbolSelectOrInput instanceof HTMLSelectElement) {
+          await setSelectValue(symbolSelectOrInput, '0050');
+        } else {
+          await setInputValue(symbolSelectOrInput!, '0050');
+        }
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /數量|股數|張數|quantity/i, 'input')!,
+          '120',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /單價|價格|成交價|price/i, 'input')!,
+          '100',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /手續費|fee/i, 'input')!,
+          '0',
+        );
+        const taxInput = findControlByLabel<HTMLInputElement>(container, /交易稅|稅|tax/i, 'input');
+        if (taxInput) await setInputValue(taxInput, '0');
+        await flushAsync(80);
+
+        // LotAllocationPicker 應列出兩筆買進批次（2026-01-10 與 2026-02-10）
+        expect(container.textContent).toContain('2026-01-10');
+        expect(container.textContent).toContain('2026-02-10');
+
+        // 手動輸入各批沖銷量：先選取批 A = 20、批 B = 100（結轉成本 = 20*50 + 100*80 = 9000，預估損益 = 12000 - 9000 = 3000）
+        const lotQtyInputs = Array.from(
+          container.querySelectorAll<HTMLInputElement>('[data-lot-buy-id], input[data-testid^="lot-qty-"]'),
+        );
+        expect(lotQtyInputs.length).toBe(2);
+        await setInputValue(lotQtyInputs[0], '20');
+        await setInputValue(lotQtyInputs[1], '100');
+        await flushAsync(50);
+
+        expect(container.textContent).toMatch(/9,000|9000/);
+        expect(container.textContent).toMatch(/3,000|3000/);
+
+        // 點擊 [⚡ 依 FIFO 填滿]：應自動變成批 A = 100、批 B = 20（結轉成本 = 6600，預估損益 = 5400）
+        const fifoBtn = findButtonByText(container, /依\s*FIFO\s*填滿/);
+        expect(fifoBtn, '應提供 [⚡ 依 FIFO 填滿] 按鈕').not.toBeNull();
+        fifoBtn!.click();
+        await flushAsync(50);
+
+        expect(Number(lotQtyInputs[0].value)).toBe(100);
+        expect(Number(lotQtyInputs[1].value)).toBe(20);
+        expect(container.textContent).toMatch(/6,600|6600/);
+        expect(container.textContent).toMatch(/5,400|5400/);
+
+        // 切換回手動指定批 B=100, 批 A=20 並送出儲存
+        await setInputValue(lotQtyInputs[0], '20');
+        await setInputValue(lotQtyInputs[1], '100');
+        await flushAsync(40);
+
+        const submitBtn = findButtonByText(container, /儲存|送出|確認賣出|新增交易/);
+        submitBtn!.click();
+        await flushAsync(80);
+
+        const events = await getInvestmentEvents();
+        const sellEvent = events.find((e) => e.type === 'sell');
+        expect(sellEvent, '應寫入賣出事件').toBeDefined();
+        expect(sellEvent!.allocationMode).toBe('manual');
+        expect(sellEvent!.lotAllocations).toEqual([
+          { buyEventId: buyAId, quantity: 20 },
+          { buyEventId: buyBId, quantity: 100 },
+        ]);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('獨立驗證 LotAllocationPicker 元件可直接發出 manual / fifo 分配結果', async () => {
+      const lots: OpenLot[] = [
+        {
+          buyEventId: 101,
+          accountId: 1,
+          symbol: '2330',
+          currency: 'TWD',
+          buyDate: '2026-01-05',
+          originalQuantity: 100,
+          remainingQuantity: 100,
+          originalTotalCost: 50000,
+          remainingCost: 50000,
+          remainingTwdCost: 50000,
+          unitCost: 500,
+          buyFxRate: 1,
+        },
+        {
+          buyEventId: 102,
+          accountId: 1,
+          symbol: '2330',
+          currency: 'TWD',
+          buyDate: '2026-01-15',
+          originalQuantity: 100,
+          remainingQuantity: 80,
+          originalTotalCost: 60000,
+          remainingCost: 48000,
+          remainingTwdCost: 48000,
+          unitCost: 600,
+          buyFxRate: 1,
+        },
+      ];
+
+      let latestAllocations: LotAllocationItem[] = [];
+      let latestMode: 'fifo' | 'manual' = 'fifo';
+
+      const { container, cleanup } = mountComponent(LotAllocationPicker, {
+        lots,
+        sellQuantity: 120,
+        allocationMode: 'fifo',
+        modelValue: [],
+        'onUpdate:modelValue': (val: LotAllocationItem[]) => {
+          latestAllocations = val;
+        },
+        'onUpdate:allocationMode': (mode: 'fifo' | 'manual') => {
+          latestMode = mode;
+        },
+      });
+
+      try {
+        await flushAsync();
+        const fifoBtn = findButtonByText(container, /依\s*FIFO\s*填滿/);
+        expect(fifoBtn).not.toBeNull();
+        fifoBtn!.click();
+        await flushAsync();
+
+        expect(latestMode).toBe('fifo');
+        expect(latestAllocations).toEqual([
+          { buyEventId: 101, quantity: 100 },
+          { buyEventId: 102, quantity: 20 },
+        ]);
+      } finally {
+        cleanup();
+      }
+    });
+  });
+
+  // ==========================================================================
+  // 4. InvestmentCashForm.vue 資金異動表單測試
+  // ==========================================================================
+  describe('4. InvestmentCashForm.vue 資金異動表單行為', () => {
+    it('入金應鎖定 TWD（不允許選外幣）並支援 DailySyncSection 同步建立日常支出且寫回投資事件', async () => {
+      await seedDailySettings();
+      const accountId = await seedAccount('主帳戶', 0, '2026-01-01');
+
+      const { container, cleanup } = mountComponent(InvestmentCashForm, {
+        initialAccountId: accountId,
+      });
+
+      try {
+        await flushAsync(80);
+
+        const depositBtn = findButtonByText(container, /^入金$/);
+        if (depositBtn) {
+          depositBtn.click();
+          await flushAsync(30);
+        }
+
+        // 入金幣別不可允許選擇 USD 等外幣
+        const currencySelect = findControlByLabel<HTMLSelectElement>(
+          container,
+          /幣別|currency/i,
+          'select',
+        );
+        if (currencySelect) {
+          const allowedCurrencies = Array.from(currencySelect.options).map((o) => o.value);
+          expect(allowedCurrencies).toEqual(['TWD']);
+          expect(currencySelect.value).toBe('TWD');
+        } else {
+          expect(container.textContent).toContain('TWD');
+        }
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /日期|date/i, 'input')!,
+          '2026-03-08',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /金額|入金金額|amount/i, 'input')!,
+          '30000',
+        );
+
+        // 開啟 DailySyncSection 同步日常支出
+        const syncToggle = container.querySelector<HTMLInputElement>('input[type="checkbox"]');
+        expect(syncToggle).not.toBeNull();
+        await setCheckboxChecked(syncToggle!, true);
+        await flushAsync(80);
+
+        // 分類預設必為空字串，選擇「投資」與支付方式「銀行轉帳」
+        const catSelect = findControlByLabel<HTMLSelectElement>(container, /分類|類別/i, 'select')!;
+        expect(catSelect.value).toBe('');
+        await setSelectValue(catSelect, '投資');
+
+        const paySelect = findControlByLabel<HTMLSelectElement>(container, /支付|付款/i, 'select')!;
+        await setSelectValue(paySelect, '銀行轉帳');
+
+        const submitBtn = findButtonByText(container, /儲存|送出|確認入金|新增/);
+        submitBtn!.click();
+        await flushAsync(100);
+
+        const invEvents = (await getInvestmentEvents()) as SyncedInvestmentEvent[];
+        const dailyExpenses = await getExpenses();
+
+        expect(invEvents).toHaveLength(1);
+        expect(dailyExpenses).toHaveLength(1);
+        expect(invEvents[0].type).toBe('deposit');
+        expect(invEvents[0].currency).toBe('TWD');
+        expect(invEvents[0].amount).toBe(30000);
+        expect(invEvents[0].syncedDailyType).toBe('expense');
+        expect(invEvents[0].syncedDailyRecordId).toBe(dailyExpenses[0].id);
+        expect(dailyExpenses[0].totalAmount).toBe(30000);
+        expect(dailyExpenses[0].items[0].category).toBe('投資');
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('外幣出金需填寫台幣等值並檢查餘額，且支援 DailySyncSection 同步建立日常收入', async () => {
+      await seedDailySettings();
+      const accountId = await seedAccount('美金帳戶', 32000, '2026-01-01');
+      await seedEvent({
+        accountId,
+        date: '2026-01-02',
+        type: 'fx_exchange',
+        currency: 'USD',
+        fromCurrency: 'TWD',
+        fromAmount: 32000,
+        toCurrency: 'USD',
+        toAmount: 1000,
+      });
+
+      const { container, cleanup } = mountComponent(InvestmentCashForm, {
+        initialAccountId: accountId,
+      });
+
+      try {
+        await flushAsync(80);
+
+        const withdrawBtn = findButtonByText(container, /^出金$/);
+        expect(withdrawBtn).not.toBeNull();
+        withdrawBtn!.click();
+        await flushAsync(40);
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /日期|date/i, 'input')!,
+          '2026-03-10',
+        );
+        const currencySelect = findControlByLabel<HTMLSelectElement>(
+          container,
+          /幣別|currency/i,
+          'select',
+        )!;
+        await setSelectValue(currencySelect, 'USD');
+        await flushAsync(30);
+
+        // 先試超額出金 1500 USD（餘額僅 1000）+ 有填台幣等值 -> 必須阻擋寫入
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /出金金額|金額|amount/i, 'input')!,
+          '1500',
+        );
+        const twdEqInput = findControlByLabel<HTMLInputElement>(
+          container,
+          /台幣等值|等值台幣|twdEquivalent/i,
+          'input',
+        );
+        expect(twdEqInput, '外幣出金應顯示台幣等值輸入欄位').not.toBeNull();
+        await setInputValue(twdEqInput!, '48000');
+
+        const submitBtn = findButtonByText(container, /儲存|送出|確認出金|新增/)!;
+        if (!submitBtn.disabled) {
+          submitBtn.click();
+          await flushAsync(60);
+        }
+        expect((await getInvestmentEvents()).filter((e) => e.type === 'withdraw')).toHaveLength(0);
+
+        // 改為合法出金 500 USD，但故意清空台幣等值 -> 必須阻擋
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /出金金額|金額|amount/i, 'input')!,
+          '500',
+        );
+        await setInputValue(twdEqInput!, '');
+        if (!submitBtn.disabled) {
+          submitBtn.click();
+          await flushAsync(60);
+        }
+        expect((await getInvestmentEvents()).filter((e) => e.type === 'withdraw')).toHaveLength(0);
+
+        // 填入台幣等值 16500 並開啟同步日常收入
+        await setInputValue(twdEqInput!, '16500');
+        const syncToggle = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+        await setCheckboxChecked(syncToggle, true);
+        await flushAsync(80);
+
+        await setSelectValue(
+          findControlByLabel<HTMLSelectElement>(container, /分類|類別/i, 'select')!,
+          '投資',
+        );
+        await setSelectValue(
+          findControlByLabel<HTMLSelectElement>(container, /來源/i, 'select')!,
+          '券商出金',
+        );
+
+        submitBtn.click();
+        await flushAsync(100);
+
+        const events = (await getInvestmentEvents()) as SyncedInvestmentEvent[];
+        const withdrawEvent = events.find((e) => e.type === 'withdraw');
+        const incomes = await getIncomes();
+
+        expect(withdrawEvent).toBeDefined();
+        expect(withdrawEvent!.currency).toBe('USD');
+        expect(withdrawEvent!.amount).toBe(500);
+        expect(withdrawEvent!.twdEquivalent).toBe(16500);
+        expect(withdrawEvent!.syncedDailyType).toBe('income');
+        expect(withdrawEvent!.syncedDailyRecordId).toBe(incomes[0].id);
+        expect(incomes).toHaveLength(1);
+        expect(incomes[0].amount).toBe(16500);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('帳戶內換匯支援 TWD↔外幣 與 外幣A↔外幣B，外幣換回 TWD 即時預覽已實現匯兌損益並支援 feeCurrency', async () => {
+      const accountId = await seedAccount('換匯帳戶', 100000, '2026-01-01');
+      // 均匯 31.0 購入 1000 USD
+      await seedEvent({
+        accountId,
+        date: '2026-01-05',
+        type: 'fx_exchange',
+        currency: 'USD',
+        fromCurrency: 'TWD',
+        fromAmount: 31000,
+        toCurrency: 'USD',
+        toAmount: 1000,
+      });
+
+      const { container, cleanup } = mountComponent(InvestmentCashForm, {
+        initialAccountId: accountId,
+      });
+
+      try {
+        await flushAsync(80);
+
+        const fxBtn = findButtonByText(container, /換匯/);
+        expect(fxBtn).not.toBeNull();
+        fxBtn!.click();
+        await flushAsync(40);
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /日期|date/i, 'input')!,
+          '2026-03-10',
+        );
+
+        const fromCurrencySel = findControlByLabel<HTMLSelectElement>(
+          container,
+          /來源幣別|賣出幣別|轉出幣別|fromCurrency/i,
+          'select',
+        )!;
+        const toCurrencySel = findControlByLabel<HTMLSelectElement>(
+          container,
+          /目標幣別|買入幣別|換入幣別|toCurrency/i,
+          'select',
+        )!;
+        const fromAmountInput = findControlByLabel<HTMLInputElement>(
+          container,
+          /來源金額|賣出金額|轉出金額|fromAmount/i,
+          'input',
+        )!;
+        const toAmountInput = findControlByLabel<HTMLInputElement>(
+          container,
+          /目標金額|買入金額|換入金額|toAmount/i,
+          'input',
+        )!;
+        const feeInput = findControlByLabel<HTMLInputElement>(container, /手續費|fee/i, 'input');
+        const feeCurrencySel = findControlByLabel<HTMLSelectElement>(
+          container,
+          /手續費幣別|feeCurrency/i,
+          'select',
+        );
+
+        // 先測 外幣換回 TWD：賣 500 USD 換得 16250 TWD（原成本 500 * 31 = 15500，已實現匯兌損益 +750）
+        await setSelectValue(fromCurrencySel, 'USD');
+        await setSelectValue(toCurrencySel, 'TWD');
+        await setInputValue(fromAmountInput, '500');
+        await setInputValue(toAmountInput, '16250');
+        if (feeInput) await setInputValue(feeInput, '0');
+        await flushAsync(50);
+
+        expect(container.textContent).toMatch(/匯兌損益|已實現/);
+        expect(container.textContent).toMatch(/750/);
+
+        // 改測 外幣A ↔ 外幣B：100 USD -> 15000 JPY，手續費 5 USD (feeCurrency: 'USD')
+        await setSelectValue(fromCurrencySel, 'USD');
+        await setSelectValue(toCurrencySel, 'JPY');
+        await setInputValue(fromAmountInput, '100');
+        await setInputValue(toAmountInput, '15000');
+        if (feeInput) await setInputValue(feeInput, '5');
+        if (feeCurrencySel) await setSelectValue(feeCurrencySel, 'USD');
+        await flushAsync(40);
+
+        const submitBtn = findButtonByText(container, /儲存|送出|確認換匯|新增/)!;
+        submitBtn.click();
+        await flushAsync(80);
+
+        const events = await getInvestmentEvents();
+        const jpyFx = events.find(
+          (e) => e.type === 'fx_exchange' && e.fromCurrency === 'USD' && e.toCurrency === 'JPY',
+        );
+        expect(jpyFx).toBeDefined();
+        expect(jpyFx!.fromAmount).toBe(100);
+        expect(jpyFx!.toAmount).toBe(15000);
+        expect(jpyFx!.fee).toBe(5);
+        expect(jpyFx!.feeCurrency).toBe('USD');
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('跨帳戶轉帳鎖定同幣別（不可選同一帳戶），且手續費計入轉出帳戶餘額防呆檢核', async () => {
+      const accountA = await seedAccount('轉出帳戶A', 10000, '2026-01-01');
+      const accountB = await seedAccount('轉入帳戶B', 0, '2026-01-01');
+
+      const { container, cleanup } = mountComponent(InvestmentCashForm, {
+        initialAccountId: accountA,
+      });
+
+      try {
+        await flushAsync(80);
+
+        const transferBtn = findButtonByText(container, /轉帳/);
+        expect(transferBtn).not.toBeNull();
+        transferBtn!.click();
+        await flushAsync(40);
+
+        // 目標帳戶下拉選單不可允許選到與來源帳戶相同的帳戶 A
+        const targetSelect = findControlByLabel<HTMLSelectElement>(
+          container,
+          /目標帳戶|轉入帳戶|targetAccount/i,
+          'select',
+        )!;
+        expect(targetSelect).not.toBeNull();
+        const selectableTargetValues = Array.from(targetSelect.options)
+          .filter((o) => !o.disabled && o.value !== '')
+          .map((o) => Number(o.value));
+        expect(selectableTargetValues).not.toContain(accountA);
+        expect(selectableTargetValues).toContain(accountB);
+
+        await setSelectValue(targetSelect, String(accountB));
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /日期|date/i, 'input')!,
+          '2026-03-10',
+        );
+
+        const amountInput = findControlByLabel<HTMLInputElement>(
+          container,
+          /轉帳金額|金額|amount/i,
+          'input',
+        )!;
+        const feeInput = findControlByLabel<HTMLInputElement>(container, /手續費|fee/i, 'input')!;
+
+        // 10000 + 手續費 15 = 10015 > 10000，必須阻擋寫入
+        await setInputValue(amountInput, '10000');
+        await setInputValue(feeInput, '15');
+        await flushAsync(40);
+
+        const submitBtn = findButtonByText(container, /儲存|送出|確認轉帳|新增/)!;
+        if (!submitBtn.disabled) {
+          submitBtn.click();
+          await flushAsync(60);
+        }
+        expect(await getInvestmentEvents()).toHaveLength(0);
+        expect(container.textContent).toMatch(/不足|缺口|超額/);
+
+        // 改為 9900 + 手續費 15 <= 10000，應成功寫入
+        await setInputValue(amountInput, '9900');
+        await setInputValue(feeInput, '15');
+        await flushAsync(40);
+
+        submitBtn.click();
+        await flushAsync(80);
+
+        const events = await getInvestmentEvents();
+        expect(events).toHaveLength(1);
+        expect(events[0].type).toBe('transfer');
+        expect(events[0].accountId).toBe(accountA);
+        expect(events[0].targetAccountId).toBe(accountB);
+        expect(events[0].currency).toBe('TWD');
+        expect(events[0].amount).toBe(9900);
+        expect(events[0].fee).toBe(15);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('外幣出金情境 A：TWD 餘額為 0、USD 餘額為 1000 時，切換出金改選 USD 不應誤報手續費 TWD 不足，並應允許送出寫入 feeCurrency: "USD"', async () => {
+      const accountId = await seedAccount('純美金出金帳戶', 32000, '2026-01-01');
+      // 將 32,000 TWD 全數換為 1,000 USD，使 TWD 餘額為 0、USD 餘額為 1,000
+      await seedEvent({
+        accountId,
+        date: '2026-01-02',
+        type: 'fx_exchange',
+        currency: 'USD',
+        fromCurrency: 'TWD',
+        fromAmount: 32000,
+        toCurrency: 'USD',
+        toAmount: 1000,
+      });
+
+      const { container, cleanup } = mountComponent(InvestmentCashForm, {
+        initialAccountId: accountId,
+      });
+
+      try {
+        await flushAsync(80);
+
+        const withdrawBtn = findButtonByText(container, /^出金$/);
+        expect(withdrawBtn).not.toBeNull();
+        withdrawBtn!.click();
+        await flushAsync(40);
+
+        const currencySelect = findControlByLabel<HTMLSelectElement>(
+          container,
+          /幣別|currency/i,
+          'select',
+        )!;
+        await setSelectValue(currencySelect, 'USD');
+        await flushAsync(30);
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /日期|date/i, 'input')!,
+          '2026-03-10',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /出金金額|金額|amount/i, 'input')!,
+          '500',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /手續費|fee/i, 'input')!,
+          '15',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(
+            container,
+            /台幣等值|等值台幣|twdEquivalent/i,
+            'input',
+          )!,
+          '16500',
+        );
+        await flushAsync(40);
+
+        // 不得誤報手續費幣別 TWD 可用餘額不足
+        expect(container.textContent).not.toMatch(/手續費.*TWD.*不足|TWD\s*可用餘額不足/);
+
+        const submitBtn = findButtonByText(container, /儲存|送出|確認出金|新增/)!;
+        expect(submitBtn.disabled).toBe(false);
+        submitBtn.click();
+        await flushAsync(80);
+
+        const withdrawEvents = (await getInvestmentEvents()).filter((e) => e.type === 'withdraw');
+        expect(withdrawEvents).toHaveLength(1);
+        expect(withdrawEvents[0].currency).toBe('USD');
+        expect(withdrawEvents[0].amount).toBe(500);
+        expect(withdrawEvents[0].fee).toBe(15);
+        expect(withdrawEvents[0].feeCurrency).toBe('USD');
+        expect(withdrawEvents[0].twdEquivalent).toBe(16500);
+        expect(await getIncomes()).toHaveLength(0);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('外幣出金情境 B：TWD 餘額充足（50000）但 USD 餘額僅 505 時，USD 出金 500 + 手續費 15 合計 515 必須阻擋送出且不寫入資料庫', async () => {
+      const accountId = await seedAccount('美金餘額不足帳戶', 66160, '2026-01-01');
+      // 換匯 16,160 TWD -> 505 USD，使 TWD 餘額為 50,000、USD 餘額為 505
+      await seedEvent({
+        accountId,
+        date: '2026-01-02',
+        type: 'fx_exchange',
+        currency: 'USD',
+        fromCurrency: 'TWD',
+        fromAmount: 16160,
+        toCurrency: 'USD',
+        toAmount: 505,
+      });
+
+      const { container, cleanup } = mountComponent(InvestmentCashForm, {
+        initialAccountId: accountId,
+      });
+
+      try {
+        await flushAsync(80);
+
+        const withdrawBtn = findButtonByText(container, /^出金$/);
+        expect(withdrawBtn).not.toBeNull();
+        withdrawBtn!.click();
+        await flushAsync(40);
+
+        const currencySelect = findControlByLabel<HTMLSelectElement>(
+          container,
+          /幣別|currency/i,
+          'select',
+        )!;
+        await setSelectValue(currencySelect, 'USD');
+        await flushAsync(30);
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /日期|date/i, 'input')!,
+          '2026-03-10',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /出金金額|金額|amount/i, 'input')!,
+          '500',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /手續費|fee/i, 'input')!,
+          '15',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(
+            container,
+            /台幣等值|等值台幣|twdEquivalent/i,
+            'input',
+          )!,
+          '16500',
+        );
+        await flushAsync(40);
+
+        // 即使 TWD 餘額有 50,000，因 USD 餘額 505 < 515，必須顯示 USD 餘額不足並阻擋送出
+        expect(container.textContent).toMatch(/USD.*不足|可用餘額不足/);
+
+        const submitBtn = findButtonByText(container, /儲存|送出|確認出金|新增/)!;
+        if (!submitBtn.disabled) {
+          submitBtn.click();
+          await flushAsync(60);
+        }
+
+        const withdrawEvents = (await getInvestmentEvents()).filter((e) => e.type === 'withdraw');
+        expect(withdrawEvents).toHaveLength(0);
+      } finally {
+        cleanup();
+      }
+    });
+  });
+
+  // ==========================================================================
+  // 5. InvestmentDividendForm.vue & InvestmentCorporateActionForm.vue 測試
+  // ==========================================================================
+  describe('5. InvestmentDividendForm.vue & InvestmentCorporateActionForm.vue 行為', () => {
+    it('配息表單應支援 DailySyncSection 同步日常收入且分類不預設', async () => {
+      await seedDailySettings();
+      const accountId = await seedAccount('配息帳戶', 100000, '2026-01-01');
+
+      const { container, cleanup } = mountComponent(InvestmentDividendForm, {
+        initialAccountId: accountId,
+      });
+
+      try {
+        await flushAsync(80);
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /日期|date/i, 'input')!,
+          '2026-03-25',
+        );
+        const symbolEl = findControlByLabel<HTMLInputElement>(container, /代號|標的|symbol/i, 'input');
+        if (symbolEl) await setInputValue(symbolEl, '0050');
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /配息金額|金額|總額|amount/i, 'input')!,
+          '5000',
+        );
+        const feeEl = findControlByLabel<HTMLInputElement>(container, /預扣|稅費|手續費|fee/i, 'input');
+        if (feeEl) await setInputValue(feeEl, '30');
+
+        const syncToggle = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+        await setCheckboxChecked(syncToggle, true);
+        await flushAsync(80);
+
+        const catSelect = findControlByLabel<HTMLSelectElement>(container, /分類|類別/i, 'select')!;
+        expect(catSelect.value).toBe('');
+
+        // 未選分類不可送出
+        const submitBtn = findButtonByText(container, /儲存|送出|確認|新增/)!;
+        if (!submitBtn.disabled) {
+          submitBtn.click();
+          await flushAsync(50);
+        }
+        expect(await getInvestmentEvents()).toHaveLength(0);
+
+        await setSelectValue(catSelect, '股利');
+        const sourceSelect = findControlByLabel<HTMLSelectElement>(container, /來源/i, 'select');
+        if (sourceSelect) await setSelectValue(sourceSelect, '現金股利');
+
+        submitBtn.click();
+        await flushAsync(100);
+
+        const events = (await getInvestmentEvents()) as SyncedInvestmentEvent[];
+        const incomes = await getIncomes();
+        expect(events).toHaveLength(1);
+        expect(events[0].type).toBe('dividend');
+        expect(events[0].amount).toBe(5000);
+        expect(events[0].fee).toBe(30);
+        expect(events[0].syncedDailyType).toBe('income');
+        expect(events[0].syncedDailyRecordId).toBe(incomes[0].id);
+        expect(incomes).toHaveLength(1);
+        expect(incomes[0].amount).toBe(4970);
+        expect(incomes[0].category).toBe('股利');
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('公司行動表單僅提供 split 與 reverse_split（絕不出現現金減資），顯示股數調整預覽並支援畸零股退現 amount', async () => {
+      const accountId = await seedAccount('持股帳戶', 200000, '2026-01-01');
+      await seedEvent({
+        accountId,
+        date: '2026-01-10',
+        type: 'buy',
+        currency: 'TWD',
+        symbol: '2330',
+        assetName: '台積電',
+        assetType: 'tw_stock',
+        quantity: 105,
+        unitPrice: 600,
+        fee: 0,
+      });
+
+      const { container, cleanup } = mountComponent(InvestmentCorporateActionForm, {
+        initialAccountId: accountId,
+      });
+
+      try {
+        await flushAsync(80);
+
+        // 驗證僅存在分割 (split) 與反分割 (reverse_split)，絕不出現現金減資
+        const actionKindSelect = findControlByLabel<HTMLSelectElement>(
+          container,
+          /行動類型|類型|actionKind/i,
+          'select',
+        );
+        if (actionKindSelect) {
+          const optionValues = Array.from(actionKindSelect.options).map((o) => o.value);
+          const optionLabels = Array.from(actionKindSelect.options).map((o) => o.textContent ?? '');
+          expect(optionValues).toEqual(['split', 'reverse_split']);
+          expect(optionLabels.join(' ')).not.toMatch(/減資|capital_reduction/i);
+        } else {
+          expect(container.textContent).toMatch(/分割/);
+          expect(container.textContent).not.toMatch(/減資/);
+        }
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /日期|date/i, 'input')!,
+          '2026-03-01',
+        );
+        const symbolControl = findControlByLabel<HTMLSelectElement | HTMLInputElement>(
+          container,
+          /標的|代號|symbol/i,
+          'select, input',
+        )!;
+        if (symbolControl instanceof HTMLSelectElement) {
+          await setSelectValue(symbolControl, '2330');
+        } else {
+          await setInputValue(symbolControl, '2330');
+        }
+
+        // 分割 1 拆 4：numerator = 4, denominator = 1，預覽 105 -> 420 股
+        if (actionKindSelect) {
+          await setSelectValue(actionKindSelect, 'split');
+        }
+        const numInput = findControlByLabel<HTMLInputElement>(
+          container,
+          /分子|新股|拆為|ratioNumerator/i,
+          'input',
+        )!;
+        const denInput = findControlByLabel<HTMLInputElement>(
+          container,
+          /分母|舊股|原股|ratioDenominator/i,
+          'input',
+        )!;
+        await setInputValue(numInput, '4');
+        await setInputValue(denInput, '1');
+        await flushAsync(50);
+
+        expect(container.textContent).toContain('105');
+        expect(container.textContent).toContain('420');
+
+        // 切換為反分割 (reverse_split) 10 合 1：numerator = 1, denominator = 10，並輸入畸零股退現 500
+        if (actionKindSelect) {
+          await setSelectValue(actionKindSelect, 'reverse_split');
+        } else {
+          findButtonByText(container, /反分割|合併/)?.click();
+        }
+        await flushAsync(40);
+
+        await setInputValue(numInput, '1');
+        await setInputValue(denInput, '10');
+
+        const cashBackInput = findControlByLabel<HTMLInputElement>(
+          container,
+          /畸零股|退現|現金補償|amount/i,
+          'input',
+        );
+        expect(cashBackInput, '反分割時應提供畸零股退現輸入欄位').not.toBeNull();
+        await setInputValue(cashBackInput!, '500');
+        await flushAsync(40);
+
+        expect(container.textContent).toContain('10.5');
+
+        const submitBtn = findButtonByText(container, /儲存|送出|確認|新增/)!;
+        submitBtn.click();
+        await flushAsync(80);
+
+        const events = await getInvestmentEvents();
+        const corpAction = events.find((e) => e.type === 'corporate_action');
+        expect(corpAction).toBeDefined();
+        expect(corpAction!.actionKind).toBe('reverse_split');
+        expect(corpAction!.ratioNumerator).toBe(1);
+        expect(corpAction!.ratioDenominator).toBe(10);
+        expect(corpAction!.amount).toBe(500);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('外幣配息開啟同步日常收入時必須提供並驗證台幣等值（twdEquivalent），寫入投資事件與 db.incomes 之金額必為台幣等值而非原幣', async () => {
+      await seedDailySettings();
+      const accountId = await seedAccount('美股配息帳戶', 100000, '2026-01-01');
+
+      const { container, cleanup } = mountComponent(InvestmentDividendForm, {
+        initialAccountId: accountId,
+      });
+
+      try {
+        await flushAsync(80);
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /日期|date/i, 'input')!,
+          '2026-03-25',
+        );
+        const currencySelect = findControlByLabel<HTMLSelectElement>(
+          container,
+          /配息幣別|幣別|currency/i,
+          'select',
+        )!;
+        await setSelectValue(currencySelect, 'USD');
+        await flushAsync(30);
+
+        const symbolEl = findControlByLabel<HTMLInputElement>(container, /代號|標的|symbol/i, 'input');
+        if (symbolEl) await setInputValue(symbolEl, 'AAPL');
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /配息金額|金額|總額|amount/i, 'input')!,
+          '100',
+        );
+        const feeEl = findControlByLabel<HTMLInputElement>(container, /預扣|稅費|手續費|fee/i, 'input')!;
+        await setInputValue(feeEl, '30');
+        await flushAsync(30);
+
+        // 實領淨額為 100 - 30 = 70
+        expect(container.textContent).toContain('70');
+
+        // 開啟同步新增一筆日常收入並手動選擇分類「投資」與收入來源「現金股利」
+        const syncToggle = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+        await setCheckboxChecked(syncToggle, true);
+        await flushAsync(80);
+
+        const catSelect = findControlByLabel<HTMLSelectElement>(container, /分類|類別/i, 'select')!;
+        expect(catSelect.value).toBe('');
+        await setSelectValue(catSelect, '投資');
+
+        const sourceSelect = findControlByLabel<HTMLSelectElement>(container, /來源/i, 'select')!;
+        await setSelectValue(sourceSelect, '現金股利');
+        await flushAsync(30);
+
+        // 外幣配息同步日常收入時必須提供台幣等值輸入欄位
+        const twdEqInput = findControlByLabel<HTMLInputElement>(
+          container,
+          /台幣等值|等值台幣|twdEquivalent/i,
+          'input',
+        );
+        expect(twdEqInput, '外幣配息同步日常收入時必須提供台幣等值輸入欄位').not.toBeNull();
+
+        // 未填寫台幣等值時必須阻擋送出且不寫入資料庫
+        await setInputValue(twdEqInput!, '');
+        const submitBtn = findButtonByText(container, /儲存|送出|確認|新增/)!;
+        if (!submitBtn.disabled) {
+          submitBtn.click();
+          await flushAsync(60);
+        }
+        expect(await getInvestmentEvents()).toHaveLength(0);
+        expect(await getIncomes()).toHaveLength(0);
+
+        // 填入台幣等值 2240 後送出
+        await setInputValue(twdEqInput!, '2240');
+        await flushAsync(30);
+
+        expect(submitBtn.disabled).toBe(false);
+        submitBtn.click();
+        await flushAsync(100);
+
+        const events = (await getInvestmentEvents()) as SyncedInvestmentEvent[];
+        const incomes = await getIncomes();
+
+        expect(events).toHaveLength(1);
+        expect(events[0].type).toBe('dividend');
+        expect(events[0].currency).toBe('USD');
+        expect(events[0].amount).toBe(100);
+        expect(events[0].fee).toBe(30);
+        expect(events[0].twdEquivalent).toBe(2240);
+        expect(events[0].syncedDailyType).toBe('income');
+        expect(events[0].syncedDailyRecordId).toBe(incomes[0].id);
+
+        // 日常收入金額必須為台幣等值 2240，絕不可誤寫為原幣淨額 70 或總額 100
+        expect(incomes).toHaveLength(1);
+        expect(incomes[0].amount).toBe(2240);
+        expect(incomes[0].category).toBe('投資');
+        expect(incomes[0].source).toBe('現金股利');
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('編輯既有已同步外幣配息事件並修改台幣等值（2240 → 2300）儲存後，日常 db.incomes 之 amount 必須同步更新為 2300', async () => {
+      await seedDailySettings();
+      const accountId = await seedAccount('複委託配息帳戶', 100000, '2026-01-01');
+
+      const syncedIncomeId = await db.incomes.add({
+        date: '2026-03-20',
+        source: '現金股利',
+        category: '投資',
+        amount: 2240,
+        isForeign: false,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+
+      const dividendId = await seedEvent({
+        accountId,
+        date: '2026-03-20',
+        type: 'dividend',
+        currency: 'USD',
+        symbol: 'AAPL',
+        amount: 100,
+        fee: 30,
+        twdEquivalent: 2240,
+        syncedDailyType: 'income',
+        syncedDailyRecordId: syncedIncomeId,
+      });
+
+      const targetEvent = (await getInvestmentEvents()).find((e) => e.id === dividendId)!;
+
+      const { container, cleanup } = mountComponent(InvestmentDividendForm, {
+        editEvent: targetEvent,
+      });
+
+      try {
+        await flushAsync(80);
+
+        const twdEqInput = findControlByLabel<HTMLInputElement>(
+          container,
+          /台幣等值|等值台幣|twdEquivalent/i,
+          'input',
+        );
+        expect(twdEqInput, '編輯既有外幣配息時應顯示台幣等值輸入欄位').not.toBeNull();
+        expect(twdEqInput!.value).toBe('2240');
+
+        await setInputValue(twdEqInput!, '2300');
+        await flushAsync(30);
+
+        const submitBtn = findButtonByText(container, /儲存|更新|送出/)!;
+        submitBtn.click();
+        await flushAsync(100);
+
+        const updatedEvent = (await getInvestmentEvents()).find((e) => e.id === dividendId);
+        expect(updatedEvent?.twdEquivalent).toBe(2300);
+
+        const updatedIncome = await db.incomes.get(syncedIncomeId);
+        expect(updatedIncome?.amount).toBe(2300);
+      } finally {
+        cleanup();
+      }
+    });
+  });
+
+  // ==========================================================================
+  // 6. InvestmentFormShell.vue 整合表單容器測試
+  // ==========================================================================
+  describe('6. InvestmentFormShell.vue 頁籤切換、preset 預填與編輯模式', () => {
+    it('應提供 4 段頁籤切換，並支援 preset 從持倉頁帶入賣出標的與編輯既有事件同步更新日常紀錄', async () => {
+      await seedDailySettings();
+      const accountId = await seedAccount('整合測試帳戶', 100000, '2026-01-01');
+
+      // 預先建立 2330 持倉供 preset 賣出驗證
+      await seedEvent({
+        accountId,
+        date: '2026-01-05',
+        type: 'buy',
+        currency: 'TWD',
+        symbol: '2330',
+        assetName: '台積電',
+        assetType: 'tw_stock',
+        quantity: 50,
+        unitPrice: 600,
+        fee: 0,
+      });
+
+      // 測試 1：4 段頁籤切換 + preset 賣出預填
+      const shellMount = mountComponent(InvestmentFormShell, {
+        preset: {
+          tab: 'trade',
+          tradeSide: 'sell',
+          accountId,
+          symbol: '2330',
+          currency: 'TWD',
+          assetType: 'tw_stock',
+        },
+      });
+
+      try {
+        await flushAsync(80);
+
+        const tradeTab = findButtonByText(shellMount.container, /買賣交易/);
+        const cashTab = findButtonByText(shellMount.container, /資金異動/);
+        const divTab = findButtonByText(shellMount.container, /現金配息/);
+        const corpTab = findButtonByText(shellMount.container, /公司行動/);
+
+        expect(tradeTab).not.toBeNull();
+        expect(cashTab).not.toBeNull();
+        expect(divTab).not.toBeNull();
+        expect(corpTab).not.toBeNull();
+
+        // preset 應預填 2330 並處於賣出模式（可見可用批次或賣出相關文字）
+        const symbolEl = findControlByLabel<HTMLInputElement | HTMLSelectElement>(
+          shellMount.container,
+          /代號|標的|symbol/i,
+          'select, input',
+        );
+        expect(symbolEl?.value).toBe('2330');
+
+        // 切換至各頁籤驗證能正確顯示對應表單
+        cashTab!.click();
+        await flushAsync(40);
+        expect(findButtonByText(shellMount.container, /^入金$/)).not.toBeNull();
+
+        divTab!.click();
+        await flushAsync(40);
+        expect(shellMount.container.textContent).toMatch(/配息/);
+
+        corpTab!.click();
+        await flushAsync(40);
+        expect(shellMount.container.textContent).toMatch(/分割/);
+      } finally {
+        shellMount.cleanup();
+      }
+
+      // 測試 2：編輯既有已同步入金事件，儲存後更新投資事件與對應日常支出
+      const syncedExpId = await db.expenses.add({
+        date: '2026-02-01',
+        merchant: '整合測試帳戶',
+        paymentMethod: '銀行轉帳',
+        totalAmount: 10000,
+        isForeign: false,
+        items: [
+          {
+            id: 'sync-1',
+            type: 'item',
+            name: '投資入金',
+            quantity: 1,
+            unitPrice: 10000,
+            subtotal: 10000,
+            category: '投資',
+          },
+        ],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+
+      const depositId = await seedEvent({
+        accountId,
+        date: '2026-02-01',
+        type: 'deposit',
+        currency: 'TWD',
+        amount: 10000,
+        syncedDailyType: 'expense',
+        syncedDailyRecordId: syncedExpId,
+      });
+
+      const allEvents = await getInvestmentEvents();
+      const targetEvent = allEvents.find((e) => e.id === depositId)!;
+
+      const editMount = mountComponent(InvestmentFormShell, {
+        editEvent: targetEvent,
+      });
+
+      try {
+        await flushAsync(80);
+
+        const amountInput = findControlByLabel<HTMLInputElement>(
+          editMount.container,
+          /金額|入金金額|amount/i,
+          'input',
+        )!;
+        expect(amountInput.value).toBe('10000');
+
+        await setInputValue(amountInput, '15000');
+        const submitBtn = findButtonByText(editMount.container, /儲存|更新|送出/)!;
+        submitBtn.click();
+        await flushAsync(100);
+
+        const eventsAfter = await getInvestmentEvents();
+        const updatedInv = eventsAfter.find((e) => e.id === depositId);
+        expect(updatedInv?.amount).toBe(15000);
+
+        const updatedDailyExp = await db.expenses.get(syncedExpId);
+        expect(updatedDailyExp?.totalAmount).toBe(15000);
+      } finally {
+        editMount.cleanup();
+      }
+    });
+  });
+
+  // ==========================================================================
+  // 7. InvestmentTransactionList.vue & LotReallocateModal.vue 測試
+  // ==========================================================================
+  describe('7. InvestmentTransactionList.vue & LotReallocateModal.vue 篩選、批次重配與刪除保護', () => {
+    it('應支援帳戶、月份切換 (< YYYY-MM > + 全部時間)、類別膠囊與關鍵字篩選', async () => {
+      const accA = await seedAccount('帳戶甲', 200000, '2026-01-01');
+      const accB = await seedAccount('帳戶乙', 200000, '2026-01-01');
+
+      await seedEvent({
+        accountId: accA,
+        date: '2026-02-10',
+        type: 'buy',
+        currency: 'TWD',
+        symbol: '2330',
+        assetName: '台積電',
+        quantity: 10,
+        unitPrice: 600,
+        fee: 0,
+      });
+      await seedEvent({
+        accountId: accB,
+        date: '2026-03-15',
+        type: 'dividend',
+        currency: 'TWD',
+        symbol: '0050',
+        assetName: '元大台灣50',
+        amount: 3000,
+        fee: 0,
+      });
+      await seedEvent({
+        accountId: accA,
+        date: '2026-03-20',
+        type: 'deposit',
+        currency: 'TWD',
+        amount: 50000,
+      });
+
+      const { container, cleanup } = mountComponent(InvestmentTransactionList, {
+        initialMonth: '2026-03',
+      });
+
+      try {
+        await flushAsync(100);
+
+        // 預設顯示 2026-03
+        expect(container.textContent).toContain('0050');
+        expect(container.textContent).not.toContain('2330');
+
+        // 點擊上個月按鈕 `<` 應切換至 2026-02 並顯示 2330
+        const prevBtn = findButtonByText(container, /^<$|上個月|‹/);
+        expect(prevBtn, '應提供上月切換按鈕').not.toBeNull();
+        prevBtn!.click();
+        await flushAsync(60);
+
+        expect(container.textContent).toContain('2026-02');
+        expect(container.textContent).toContain('2330');
+        expect(container.textContent).not.toContain('0050');
+
+        // 點擊「全部時間」應顯示所有月份
+        const allTimeBtn = findButtonByText(container, /全部時間|不限月份/);
+        expect(allTimeBtn, '應提供「全部時間」切換按鈕').not.toBeNull();
+        allTimeBtn!.click();
+        await flushAsync(60);
+
+        expect(container.textContent).toContain('2330');
+        expect(container.textContent).toContain('0050');
+
+        // 依帳戶篩選「帳戶乙」
+        const accountFilter = findControlByLabel<HTMLSelectElement>(
+          container,
+          /帳戶|account/i,
+          'select',
+        )!;
+        await setSelectValue(accountFilter, String(accB));
+        await flushAsync(40);
+        expect(container.textContent).toContain('0050');
+        expect(container.textContent).not.toContain('2330');
+
+        // 切回全部帳戶並使用類別膠囊篩選「買入」
+        await setSelectValue(accountFilter, '');
+        const buyCapsule = findButtonByText(container, /買入|買進/);
+        expect(buyCapsule).not.toBeNull();
+        buyCapsule!.click();
+        await flushAsync(40);
+        expect(container.textContent).toContain('2330');
+        expect(container.textContent).not.toContain('0050');
+
+        // 切回全部類別並輸入關鍵字「台積電」
+        findButtonByText(container, /^全部$|^全部類型$/)?.click();
+        await flushAsync(30);
+        const searchInput = findControlByLabel<HTMLInputElement>(
+          container,
+          /搜尋|關鍵字|search/i,
+          'input',
+        )!;
+        await setInputValue(searchInput, '台積電');
+        await flushAsync(40);
+        expect(container.textContent).toContain('2330');
+        expect(container.textContent).not.toContain('0050');
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('買入顯示剩餘未沖銷量、賣出顯示已實現損益與標籤，點擊「調整批次」開啟 LotReallocateModal（超額／總和不符阻擋，合法重配成功更新）', async () => {
+      const accountId = await seedAccount('批次測試帳戶', 100000, '2026-01-01');
+      const buyAId = await seedEvent({
+        accountId,
+        date: '2026-01-10',
+        type: 'buy',
+        currency: 'TWD',
+        symbol: '2330',
+        assetName: '台積電',
+        quantity: 100,
+        unitPrice: 100,
+        fee: 0,
+      });
+      const buyBId = await seedEvent({
+        accountId,
+        date: '2026-01-20',
+        type: 'buy',
+        currency: 'TWD',
+        symbol: '2330',
+        assetName: '台積電',
+        quantity: 100,
+        unitPrice: 200,
+        fee: 0,
+      });
+      const sellId = await seedEvent({
+        accountId,
+        date: '2026-02-01',
+        type: 'sell',
+        currency: 'TWD',
+        symbol: '2330',
+        assetName: '台積電',
+        quantity: 50,
+        unitPrice: 250,
+        fee: 0,
+        tax: 0,
+        allocationMode: 'fifo',
+      });
+
+      const { container, cleanup } = mountComponent(InvestmentTransactionList, {
+        initialShowAllTime: true,
+      });
+
+      try {
+        await flushAsync(100);
+
+        // 賣出採 FIFO 沖銷買進 A 50 股：剩餘 50 股；賣出損益 = 50*(250-100) = +7,500，標籤為 FIFO 預設
+        expect(container.textContent).toMatch(/剩餘.*50|未沖銷.*50/);
+        expect(container.textContent).toMatch(/7,500|7500/);
+        expect(container.textContent).toContain('FIFO 預設');
+
+        // 點擊「調整批次」按鈕開啟 LotReallocateModal
+        const reallocateBtn = findButtonByText(container, /調整批次/);
+        expect(reallocateBtn, '賣出紀錄應提供「調整批次」按鈕').not.toBeNull();
+        reallocateBtn!.click();
+        await flushAsync(60);
+
+        const lotInputs = Array.from(
+          document.body.querySelectorAll<HTMLInputElement>(
+            '[data-lot-buy-id], input[data-testid^="lot-qty-"]',
+          ),
+        );
+        expect(lotInputs.length).toBe(2);
+
+        // 錯誤測試 1：總和超額（給買進 B 填 60 > 賣出總數 50）-> 阻擋儲存
+        await setInputValue(lotInputs[0], '0');
+        await setInputValue(lotInputs[1], '60');
+        await flushAsync(40);
+
+        const saveModalBtn = findButtonByText(document.body, /儲存重配|確認調整|儲存批次|確定/);
+        expect(saveModalBtn).not.toBeNull();
+        if (!saveModalBtn!.disabled) {
+          saveModalBtn!.click();
+          await flushAsync(60);
+        }
+        const unchangedSell = (await getInvestmentEvents()).find((e) => e.id === sellId);
+        expect(unchangedSell?.allocationMode).toBe('fifo');
+
+        // 合法重配：改為指定買進 B 沖銷 50 股
+        await setInputValue(lotInputs[0], '0');
+        await setInputValue(lotInputs[1], '50');
+        await flushAsync(40);
+
+        saveModalBtn!.click();
+        await flushAsync(100);
+
+        const updatedSell = (await getInvestmentEvents()).find((e) => e.id === sellId);
+        expect(updatedSell?.allocationMode).toBe('manual');
+        expect(updatedSell?.lotAllocations).toEqual([{ buyEventId: buyBId, quantity: 50 }]);
+
+        // 更新後畫面標籤變為「指定批次」，已實現損益改為 50*(250-200) = 2500
+        expect(container.textContent).toContain('指定批次');
+        expect(container.textContent).toMatch(/2,500|2500/);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('獨立驗證 LotReallocateModal 元件對超額／衝突阻擋之行為', async () => {
+      const accountId = await seedAccount('Modal測試帳戶', 100000, '2026-01-01');
+      const buyId = await seedEvent({
+        accountId,
+        date: '2026-01-05',
+        type: 'buy',
+        currency: 'TWD',
+        symbol: '0050',
+        quantity: 40,
+        unitPrice: 100,
+        fee: 0,
+      });
+      const sellId = await seedEvent({
+        accountId,
+        date: '2026-01-10',
+        type: 'sell',
+        currency: 'TWD',
+        symbol: '0050',
+        quantity: 30,
+        unitPrice: 120,
+        fee: 0,
+        tax: 0,
+        allocationMode: 'fifo',
+      });
+      // 另一筆後續賣出 10 股吃掉剩餘量
+      await seedEvent({
+        accountId,
+        date: '2026-01-12',
+        type: 'sell',
+        currency: 'TWD',
+        symbol: '0050',
+        quantity: 10,
+        unitPrice: 125,
+        fee: 0,
+        tax: 0,
+        allocationMode: 'manual',
+        lotAllocations: [{ buyEventId: buyId, quantity: 10 }],
+      });
+
+      const events = await getInvestmentEvents();
+      const sellEvent = events.find((e) => e.id === sellId)!;
+      const accounts = await investmentDb.accounts.toArray();
+      const onSaved = vi.fn();
+
+      const { container, cleanup } = mountComponent(LotReallocateModal, {
+        sellEvent,
+        accounts,
+        events,
+        onSaved,
+      });
+
+      try {
+        await flushAsync(60);
+
+        const lotInput = container.querySelector<HTMLInputElement>(
+          '[data-lot-buy-id], input[data-testid^="lot-qty-"]',
+        )!;
+        // 嘗試改為 35 股（總和不符且超賣衝突）
+        await setInputValue(lotInput, '35');
+        await flushAsync(30);
+
+        const confirmBtn = findButtonByText(container, /儲存|確認|確定/)!;
+        if (!confirmBtn.disabled) {
+          confirmBtn.click();
+          await flushAsync(50);
+        }
+
+        expect(onSaved).not.toHaveBeenCalled();
+        expect(container.textContent).toMatch(/不符|超額|錯誤|衝突|總數/);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('刪除歷史入金若導致後續買股資金為負，應阻擋刪除並提示衝突日期與缺口', async () => {
+      const accountId = await seedAccount('刪除保護帳戶', 0, '2026-01-01');
+      await seedEvent({
+        accountId,
+        date: '2026-01-02',
+        type: 'deposit',
+        currency: 'TWD',
+        amount: 50000,
+      });
+      await seedEvent({
+        accountId,
+        date: '2026-01-05',
+        type: 'buy',
+        currency: 'TWD',
+        symbol: '2330',
+        quantity: 50,
+        unitPrice: 900,
+        fee: 0,
+      });
+
+      const { container, cleanup } = mountComponent(InvestmentTransactionList, {
+        initialShowAllTime: true,
+      });
+
+      try {
+        await flushAsync(100);
+
+        const deleteBtns = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).filter(
+          (b) => (b.textContent ?? '').includes('刪除'),
+        );
+        expect(deleteBtns.length).toBeGreaterThanOrEqual(2);
+
+        // 第一筆（依日期升冪或降冪）找到入金項目的刪除按鈕
+        const depositRow = Array.from(container.querySelectorAll('[data-event-type="deposit"], li, tr, div')).find(
+          (el) => (el.textContent ?? '').includes('50,000') || (el.textContent ?? '').includes('50000'),
+        );
+        const depositDeleteBtn = depositRow
+          ? findButtonByText(depositRow, /刪除/)
+          : deleteBtns[0];
+        expect(depositDeleteBtn).not.toBeNull();
+        depositDeleteBtn!.click();
+        await flushAsync(60);
+
+        // 若有確認彈窗則點擊確認
+        const confirmDelBtn = findButtonByText(document.body, /確認刪除|確定刪除/);
+        if (confirmDelBtn) {
+          confirmDelBtn.click();
+          await flushAsync(60);
+        }
+
+        // 必須阻擋刪除並顯示衝突日期 2026-01-05 與缺口 45000 / 45,000
+        expect(document.body.textContent).toContain('2026-01-05');
+        expect(document.body.textContent).toMatch(/45,000|45000/);
+        expect((await getInvestmentEvents()).filter((e) => e.type === 'deposit')).toHaveLength(1);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('刪除已同步日常紀錄之投資事件：彈出連動確認視窗（預設勾選一併刪除日常紀錄），確認後同步刪除；若日常端早已刪除則安全略過不阻擋', async () => {
+      const accountId = await seedAccount('連動刪除帳戶', 0, '2026-01-01');
+
+      // 建立案例 A：有真實日常支出的合法入金事件
+      const expAId = await db.expenses.add({
+        date: '2026-03-01',
+        merchant: '連動刪除帳戶',
+        paymentMethod: '銀行轉帳',
+        totalAmount: 10000,
+        isForeign: false,
+        items: [
+          {
+            id: 'a-1',
+            type: 'item',
+            name: '投資入金',
+            quantity: 1,
+            unitPrice: 10000,
+            subtotal: 10000,
+            category: '投資',
+          },
+        ],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+      const invAId = await seedEvent({
+        accountId,
+        date: '2026-03-01',
+        type: 'deposit',
+        currency: 'TWD',
+        amount: 10000,
+        syncedDailyType: 'expense',
+        syncedDailyRecordId: expAId,
+      });
+
+      // 建立案例 B：日常端早已刪除 (ID 99999 不存在) 的合法入金事件
+      const invBId = await seedEvent({
+        accountId,
+        date: '2026-03-05',
+        type: 'deposit',
+        currency: 'TWD',
+        amount: 20000,
+        syncedDailyType: 'expense',
+        syncedDailyRecordId: 99999,
+      });
+
+      const { container, cleanup } = mountComponent(InvestmentTransactionList, {
+        initialShowAllTime: true,
+      });
+
+      try {
+        await flushAsync(100);
+
+        // --- 案例 A：預設勾選一併刪除日常紀錄 ---
+        const rowA = Array.from(container.querySelectorAll('[data-event-id], li, tr, div')).find(
+          (el) =>
+            el.getAttribute('data-event-id') === String(invAId) ||
+            ((el.textContent ?? '').includes('2026-03-01') &&
+              ((el.textContent ?? '').includes('10,000') || (el.textContent ?? '').includes('10000'))),
+        );
+        const delBtnA = findButtonByText(rowA!, /刪除/)!;
+        delBtnA.click();
+        await flushAsync(60);
+
+        // 彈出的確認視窗中應有連動刪除 checkbox，且預設為 checked
+        const modalCheckbox = document.body.querySelector<HTMLInputElement>(
+          'input[type="checkbox"][data-testid*="daily"], .modal input[type="checkbox"], [role="dialog"] input[type="checkbox"]',
+        ) ?? Array.from(document.body.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')).pop()!;
+        expect(modalCheckbox, '連動刪除確認視窗應提供一併刪除日常紀錄勾選框').not.toBeNull();
+        expect(modalCheckbox.checked).toBe(true);
+
+        const confirmBtnA = findButtonByText(document.body, /確認刪除|確定刪除|刪除/)!;
+        confirmBtnA.click();
+        await flushAsync(100);
+
+        expect((await getInvestmentEvents()).find((e) => e.id === invAId)).toBeUndefined();
+        expect(await db.expenses.get(expAId)).toBeUndefined();
+
+        // --- 案例 B：日常端早已刪除時安全略過，不阻擋刪除投資事件 ---
+        const rowB = Array.from(container.querySelectorAll('[data-event-id], li, tr, div')).find(
+          (el) =>
+            el.getAttribute('data-event-id') === String(invBId) ||
+            ((el.textContent ?? '').includes('2026-03-05') &&
+              ((el.textContent ?? '').includes('20,000') || (el.textContent ?? '').includes('20000'))),
+        );
+        const delBtnB = findButtonByText(rowB!, /刪除/)!;
+        delBtnB.click();
+        await flushAsync(60);
+
+        const confirmBtnB = findButtonByText(document.body, /確認刪除|確定刪除|刪除/)!;
+        confirmBtnB.click();
+        await flushAsync(100);
+
+        expect((await getInvestmentEvents()).find((e) => e.id === invBId)).toBeUndefined();
+      } finally {
+        cleanup();
+      }
+    });
+  });
+});
