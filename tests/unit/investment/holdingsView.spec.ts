@@ -471,7 +471,80 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       expect(accounts[0].initialCapitalDate).toBe('2026-01-01');
     });
 
-    it('編輯帳戶時應透過 validateLedgerMutation 檢核：起始資金過低或起始日期晚於事件時阻擋儲存並顯示錯誤', async () => {
+    it('編輯帳戶時調降起始資金導致現金成為負數，仍應允許儲存並更新 IndexedDB', async () => {
+      const now = Date.now();
+      const accountId = await addInvestmentAccount(
+        {
+          name: '台股主力帳戶',
+          initialCapitalTwd: 100000,
+          initialCapitalDate: '2026-01-01',
+          createdAt: now,
+          updatedAt: now,
+        },
+        investmentDb,
+      );
+      const buyEventId = await addInvestmentEvent(
+        {
+          accountId,
+          date: '2026-01-10',
+          type: 'buy',
+          currency: 'TWD',
+          symbol: '2330',
+          assetName: '台積電',
+          assetType: 'tw_stock',
+          quantity: 100,
+          unitPrice: 800,
+          fee: 100,
+          createdAt: now,
+          updatedAt: now,
+        },
+        investmentDb,
+      );
+
+      const accounts = await getInvestmentAccounts(investmentDb);
+      const events: InvestmentEvent[] = [
+        {
+          id: buyEventId,
+          accountId,
+          date: '2026-01-10',
+          type: 'buy',
+          currency: 'TWD',
+          symbol: '2330',
+          assetName: '台積電',
+          assetType: 'tw_stock',
+          quantity: 100,
+          unitPrice: 800,
+          fee: 100,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ];
+
+      const onSaved = vi.fn();
+      const { container, cleanup } = mountComponent(InvestmentAccountModal, {
+        isOpen: true,
+        editingAccount: accounts[0],
+        existingAccounts: accounts,
+        existingEvents: events,
+        onSaved,
+        onCancel: vi.fn(),
+      });
+      activeCleanups.push(cleanup);
+      await flushAsync();
+
+      const capitalInput = findControlByLabel(container, /起始資金|初始資金|起始本金|資金/) as HTMLInputElement;
+      const submitBtn = findButtonByText(container, /儲存|更新|確定/)!;
+
+      // 調降起始資金至 50000，雖然 2026-01-10 買進 80100 會產生負現金 -30100，但應允許儲存
+      await setControlValue(capitalInput, '50000');
+      submitBtn.click();
+      await flushAsync();
+
+      expect(onSaved).toHaveBeenCalledWith(accountId);
+      expect((await getInvestmentAccounts(investmentDb))[0].initialCapitalTwd).toBe(50000);
+    });
+
+    it('編輯帳戶時若起始日期晚於既有事件日期，仍應透過 validateLedgerMutation 阻擋儲存並顯示錯誤', async () => {
       const now = Date.now();
       const accountId = await addInvestmentAccount(
         {
@@ -536,16 +609,7 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       const dateInput = findControlByLabel(container, /起始日期|基準日期|日期/) as HTMLInputElement;
       const submitBtn = findButtonByText(container, /儲存|更新|確定/)!;
 
-      // 情境 A-1：調降起始資金至 50000，導致 2026-01-10 買進 80100 產生負現金
-      await setControlValue(capitalInput, '50000');
-      submitBtn.click();
-      await flushAsync();
-
-      expect(onSaved).not.toHaveBeenCalled();
-      expect(getVisibleText(container)).toMatch(/不足|缺口|負/);
-      expect((await getInvestmentAccounts(investmentDb))[0].initialCapitalTwd).toBe(100000);
-
-      // 情境 A-2：回復足額資金，但將起始日期延後至 2026-01-15（晚於 2026-01-10 交易）
+      // 資金充足，但將起始日期延後至 2026-01-15（晚於 2026-01-10 交易）仍須阻擋
       await setControlValue(capitalInput, '120000');
       await setControlValue(dateInput, '2026-01-15');
       submitBtn.click();
@@ -555,15 +619,14 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       expect(getVisibleText(container)).toMatch(/早於|起始日期|2026-01-10/);
       expect((await getInvestmentAccounts(investmentDb))[0].initialCapitalDate).toBe('2026-01-01');
 
-      // 情境 B：調整為合法參數（起始日期 2026-01-01、資金 150000）應放行並更新 DB
+      // 調整回合法起始日期 2026-01-01 後應放行
       await setControlValue(dateInput, '2026-01-01');
-      await setControlValue(capitalInput, '150000');
       submitBtn.click();
       await flushAsync();
 
       expect(onSaved).toHaveBeenCalledWith(accountId);
       const updated = await getInvestmentAccounts(investmentDb);
-      expect(updated[0].initialCapitalTwd).toBe(150000);
+      expect(updated[0].initialCapitalTwd).toBe(120000);
     });
   });
 
@@ -935,6 +998,101 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       // 總 TWD 現金 = 80,000 + 40,000 = 120,000；USD 現金 = 3,000
       expect(textAfterExpand).toContain('120,000');
       expect(textAfterExpand).toContain('3,000');
+    });
+
+    it('當外幣現金池為負值（如 USD -500）時，多幣別現金池仍須顯示該負外幣現金池並正確扣減總現金', async () => {
+      const now = Date.now();
+      const usAccountId = await addInvestmentAccount(
+        {
+          name: '外幣負餘額測試帳戶',
+          initialCapitalTwd: 100000,
+          initialCapitalDate: '2026-01-01',
+          createdAt: now,
+          updatedAt: now,
+        },
+        investmentDb,
+      );
+
+      // 換匯 30,000 TWD -> 1,000 USD（剩餘 TWD 70,000）
+      await addInvestmentEvent(
+        {
+          accountId: usAccountId,
+          date: '2026-01-02',
+          type: 'fx_exchange',
+          currency: 'USD',
+          fromCurrency: 'TWD',
+          fromAmount: 30000,
+          toCurrency: 'USD',
+          toAmount: 1000,
+          fee: 0,
+          createdAt: now,
+          updatedAt: now,
+        },
+        investmentDb,
+      );
+
+      // 買入 1,500 USD 美股 -> USD 成為 -500
+      await addInvestmentEvent(
+        {
+          accountId: usAccountId,
+          date: '2026-01-05',
+          type: 'buy',
+          currency: 'USD',
+          symbol: 'AAPL',
+          assetName: 'Apple Inc.',
+          assetType: 'us_stock',
+          quantity: 15,
+          unitPrice: 100,
+          fee: 0,
+          createdAt: now + 1,
+          updatedAt: now + 1,
+        },
+        investmentDb,
+      );
+
+      await upsertPriceSnapshot(
+        {
+          symbol: 'AAPL',
+          date: '2026-03-01',
+          price: 120,
+          currency: 'USD',
+          source: 'Yahoo Finance',
+          updatedAt: now,
+        },
+        investmentDb,
+      );
+      await upsertFxSnapshot(
+        {
+          baseCurrency: 'USD',
+          quoteCurrency: 'TWD',
+          date: '2026-03-01',
+          rate: 32,
+          source: 'Yahoo Finance',
+          updatedAt: now,
+        },
+        investmentDb,
+      );
+
+      const { container, cleanup } = mountComponent(InvestmentHoldingsView, {
+        onGoToTrade: vi.fn(),
+        onGoToImport: vi.fn(),
+      });
+      activeCleanups.push(cleanup);
+      await flushAsync();
+
+      const cashPoolToggle = findButtonByText(container, /現金池|多幣別|現金明細/);
+      if (cashPoolToggle) {
+        cashPoolToggle.click();
+        await flushAsync();
+      }
+
+      const textAfterExpand = getVisibleText(container);
+      // 必須顯示 2 種幣別（含負餘額 USD，不可被隱藏）
+      expect(textAfterExpand).toContain('USD');
+      expect(textAfterExpand).toContain('-500');
+      // 總現金 = TWD 70,000 + (-500 * 32) = 54,000；持倉現值 = 15 * 120 * 32 = 57,600；總資產 = 111,600
+      expect(textAfterExpand).toContain('54,000');
+      expect(textAfterExpand).toContain('111,600');
     });
 
     it('應支援標的清單類別篩選（如台股／美股／全部）', async () => {

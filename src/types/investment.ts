@@ -398,6 +398,7 @@ export interface DividendRecord {
  */
 export type LedgerIssueCode =
   | 'NON_TWD_DEPOSIT'
+  /** @deprecated 系統已允許台幣與外幣現金池為負值，帳務引擎不再產生此異常代碼（保留型別以維持向下相容） */
   | 'NEGATIVE_CASH'
   | 'OVERSOLD_LOT'
   | 'INVALID_TRANSFER'

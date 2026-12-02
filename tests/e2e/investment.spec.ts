@@ -10,7 +10,7 @@ import { test, expect, type BrowserContext, type Page } from '@playwright/test';
  * 1. 雙模式切換與持倉空狀態引導
  * 2. 建立兩個投資帳戶（設定新台幣起始資金）
  * 3. 資金異動（入金同步日常支出）與嚴格分類不預設防呆驗證
- * 4. 帳戶內換匯（TWD -> USD）與買入資金不足阻擋
+ * 4. 帳戶內換匯（TWD -> USD）與買入負餘額提醒（允許確認買入）
  * 5. 多批買入台美股、同步模擬公開行情與手動改價重算
  * 6. 個別辨認賣出與明細頁面批次重配（FIFO / Manual 切換）
  * 7. 標準 CSV 匯入精靈、公開行情追蹤清單互動（無手動新增入口）與獨立 JSON 備份合併預覽
@@ -383,7 +383,7 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
     await expect(page.getByTestId('portfolio-summary-card')).toContainText('150,000');
   });
 
-  test('4. 帳戶內換匯（TWD -> USD）與買入資金不足防呆阻擋', async () => {
+  test('4. 帳戶內換匯（TWD -> USD）與買入負餘額提醒但仍可確認買入', async () => {
     await goToInvestmentTab(/紀錄/);
     await page.getByRole('tablist', { name: '投資記帳類型' }).getByRole('tab', { name: '資金異動' }).click();
     await page.getByRole('button', { name: '換匯', exact: true }).click();
@@ -398,7 +398,7 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
     await page.locator('input[name="fee"]').fill('0');
     await page.getByRole('button', { name: /確認儲存/ }).click();
 
-    // 切換至「買賣交易」測試超額買入資金防呆
+    // 切換至「買賣交易」測試超過可用餘額買入
     await goToInvestmentTab(/紀錄/);
     await page.getByRole('tablist', { name: '投資記帳類型' }).getByRole('tab', { name: '買賣交易' }).click();
     await page.getByRole('button', { name: '買入', exact: true }).click();
@@ -409,9 +409,27 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
     await page.locator('input[name="quantity"]').fill('250');
     await page.locator('input[name="unitPrice"]').fill('800');
 
-    // 永豐台股可用 TWD 為 150,000，買入 200,000 應觸發紅框資金不足並鎖定確認買入按鈕
-    await expect(page.getByText(/資金不足！尚缺\s*TWD\s*50,000/)).toBeVisible();
-    await expect(page.getByRole('button', { name: '確認買入' })).toBeDisabled();
+    // 永豐台股可用 TWD 為 150,000，買入 200,000 應顯示負餘額提醒，但不鎖定確認買入按鈕
+    await expect(page.getByText(/負餘額|尚缺\s*TWD\s*50,000|缺口.*50,000/)).toBeVisible();
+    const confirmBuyBtn = page.getByRole('button', { name: '確認買入' });
+    await expect(confirmBuyBtn).toBeEnabled();
+
+    // 確認送出後，前往持倉檢核永豐台股可用現金呈現負餘額 -50,000
+    await confirmBuyBtn.click();
+    await goToInvestmentTab(/持倉/);
+    await page.getByLabel('選擇投資帳戶').selectOption({ label: '永豐台股' });
+    await expect(page.getByTestId('portfolio-summary-card')).toContainText('-50,000');
+
+    // 清理該筆負現金測試買單，保持後續測試 5~8 之永豐台股初始基準為 150,000
+    await goToInvestmentTab(/明細/);
+    await page.getByRole('button', { name: '全部時間' }).click();
+    const testBuyItem = page.locator('li[data-event-type="buy"]').filter({ hasText: '2330' }).first();
+    await expect(testBuyItem).toBeVisible();
+    await testBuyItem.getByRole('button', { name: '刪除' }).click();
+    const deleteDialog = page.getByTestId('delete-confirm-dialog');
+    await expect(deleteDialog).toBeVisible();
+    await deleteDialog.getByRole('button', { name: '確認刪除' }).click();
+    await expect(deleteDialog).toBeHidden();
   });
 
   test('5. 買入多批台美股、同步公開行情與手動改價重算', async () => {

@@ -26,9 +26,11 @@ import {
   investmentDb,
   clearAllInvestmentData,
   addInvestmentAccount,
+  getInvestmentAccounts,
   addInvestmentEvent,
   getInvestmentEvents,
 } from '@/db/investmentDb';
+import { replayLedger } from '@/investment/engine/ledgerEngine';
 import type { InvestmentEvent, OpenLot, LotAllocationItem } from '@/types/investment';
 
 // 待實作模組（PR 3 公開契約）
@@ -674,7 +676,7 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
   // 3. LotAllocationPicker.vue & InvestmentTradeForm.vue 買賣交易測試
   // ==========================================================================
   describe('3. LotAllocationPicker.vue & InvestmentTradeForm.vue 買賣交易與批次選擇', () => {
-    it('買入時若總扣款（含手續費）超過當日帳戶可用餘額，應顯示缺口提示、鎖定儲存並提供觸發 goToCash 之引導按鈕', async () => {
+    it('買入時若總扣款（含手續費）超過當日帳戶可用餘額，應顯示負餘額提醒與 goToCash 引導按鈕，但不鎖定送出並可成功寫入負現金', async () => {
       const accountId = await seedAccount('台股帳戶', 10000, '2026-01-01');
       const onGoToCash = vi.fn();
 
@@ -713,27 +715,33 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         await setInputValue(feeInput!, '20');
         await flushAsync(60);
 
-        // 總扣款 = 20 * 500 + 20 = 10020 > 可用餘額 10000，缺口 20
-        expect(container.textContent).toMatch(/不足|缺口/);
+        // 總扣款 = 20 * 500 + 20 = 10020 > 可用餘額 10000，預估負餘額 -20（缺口 20）
+        expect(container.textContent).toMatch(/負餘額|缺口|不足/);
         expect(container.textContent).toContain('20');
 
-        // 儲存應被鎖定（disabled 或點擊不會寫入資料庫）
-        const submitBtn = findButtonByText(container, /儲存|送出|確認買入|新增交易/);
-        expect(submitBtn, '應存在儲存按鈕').not.toBeNull();
-        if (!submitBtn!.disabled) {
-          submitBtn!.click();
-          await flushAsync(60);
-        } else {
-          expect(submitBtn!.disabled).toBe(true);
-        }
-        expect(await getInvestmentEvents()).toHaveLength(0);
-
-        // 應提供前往入金／資金異動的引導按鈕，點擊後觸發 goToCash emit
+        // 仍保留前往入金／資金異動的引導按鈕，點擊後觸發 goToCash emit
         const goCashBtn = findButtonByText(container, /入金|資金異動|儲值|補資金/);
         expect(goCashBtn, '資金不足時應提供引導至資金異動之按鈕').not.toBeNull();
         goCashBtn!.click();
         await flushAsync(30);
         expect(onGoToCash).toHaveBeenCalledTimes(1);
+
+        // 儲存按鈕不應被鎖定，且點擊後應成功寫入資料庫並呈現負現金 -20
+        const submitBtn = findButtonByText(container, /儲存|送出|確認買入|新增交易/);
+        expect(submitBtn, '應存在儲存按鈕').not.toBeNull();
+        expect(submitBtn!.disabled, '負餘額買入時不應鎖定儲存按鈕').toBe(false);
+
+        submitBtn!.click();
+        await flushAsync(80);
+
+        const events = await getInvestmentEvents();
+        expect(events).toHaveLength(1);
+        expect(events[0].type).toBe('buy');
+
+        const accounts = await getInvestmentAccounts();
+        const replay = replayLedger(accounts, events);
+        expect(replay.valid).toBe(true);
+        expect(replay.accountStates[accountId].cashPools.TWD.balance).toBe(-20);
       } finally {
         cleanup();
       }
@@ -1141,7 +1149,7 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       }
     });
 
-    it('外幣出金需填寫台幣等值並檢查餘額，且支援 DailySyncSection 同步建立日常收入', async () => {
+    it('外幣出金需填寫台幣等值（超額時僅顯示負餘額提醒不阻擋），且支援 DailySyncSection 同步建立日常收入', async () => {
       await seedDailySettings();
       const accountId = await seedAccount('美金帳戶', 32000, '2026-01-01');
       await seedEvent({
@@ -1179,7 +1187,7 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         await setSelectValue(currencySelect, 'USD');
         await flushAsync(30);
 
-        // 先試超額出金 1500 USD（餘額僅 1000）+ 有填台幣等值 -> 必須阻擋寫入
+        // 先試超額出金 1500 USD（餘額僅 1000）+ 有填台幣等值 -> 顯示負餘額／缺口提醒但不鎖定送出
         await setInputValue(
           findControlByLabel<HTMLInputElement>(container, /出金金額|金額|amount/i, 'input')!,
           '1500',
@@ -1191,13 +1199,13 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         );
         expect(twdEqInput, '外幣出金應顯示台幣等值輸入欄位').not.toBeNull();
         await setInputValue(twdEqInput!, '48000');
+        await flushAsync(40);
+
+        expect(container.textContent).toMatch(/負餘額|缺口/);
+        expect(container.textContent).toContain('500');
 
         const submitBtn = findButtonByText(container, /儲存|送出|確認出金|新增/)!;
-        if (!submitBtn.disabled) {
-          submitBtn.click();
-          await flushAsync(60);
-        }
-        expect((await getInvestmentEvents()).filter((e) => e.type === 'withdraw')).toHaveLength(0);
+        expect(submitBtn.disabled, '超額出金時不應鎖定送出按鈕').toBe(false);
 
         // 改為合法出金 500 USD，但故意清空台幣等值 -> 必須阻擋
         await setInputValue(
@@ -1342,7 +1350,7 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       }
     });
 
-    it('跨帳戶轉帳鎖定同幣別（不可選同一帳戶），且手續費計入轉出帳戶餘額防呆檢核', async () => {
+    it('跨帳戶轉帳鎖定同幣別（不可選同一帳戶），且超額含手續費時應顯示負餘額提醒但不阻擋寫入（允許產生負現金）', async () => {
       const accountA = await seedAccount('轉出帳戶A', 10000, '2026-01-01');
       const accountB = await seedAccount('轉入帳戶B', 0, '2026-01-01');
 
@@ -1384,24 +1392,82 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         )!;
         const feeInput = findControlByLabel<HTMLInputElement>(container, /手續費|fee/i, 'input')!;
 
-        // 10000 + 手續費 15 = 10015 > 10000，必須阻擋寫入
+        // 10000 + 手續費 15 = 10015 > 10000：應顯示負餘額提醒（含缺口／負餘額文字），但不鎖定送出且允許寫入
         await setInputValue(amountInput, '10000');
         await setInputValue(feeInput, '15');
         await flushAsync(40);
 
-        const submitBtn = findButtonByText(container, /儲存|送出|確認轉帳|新增/)!;
-        if (!submitBtn.disabled) {
-          submitBtn.click();
-          await flushAsync(60);
-        }
-        expect(await getInvestmentEvents()).toHaveLength(0);
-        expect(container.textContent).toMatch(/不足|缺口|超額/);
+        expect(container.textContent).toMatch(/負餘額|缺口/);
+        expect(container.textContent).toContain('15');
 
-        // 改為 9900 + 手續費 15 <= 10000，應成功寫入
+        const submitBtn = findButtonByText(container, /儲存|送出|確認轉帳|新增/)!;
+        expect(submitBtn.disabled, '負餘額轉帳時不應鎖定送出按鈕').toBe(false);
+
+        submitBtn.click();
+        await flushAsync(80);
+
+        const events = await getInvestmentEvents();
+        expect(events).toHaveLength(1);
+        expect(events[0].type).toBe('transfer');
+        expect(events[0].accountId).toBe(accountA);
+        expect(events[0].targetAccountId).toBe(accountB);
+        expect(events[0].currency).toBe('TWD');
+        expect(events[0].amount).toBe(10000);
+        expect(events[0].fee).toBe(15);
+
+        const accounts = await getInvestmentAccounts();
+        const replay = replayLedger(accounts, events);
+        expect(replay.valid).toBe(true);
+        expect(replay.accountStates[accountA].cashPools.TWD.balance).toBe(-15);
+        expect(replay.accountStates[accountB].cashPools.TWD.balance).toBe(10000);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('跨帳戶轉帳於可用餘額內送出時，應正確將手續費計入轉出帳戶扣款', async () => {
+      const accountA = await seedAccount('轉出帳戶A', 10000, '2026-01-01');
+      const accountB = await seedAccount('轉入帳戶B', 0, '2026-01-01');
+
+      const { container, cleanup } = mountComponent(InvestmentCashForm, {
+        initialAccountId: accountA,
+      });
+
+      try {
+        await flushAsync(80);
+
+        const transferBtn = findButtonByText(container, /轉帳/);
+        expect(transferBtn).not.toBeNull();
+        transferBtn!.click();
+        await flushAsync(40);
+
+        const targetSelect = findControlByLabel<HTMLSelectElement>(
+          container,
+          /目標帳戶|轉入帳戶|targetAccount/i,
+          'select',
+        )!;
+        await setSelectValue(targetSelect, String(accountB));
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /日期|date/i, 'input')!,
+          '2026-03-10',
+        );
+
+        const amountInput = findControlByLabel<HTMLInputElement>(
+          container,
+          /轉帳金額|金額|amount/i,
+          'input',
+        )!;
+        const feeInput = findControlByLabel<HTMLInputElement>(container, /手續費|fee/i, 'input')!;
+
+        // 9900 + 手續費 15 = 9915 <= 10000，不應顯示負餘額提醒並應成功寫入且扣款含手續費
         await setInputValue(amountInput, '9900');
         await setInputValue(feeInput, '15');
         await flushAsync(40);
 
+        expect(container.textContent).not.toMatch(/負餘額|缺口|可用餘額不足/);
+
+        const submitBtn = findButtonByText(container, /儲存|送出|確認轉帳|新增/)!;
+        expect(submitBtn.disabled).toBe(false);
         submitBtn.click();
         await flushAsync(80);
 
@@ -1413,6 +1479,12 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(events[0].currency).toBe('TWD');
         expect(events[0].amount).toBe(9900);
         expect(events[0].fee).toBe(15);
+
+        const accounts = await getInvestmentAccounts();
+        const replay = replayLedger(accounts, events);
+        expect(replay.valid).toBe(true);
+        expect(replay.accountStates[accountA].cashPools.TWD.balance).toBe(85);
+        expect(replay.accountStates[accountB].cashPools.TWD.balance).toBe(9900);
       } finally {
         cleanup();
       }
@@ -1495,8 +1567,8 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       }
     });
 
-    it('外幣出金情境 B：TWD 餘額充足（50000）但 USD 餘額僅 505 時，USD 出金 500 + 手續費 15 合計 515 必須阻擋送出且不寫入資料庫', async () => {
-      const accountId = await seedAccount('美金餘額不足帳戶', 66160, '2026-01-01');
+    it('外幣出金情境 B：USD 餘額僅 505 時，USD 出金 500 + 手續費 15 合計 515 應顯示 USD 負餘額提醒但不鎖定送出，且寫入後反映 USD -10', async () => {
+      const accountId = await seedAccount('美金負餘額出金帳戶', 66160, '2026-01-01');
       // 換匯 16,160 TWD -> 505 USD，使 TWD 餘額為 50,000、USD 餘額為 505
       await seedEvent({
         accountId,
@@ -1551,17 +1623,24 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         );
         await flushAsync(40);
 
-        // 即使 TWD 餘額有 50,000，因 USD 餘額 505 < 515，必須顯示 USD 餘額不足並阻擋送出
-        expect(container.textContent).toMatch(/USD.*不足|可用餘額不足/);
+        // 應顯示 USD 負餘額提醒（需 515、可用 505，預估負餘額 -10 / 缺口 10）
+        expect(container.textContent).toMatch(/USD/);
+        expect(container.textContent).toMatch(/負餘額|缺口|不足/);
 
         const submitBtn = findButtonByText(container, /儲存|送出|確認出金|新增/)!;
-        if (!submitBtn.disabled) {
-          submitBtn.click();
-          await flushAsync(60);
-        }
+        expect(submitBtn.disabled, '負餘額出金時不應鎖定送出按鈕').toBe(false);
 
-        const withdrawEvents = (await getInvestmentEvents()).filter((e) => e.type === 'withdraw');
-        expect(withdrawEvents).toHaveLength(0);
+        submitBtn.click();
+        await flushAsync(80);
+
+        const allEvents = await getInvestmentEvents();
+        const withdrawEvents = allEvents.filter((e) => e.type === 'withdraw');
+        expect(withdrawEvents).toHaveLength(1);
+
+        const accounts = await getInvestmentAccounts();
+        const replay = replayLedger(accounts, allEvents);
+        expect(replay.valid).toBe(true);
+        expect(replay.accountStates[accountId].cashPools.USD.balance).toBeCloseTo(-10, 6);
       } finally {
         cleanup();
       }
@@ -2319,7 +2398,7 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       }
     });
 
-    it('刪除歷史入金若導致後續買股資金為負，應阻擋刪除並提示衝突日期與缺口', async () => {
+    it('刪除歷史入金即使導致後續買股現金為負，應允許刪除並反映負現金；但刪除買進導致後續賣出超賣 (OVERSOLD_LOT) 仍須嚴格阻擋刪除', async () => {
       const accountId = await seedAccount('刪除保護帳戶', 0, '2026-01-01');
       await seedEvent({
         accountId,
@@ -2338,6 +2417,18 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         unitPrice: 900,
         fee: 0,
       });
+      await seedEvent({
+        accountId,
+        date: '2026-01-10',
+        type: 'sell',
+        currency: 'TWD',
+        symbol: '2330',
+        quantity: 30,
+        unitPrice: 1000,
+        fee: 0,
+        tax: 0,
+        allocationMode: 'fifo',
+      });
 
       const { container, cleanup } = mountComponent(InvestmentTransactionList, {
         initialShowAllTime: true,
@@ -2346,33 +2437,37 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       try {
         await flushAsync(100);
 
-        const deleteBtns = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).filter(
-          (b) => (b.textContent ?? '').includes('刪除'),
-        );
-        expect(deleteBtns.length).toBeGreaterThanOrEqual(2);
-
-        // 第一筆（依日期升冪或降冪）找到入金項目的刪除按鈕
-        const depositRow = Array.from(container.querySelectorAll('[data-event-type="deposit"], li, tr, div')).find(
-          (el) => (el.textContent ?? '').includes('50,000') || (el.textContent ?? '').includes('50000'),
-        );
-        const depositDeleteBtn = depositRow
-          ? findButtonByText(depositRow, /刪除/)
-          : deleteBtns[0];
+        // 1. 嘗試刪除 2026-01-02 入金 50,000（在 2026-01-05 買進時會暫時變成 -45,000）-> 應允許刪除
+        const depositRow = container.querySelector('li[data-event-type="deposit"]');
+        expect(depositRow).not.toBeNull();
+        const depositDeleteBtn = findButtonByText(depositRow!, /刪除/);
         expect(depositDeleteBtn).not.toBeNull();
         depositDeleteBtn!.click();
         await flushAsync(60);
 
-        // 若有確認彈窗則點擊確認
         const confirmDelBtn = findButtonByText(document.body, /確認刪除|確定刪除/);
-        if (confirmDelBtn) {
-          confirmDelBtn.click();
-          await flushAsync(60);
-        }
+        expect(confirmDelBtn, '允許刪除入金時應開啟確認刪除彈窗').not.toBeNull();
+        confirmDelBtn!.click();
+        await flushAsync(80);
 
-        // 必須阻擋刪除並顯示衝突日期 2026-01-05 與缺口 45000 / 45,000
-        expect(document.body.textContent).toContain('2026-01-05');
-        expect(document.body.textContent).toMatch(/45,000|45000/);
-        expect((await getInvestmentEvents()).filter((e) => e.type === 'deposit')).toHaveLength(1);
+        expect((await getInvestmentEvents()).filter((e) => e.type === 'deposit')).toHaveLength(0);
+        // 刪除入金後剩 buy 50 股 (-45,000) + sell 30 股 (+30,000) = -15,000
+        const accounts = await getInvestmentAccounts();
+        const afterDelDepositReplay = replayLedger(accounts, await getInvestmentEvents());
+        expect(afterDelDepositReplay.valid).toBe(true);
+        expect(afterDelDepositReplay.accountStates[accountId].cashPools.TWD.balance).toBe(-15000);
+
+        // 2. 嘗試刪除 2026-01-05 買進 50 股 2330（會導致 2026-01-10 賣出 30 股超賣 OVERSOLD_LOT）-> 必須嚴格阻擋
+        const buyRow = container.querySelector('li[data-event-type="buy"]');
+        expect(buyRow).not.toBeNull();
+        const buyDeleteBtn = findButtonByText(buyRow!, /刪除/);
+        expect(buyDeleteBtn).not.toBeNull();
+        buyDeleteBtn!.click();
+        await flushAsync(60);
+
+        expect(document.body.textContent).toContain('2026-01-10');
+        expect(document.body.textContent).toMatch(/超賣|OVERSOLD_LOT|庫存|不足/);
+        expect((await getInvestmentEvents()).filter((e) => e.type === 'buy')).toHaveLength(1);
       } finally {
         cleanup();
       }

@@ -461,7 +461,7 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
   });
 
   describe('場景 3：同日事件固定優先序嚴格執行', () => {
-    it('同日「先買後賣」當原現金餘額不足時，即使陣列中賣出排在買入前仍應嚴格阻擋並回報缺口', () => {
+    it('同日「先買後賣」當原現金餘額為 0 時，依固定優先序先買入產生暫時負現金並於賣出後結算回正，不應回報 NEGATIVE_CASH；但無庫存超賣仍應回報 OVERSOLD_LOT', () => {
       const accounts = [makeAccount(1, 50000, '2026-01-01')];
       const events: InvestmentEvent[] = [
         // 2026-01-02 花光 50,000 買入 0050，現金歸零
@@ -477,7 +477,7 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           fee: 0,
         }),
         // 2026-02-01 陣列故意先放賣出（可得 60,000），再放買入（需 40,000）
-        // 依固定優先序仍須先執行 buy 再執行 sell，故在 buy 時缺口 40,000 應阻擋
+        // 依固定優先序先執行 buy（TWD 暫為 -40,000）再執行 sell（+60,000 -> +20,000），允許負現金過渡
         makeEvent(2, {
           accountId: 1,
           date: '2026-02-01',
@@ -504,16 +504,60 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       ];
 
       const result = replayLedger(accounts, events);
-      expect(result.valid).toBe(false);
-      const cashIssue = result.issues.find((i) => i.code === 'NEGATIVE_CASH');
-      expect(cashIssue).toBeDefined();
-      expect(cashIssue).toMatchObject({
-        code: 'NEGATIVE_CASH',
-        date: '2026-02-01',
-        accountId: 1,
-        currency: 'TWD',
-        shortage: 40000,
-      });
+      expect(result.valid).toBe(true);
+      expect(result.issues.some((i) => i.code === 'NEGATIVE_CASH')).toBe(false);
+      expect(result.accountStates[1].cashPools.TWD.balance).toBe(20000);
+      expect(result.totalCashTwdEquivalent).toBe(20000);
+      expect(result.holdings).toHaveLength(1);
+      expect(result.holdings[0].symbol).toBe('2330');
+
+      // 保護測試：同日先買後賣若沒有任何庫存或賣出超賣，仍應嚴格回報 OVERSOLD_LOT
+      const oversellSameDayEvents: InvestmentEvent[] = [
+        makeEvent(10, {
+          accountId: 1,
+          date: '2026-02-01',
+          type: 'sell',
+          currency: 'TWD',
+          symbol: '2330',
+          assetType: 'tw_stock',
+          quantity: 60,
+          unitPrice: 1100,
+          fee: 0,
+          tax: 0,
+        }),
+        makeEvent(11, {
+          accountId: 1,
+          date: '2026-02-01',
+          type: 'buy',
+          currency: 'TWD',
+          symbol: '2330',
+          assetType: 'tw_stock',
+          quantity: 40,
+          unitPrice: 1000,
+          fee: 0,
+        }),
+      ];
+      const oversellResult = replayLedger(accounts, oversellSameDayEvents);
+      expect(oversellResult.valid).toBe(false);
+      expect(oversellResult.issues.some((i) => i.code === 'OVERSOLD_LOT')).toBe(true);
+
+      // 毫無庫存直接賣出 0050 也必須阻擋 OVERSOLD_LOT
+      const nakedSellResult = replayLedger(accounts, [
+        makeEvent(12, {
+          accountId: 1,
+          date: '2026-02-01',
+          type: 'sell',
+          currency: 'TWD',
+          symbol: '0050',
+          assetType: 'tw_etf',
+          quantity: 10,
+          unitPrice: 120,
+          fee: 0,
+          tax: 0,
+        }),
+      ]);
+      expect(nakedSellResult.valid).toBe(false);
+      expect(nakedSellResult.issues.some((i) => i.code === 'OVERSOLD_LOT')).toBe(true);
     });
 
     it('同日「入金 / 轉入 / 配息 / 換匯」先於「買入」，且「公司行動」先於「買賣」應順利執行成功', () => {
@@ -1171,8 +1215,137 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
     });
   });
 
-  describe('場景 7：全時間序防呆 validateLedgerMutation', () => {
-    it('刪除歷史入金導致後續買入現金不足時，應回傳 NEGATIVE_CASH 與精確日期、帳戶、幣別與缺口', () => {
+  describe('場景 7：全時間序帳務重放與負現金／防呆驗證 validateLedgerMutation', () => {
+    it('允許台幣與外幣現金池成為負值，並忠實計入 accountStates、totalCashTwdEquivalent 與 totalAssetsTwd', () => {
+      const accounts = [makeAccount(1, 10000, '2026-01-01')];
+      const events: InvestmentEvent[] = [
+        // 換匯 3,000 TWD -> 100 USD（均匯 30；剩餘 TWD 7,000）
+        makeEvent(1, {
+          accountId: 1,
+          date: '2026-01-02',
+          type: 'fx_exchange',
+          currency: 'USD',
+          fromCurrency: 'TWD',
+          fromAmount: 3000,
+          toCurrency: 'USD',
+          toAmount: 100,
+          fee: 0,
+        }),
+        // 買入台股 17,000 TWD，使 TWD 成為 -10,000
+        makeEvent(2, {
+          accountId: 1,
+          date: '2026-01-05',
+          type: 'buy',
+          currency: 'TWD',
+          symbol: '2330',
+          assetType: 'tw_stock',
+          quantity: 17,
+          unitPrice: 1000,
+          fee: 0,
+        }),
+        // 買入美股 300 USD，使 USD 成為 -200
+        makeEvent(3, {
+          accountId: 1,
+          date: '2026-01-06',
+          type: 'buy',
+          currency: 'USD',
+          symbol: 'AAPL',
+          assetType: 'us_stock',
+          quantity: 3,
+          unitPrice: 100,
+          fee: 0,
+        }),
+      ];
+
+      const priceSnapshots: MarketPriceSnapshot[] = [
+        { symbol: '2330', date: '2026-01-10', price: 1000, currency: 'TWD', source: 'TWSE', updatedAt: 1000 },
+        { symbol: 'AAPL', date: '2026-01-10', price: 100, currency: 'USD', source: 'Yahoo', updatedAt: 1000 },
+      ];
+      const fxSnapshots: MarketFxSnapshot[] = [
+        { baseCurrency: 'USD', quoteCurrency: 'TWD', date: '2026-01-10', rate: 32, source: 'Yahoo', updatedAt: 1000 },
+      ];
+
+      const result = replayLedger(accounts, events, { priceSnapshots, fxSnapshots });
+      expect(result.valid).toBe(true);
+      expect(result.issues.some((i) => i.code === 'NEGATIVE_CASH')).toBe(false);
+
+      const twdPool = result.accountStates[1].cashPools.TWD;
+      const usdPool = result.accountStates[1].cashPools.USD;
+      expect(twdPool.balance).toBe(-10000);
+      expect(usdPool.balance).toBe(-200);
+      expect(usdPool.lastKnownAvgRate).toBeCloseTo(30, 6);
+
+      // 總現金約當 = -10,000 + (-200 * 32) = -16,400（不可靜默略過或夾為 0）
+      expect(result.totalCashTwdEquivalent).toBeCloseTo(-16400, 6);
+      // 總持倉市值 = 17*1000 + 3*100*32 = 17,000 + 9,600 = 26,600
+      expect(result.totalMarketValueTwd).toBeCloseTo(26600, 6);
+      // 總資產 = -16,400 + 26,600 = 10,200
+      expect(result.totalAssetsTwd).toBeCloseTo(10200, 6);
+    });
+
+    it('外幣負餘額跨 0 回補均匯：負餘額時保留 lastKnownAvgRate，換匯跨 0 回補為正數時應以本次入池匯率重算均匯', () => {
+      const accounts = [makeAccount(1, 300000, '2026-01-01')];
+      const events: InvestmentEvent[] = [
+        // 1. 換匯 3,000 TWD -> 100 USD（均匯 30）
+        makeEvent(1, {
+          accountId: 1,
+          date: '2026-01-02',
+          type: 'fx_exchange',
+          currency: 'USD',
+          fromCurrency: 'TWD',
+          fromAmount: 3000,
+          toCurrency: 'USD',
+          toAmount: 100,
+          fee: 0,
+        }),
+        // 2. 買股扣 300 USD -> USD 餘額成為 -200
+        makeEvent(2, {
+          accountId: 1,
+          date: '2026-01-05',
+          type: 'buy',
+          currency: 'USD',
+          symbol: 'VOO',
+          assetType: 'us_etf',
+          quantity: 1,
+          unitPrice: 300,
+          fee: 0,
+        }),
+      ];
+
+      const negativeResult = replayLedger(accounts, events);
+      expect(negativeResult.valid).toBe(true);
+      const usdDuringDebt = negativeResult.accountStates[1].cashPools.USD;
+      expect(usdDuringDebt.balance).toBe(-200);
+      // 負餘額期間 lastKnownAvgRate 維持 30，不可變負數或異常
+      expect(usdDuringDebt.lastKnownAvgRate).toBeCloseTo(30, 6);
+
+      // 3. 以匯率 32 換匯補入 250 USD（花費 8,000 TWD），使 USD 餘額跨 0 成為 +50 USD
+      const crossZeroEvents: InvestmentEvent[] = [
+        ...events,
+        makeEvent(3, {
+          accountId: 1,
+          date: '2026-01-10',
+          type: 'fx_exchange',
+          currency: 'USD',
+          fromCurrency: 'TWD',
+          fromAmount: 8000,
+          toCurrency: 'USD',
+          toAmount: 250,
+          fee: 0,
+        }),
+      ];
+
+      const positiveResult = replayLedger(accounts, crossZeroEvents);
+      expect(positiveResult.valid).toBe(true);
+      const usdAfterRecovery = positiveResult.accountStates[1].cashPools.USD;
+      expect(usdAfterRecovery.balance).toBeCloseTo(50, 6);
+      // 跨 0 回補後，新均匯必須等於本次入池匯率 32，totalTwdCost = 50 * 32 = 1600，絕不可因負債殘留而均匯暴衝
+      expect(usdAfterRecovery.avgRate).toBeCloseTo(32, 6);
+      expect(usdAfterRecovery.lastKnownAvgRate).toBeCloseTo(32, 6);
+      expect(usdAfterRecovery.totalTwdCost).toBeCloseTo(1600, 6);
+    });
+
+    it('刪除歷史入金導致後續買入成為負現金時，應允許刪除（valid: true）並反映負餘額，不含 NEGATIVE_CASH', () => {
       const accounts = [makeAccount(1, 0, '2026-01-01')];
       const events: InvestmentEvent[] = [
         makeEvent(1, {
@@ -1200,19 +1373,13 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
         eventId: 1,
       });
 
-      expect(check.valid).toBe(false);
-      expect(check.issues).toContainEqual(
-        expect.objectContaining({
-          code: 'NEGATIVE_CASH',
-          date: '2026-01-05',
-          accountId: 1,
-          currency: 'TWD',
-          shortage: 80000,
-        }),
-      );
+      expect(check.valid).toBe(true);
+      expect(check.issues.some((i) => i.code === 'NEGATIVE_CASH')).toBe(false);
+      expect(check.replayResult?.accountStates[1].cashPools.TWD.balance).toBe(-80000);
+      expect(check.replayResult?.totalCashTwdEquivalent).toBe(-80000);
     });
 
-    it('下修帳戶起始資金導致後續交易不足時，應回傳 NEGATIVE_CASH 與缺口金額', () => {
+    it('下修帳戶起始資金導致後續交易產生負現金時，應允許儲存（valid: true）並反映負餘額，不含 NEGATIVE_CASH', () => {
       const account = makeAccount(1, 100000, '2026-01-01');
       const events: InvestmentEvent[] = [
         makeEvent(1, {
@@ -1233,19 +1400,13 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
         account: { ...account, initialCapitalTwd: 50000 },
       });
 
-      expect(check.valid).toBe(false);
-      expect(check.issues).toContainEqual(
-        expect.objectContaining({
-          code: 'NEGATIVE_CASH',
-          date: '2026-01-05',
-          accountId: 1,
-          currency: 'TWD',
-          shortage: 40000,
-        }),
-      );
+      expect(check.valid).toBe(true);
+      expect(check.issues.some((i) => i.code === 'NEGATIVE_CASH')).toBe(false);
+      expect(check.replayResult?.accountStates[1].cashPools.TWD.balance).toBe(-40000);
+      expect(check.replayResult?.totalCashTwdEquivalent).toBe(-40000);
     });
 
-    it('補登過去大額出金導致未來事件現金不足時，應精準指出未來衝突日期與缺口', () => {
+    it('補登過去大額出金導致未來事件現金成為負數時，應允許儲存（valid: true）並反映負餘額，不含 NEGATIVE_CASH', () => {
       const accounts = [makeAccount(1, 100000, '2026-01-01')];
       const events: InvestmentEvent[] = [
         makeEvent(1, {
@@ -1274,16 +1435,10 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
         event: backdatedWithdraw,
       });
 
-      expect(check.valid).toBe(false);
-      expect(check.issues).toContainEqual(
-        expect.objectContaining({
-          code: 'NEGATIVE_CASH',
-          date: '2026-01-10',
-          accountId: 1,
-          currency: 'TWD',
-          shortage: 10000,
-        }),
-      );
+      expect(check.valid).toBe(true);
+      expect(check.issues.some((i) => i.code === 'NEGATIVE_CASH')).toBe(false);
+      expect(check.replayResult?.accountStates[1].cashPools.TWD.balance).toBe(-10000);
+      expect(check.replayResult?.totalCashTwdEquivalent).toBe(-10000);
     });
 
     it('賣出超額或批次匯入造成超賣時，應回傳 OVERSOLD_LOT 與超賣股數缺口', () => {

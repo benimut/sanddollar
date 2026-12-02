@@ -344,7 +344,8 @@ export async function extractHeldAssetsAndCurrencies(
   for (const accState of Object.values(replay.accountStates)) {
     for (const pool of Object.values(accState.cashPools)) {
       const code = pool.currency.trim().toUpperCase();
-      if (code && code !== 'TWD' && pool.balance > LEDGER_EPSILON) {
+      // 外幣池即使為負餘額仍須同步最新匯率，以便正確折算負現金約當台幣價值
+      if (code && code !== 'TWD' && Math.abs(pool.balance) > LEDGER_EPSILON) {
         currencySet.add(code);
       }
     }

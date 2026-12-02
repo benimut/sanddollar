@@ -378,11 +378,20 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       expect(forcedPreview.eventsToCommit.map((e) => e.symbol)).toEqual(['2330', '0050']);
     });
 
-    it('合併既有事件後若買入超過可用餘額或賣出超過可用庫存，必須標記 valid: false、產出 ledgerIssues 並阻擋寫入', async () => {
-      const existingEvents: InvestmentEvent[] = [
+    it('買入超過可用餘額時應允許預覽與原子寫入並保留負現金餘額；賣出超過可用庫存 (OVERSOLD_LOT) 仍必須標記 valid: false 並阻擋寫入', async () => {
+      const accountId = await addInvestmentAccount(
         {
-          id: 1,
-          accountId: 1,
+          name: '管線驗證帳戶',
+          initialCapitalTwd: 200000,
+          initialCapitalDate: '2026-01-01',
+          createdAt: 1700000000000,
+          updatedAt: 1700000000000,
+        },
+        testDb,
+      );
+      const existingBuyId = await addInvestmentEvent(
+        {
+          accountId,
           date: '2026-01-10',
           type: 'buy',
           currency: 'TWD',
@@ -396,25 +405,44 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
           createdAt: 1700000100000,
           updatedAt: 1700000100000,
         },
-      ];
+        testDb,
+      );
 
-      // 情境 A：再買入 60,000（超過可用 50,000）
+      const currentAccounts = await testDb.accounts.toArray();
+      const existingEvents = await getInvestmentEvents(testDb);
+      expect(existingBuyId).toBeGreaterThan(0);
+
+      // 情境 A：再買入 60,000（超過可用 50,000 -> 產生負現金 -10,000）應允許預覽並原子寫入
       const cashShortCsv = buildStandardCsv([
-        '2026-02-01,buy,TWD,,,,,,,,0050,元大台灣50,tw_etf,300,200,0,TWD,0,,,,超額買入',
+        '2026-02-01,buy,TWD,,,,,,,,0050,元大台灣50,tw_etf,300,200,0,TWD,0,,,,負現金買入',
       ]);
 
       const cashPreview = await previewBrokerImport({
         pluginId: 'sand_dollar_csv',
         rawData: cashShortCsv,
-        accountId: 1,
-        existingAccounts: [baseAccount],
+        accountId,
+        existingAccounts: currentAccounts,
         existingEvents,
       });
 
-      expect(cashPreview.valid).toBe(false);
-      expect(cashPreview.ledgerIssues.some((issue) => issue.code === 'NEGATIVE_CASH')).toBe(true);
+      expect(cashPreview.valid).toBe(true);
+      expect(cashPreview.ledgerIssues.some((issue) => issue.code === 'NEGATIVE_CASH')).toBe(false);
 
-      // 情境 B：賣出 150 股 2330（庫存僅 100 股）
+      const cashCommit = await commitBrokerImport({
+        accountId,
+        previewResult: cashPreview,
+        dbInstance: testDb,
+      });
+      expect(cashCommit.success).toBe(true);
+      expect(cashCommit.importedCount).toBe(1);
+
+      const afterBuyEvents = await getInvestmentEvents(testDb);
+      expect(afterBuyEvents).toHaveLength(2);
+      const replayAfterBuy = replayLedger(currentAccounts, afterBuyEvents);
+      expect(replayAfterBuy.valid).toBe(true);
+      expect(replayAfterBuy.accountStates[accountId].cashPools.TWD.balance).toBe(-10000);
+
+      // 情境 B：賣出 150 股 2330（庫存僅 100 股）仍必須標記 valid: false、產出 OVERSOLD_LOT 並阻擋寫入
       const oversellCsv = buildStandardCsv([
         '2026-02-05,sell,TWD,,,,,,,,2330,台積電,tw_stock,150,1600,0,TWD,0,,,,超額賣出',
       ]);
@@ -422,21 +450,22 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       const oversellPreview = await previewBrokerImport({
         pluginId: 'sand_dollar_csv',
         rawData: oversellCsv,
-        accountId: 1,
-        existingAccounts: [baseAccount],
-        existingEvents,
+        accountId,
+        existingAccounts: currentAccounts,
+        existingEvents: afterBuyEvents,
       });
 
       expect(oversellPreview.valid).toBe(false);
       expect(oversellPreview.ledgerIssues.some((issue) => issue.code === 'OVERSOLD_LOT')).toBe(true);
 
       const commitFail = await commitBrokerImport({
-        accountId: 1,
+        accountId,
         previewResult: oversellPreview,
         dbInstance: testDb,
       });
       expect(commitFail.success).toBe(false);
-      expect(await getInvestmentEvents(testDb)).toHaveLength(0);
+      // 資料庫維持只有原本與情境 A 的 2 筆事件
+      expect(await getInvestmentEvents(testDb)).toHaveLength(2);
     });
 
     it('賣出列應自動標記 allocationMode: "fifo" 與預配對結果，且 commitBrokerImport 原子寫入後重放帳務應完全正確', async () => {
@@ -634,7 +663,7 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       return fileInput!;
     }
 
-    it('完成 3 步驟後若出現資金不足紅燈，應顯示警示且寫入按鈕為 disabled', async () => {
+    it('完成 3 步驟後若買入超過可用餘額應允許寫入並保留負現金；若賣出超賣 (OVERSOLD_LOT) 則顯示超賣警示且寫入按鈕為 disabled', async () => {
       const accountId = await addInvestmentAccount(
         {
           name: '小資帳戶',
@@ -647,32 +676,59 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       );
       const accounts = await investmentDb.accounts.toArray();
 
-      const { container, cleanup } = mountWizardModal({ accounts });
-      activeCleanups.push(cleanup);
+      // 子情境 1：買入金額 50,000 超過可用 10,000 -> 允許預覽與寫入，重放餘額 -40,000
+      const mountBuy = mountWizardModal({ accounts });
+      activeCleanups.push(mountBuy.cleanup);
       await flushAsync();
 
-      const fileInput = await advanceWizardToUploadStep(container, accountId);
+      const fileInputBuy = await advanceWizardToUploadStep(mountBuy.container, accountId);
 
-      // 買入金額 50,000 超過可用 10,000
       const csvText = [
         'date,type,currency,symbol,assetName,assetType,quantity,unitPrice,fee,feeCurrency,tax,note',
-        '2026-02-01,buy,TWD,2330,台積電,tw_stock,100,500,0,TWD,0,資金不足買單',
+        '2026-02-01,buy,TWD,2330,台積電,tw_stock,100,500,0,TWD,0,負現金買單',
       ].join('\n');
-      const file = new File([csvText], 'overspend.csv', { type: 'text/csv' });
-      dispatchFileUpload(fileInput, file);
+      dispatchFileUpload(fileInputBuy, new File([csvText], 'overspend.csv', { type: 'text/csv' }));
       await flushAsync(100);
 
-      // 應顯示資金不足衝突細節
-      expect(container.textContent).toMatch(/不足|NEGATIVE_CASH|缺口/);
+      const commitBtnBuy =
+        findButton(mountBuy.container, '確認匯入', '[data-testid="btn-commit-import"]') ??
+        findButton(mountBuy.container, '開始匯入') ??
+        findButton(mountBuy.container, '寫入');
+      expect(commitBtnBuy, '預覽階段應呈現確認寫入按鈕').not.toBeNull();
+      expect(commitBtnBuy!.disabled, '負現金買入預覽時寫入按鈕不應被鎖定').toBe(false);
 
-      const commitBtn = findButton(container, '確認匯入', '[data-testid="btn-commit-import"]') ??
-        findButton(container, '開始匯入') ??
-        findButton(container, '寫入');
-      expect(commitBtn, '預覽階段應呈現確認寫入按鈕').not.toBeNull();
-      expect(commitBtn!.disabled, '資金不足紅燈時寫入按鈕必須為 disabled').toBe(true);
+      commitBtnBuy!.click();
+      await flushAsync(100);
 
-      // 確認未寫入任何資料
-      expect(await getInvestmentEvents(investmentDb)).toHaveLength(0);
+      const eventsAfterBuy = await getInvestmentEvents(investmentDb);
+      expect(eventsAfterBuy).toHaveLength(1);
+      const replayBuy = replayLedger(accounts, eventsAfterBuy);
+      expect(replayBuy.accountStates[accountId].cashPools.TWD.balance).toBe(-40000);
+
+      // 子情境 2：賣出超過可用庫存（200 股 > 已持有 100 股）-> 顯示超賣警示且寫入按鈕為 disabled
+      const mountOversell = mountWizardModal({ accounts });
+      activeCleanups.push(mountOversell.cleanup);
+      await flushAsync();
+
+      const fileInputSell = await advanceWizardToUploadStep(mountOversell.container, accountId);
+      const oversellCsvText = [
+        'date,type,currency,symbol,assetName,assetType,quantity,unitPrice,fee,feeCurrency,tax,note',
+        '2026-02-05,sell,TWD,2330,台積電,tw_stock,200,550,0,TWD,0,超賣賣單',
+      ].join('\n');
+      dispatchFileUpload(fileInputSell, new File([oversellCsvText], 'oversell.csv', { type: 'text/csv' }));
+      await flushAsync(100);
+
+      expect(mountOversell.container.textContent).toMatch(/超賣|OVERSOLD_LOT|庫存|不足/);
+
+      const commitBtnSell =
+        findButton(mountOversell.container, '確認匯入', '[data-testid="btn-commit-import"]') ??
+        findButton(mountOversell.container, '開始匯入') ??
+        findButton(mountOversell.container, '寫入');
+      expect(commitBtnSell, '預覽階段應呈現確認寫入按鈕').not.toBeNull();
+      expect(commitBtnSell!.disabled, '超賣紅燈時寫入按鈕必須為 disabled').toBe(true);
+
+      // 確認未寫入超賣事件
+      expect(await getInvestmentEvents(investmentDb)).toHaveLength(1);
     });
 
     it('應支援切換強匯重複列、成功寫入後顯示完成摘要並觸發 imported 事件', async () => {

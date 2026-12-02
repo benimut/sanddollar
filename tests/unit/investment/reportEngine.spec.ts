@@ -894,6 +894,142 @@ describe('投資報表計算引擎 (reportEngine)', () => {
       expect(dailySeries.maxDrawdownAmountTwd).toBe(0);
       expect(dailySeries.maxDrawdownRate).toBe(0);
     });
+
+    it('期間內曾出現負台幣與負外幣現金餘額（先買後補入金）時，日線走勢、overview.totalCashTwd、cashBalances 與報酬率皆須忠實扣減負現金，且外幣負餘額匯率不可退回 1', () => {
+      const accounts = [makeAccount(1, 10000, '2026-01-01', '負現金測試帳戶')];
+      const events: InvestmentEvent[] = [
+        // 1/02 換匯 6,000 TWD -> 200 USD（均匯 30；TWD 剩 4,000）
+        makeEvent(1, {
+          accountId: 1,
+          date: '2026-01-02',
+          type: 'fx_exchange',
+          currency: 'USD',
+          fromCurrency: 'TWD',
+          fromAmount: 6000,
+          toCurrency: 'USD',
+          toAmount: 200,
+        }),
+        // 1/02 買入台股 2330 20 股 @ 1,000 TWD -> TWD 餘額變成 -16,000
+        makeEvent(2, {
+          accountId: 1,
+          date: '2026-01-02',
+          type: 'buy',
+          currency: 'TWD',
+          symbol: '2330',
+          assetName: '台積電',
+          assetType: 'tw_stock',
+          quantity: 20,
+          unitPrice: 1000,
+          fee: 0,
+        }),
+        // 1/02 買入美股 AAPL 5 股 @ 100 USD -> USD 餘額變成 -300
+        makeEvent(3, {
+          accountId: 1,
+          date: '2026-01-02',
+          type: 'buy',
+          currency: 'USD',
+          symbol: 'AAPL',
+          assetName: 'Apple',
+          assetType: 'us_stock',
+          quantity: 5,
+          unitPrice: 100,
+          fee: 0,
+        }),
+        // 1/04 補入金 20,000 TWD -> TWD 變為 +4,000，USD 維持 -300
+        makeEvent(4, {
+          accountId: 1,
+          date: '2026-01-04',
+          type: 'deposit',
+          currency: 'TWD',
+          amount: 20000,
+        }),
+      ];
+
+      const priceSnapshots: MarketPriceSnapshot[] = [
+        makePrice('2330', '2026-01-02', 1000, 'TWD', 'TWSE'),
+        makePrice('2330', '2026-01-05', 1100, 'TWD', 'TWSE'),
+        makePrice('AAPL', '2026-01-02', 100, 'USD', 'Yahoo Finance'),
+        makePrice('AAPL', '2026-01-05', 120, 'USD', 'Yahoo Finance'),
+      ];
+      const fxSnapshots: MarketFxSnapshot[] = [
+        makeFx('USD', '2026-01-02', 30),
+        makeFx('USD', '2026-01-05', 32),
+      ];
+
+      const report = generateInvestmentReport({
+        accounts,
+        events,
+        priceSnapshots,
+        fxSnapshots,
+        startDate: '2026-01-01',
+        endDate: '2026-01-05',
+      });
+
+      // 1. 驗證日線資產走勢（含 1/02 雙負現金與 1/04 補入金後）
+      // 1/01: cash=10000, mv=0, total=10000
+      // 1/02: cash=-16000 + (-300*30) = -25000, mv=20000 + 15000 = 35000, total=10000
+      // 1/03: cash=-25000, mv=35000, total=10000
+      // 1/04: cash=4000 + (-9000) = -5000, mv=35000, total=30000
+      // 1/05: cash=4000 + (-300*32) = -5600, mv=22000 + 19200 = 41200, total=35600
+      expect(report.dailySeries.points.map((p) => p.cashTwd)).toEqual([
+        10000,
+        -25000,
+        -25000,
+        -5000,
+        -5600,
+      ]);
+      expect(report.dailySeries.points.map((p) => p.marketValueTwd)).toEqual([
+        0,
+        35000,
+        35000,
+        35000,
+        41200,
+      ]);
+      expect(report.dailySeries.points.map((p) => p.totalAssetsTwd)).toEqual([
+        10000,
+        10000,
+        10000,
+        30000,
+        35600,
+      ]);
+
+      // 2. 驗證總覽期末現金、cashBalances 與報酬率
+      const { overview } = report;
+      expect(overview.netCapitalTwd).toBe(30000);
+      expect(overview.totalCashTwd).toBeCloseTo(-5600, 6);
+      expect(overview.totalMarketValueTwd).toBeCloseTo(41200, 6);
+      expect(overview.totalAssetsTwd).toBeCloseTo(35600, 6);
+      expect(overview.totalReturnTwd).toBeCloseTo(5600, 6);
+      expect(overview.totalReturnRate).toBeCloseTo(5600 / 30000, 6);
+
+      const twdCash = overview.cashBalances.find((c) => c.currency === 'TWD');
+      const usdCash = overview.cashBalances.find((c) => c.currency === 'USD');
+      expect(twdCash).toBeDefined();
+      expect(twdCash!.balance).toBeCloseTo(4000, 6);
+      expect(twdCash!.twdEquivalent).toBeCloseTo(4000, 6);
+
+      expect(usdCash).toBeDefined();
+      expect(usdCash!.balance).toBeCloseTo(-300, 6);
+      // 外幣負餘額換算匯率不可錯誤退回 1
+      expect(usdCash!.fxRateToTwd).toBeCloseTo(32, 6);
+      expect(usdCash!.twdEquivalent).toBeCloseTo(-9600, 6);
+
+      // 3. 即使未提供任何匯率快照，負外幣現金池也應沿用 lastKnownAvgRate (30)，不可退回 1
+      const noFxReport = generateInvestmentReport({
+        accounts,
+        events,
+        priceSnapshots,
+        fxSnapshots: [],
+        startDate: '2026-01-01',
+        endDate: '2026-01-05',
+      });
+      const usdCashNoFx = noFxReport.overview.cashBalances.find((c) => c.currency === 'USD');
+      expect(usdCashNoFx).toBeDefined();
+      expect(usdCashNoFx!.balance).toBeCloseTo(-300, 6);
+      expect(usdCashNoFx!.fxRateToTwd).toBeCloseTo(30, 6);
+      expect(usdCashNoFx!.twdEquivalent).toBeCloseTo(-9000, 6);
+      expect(noFxReport.overview.totalCashTwd).toBeCloseTo(-5000, 6);
+    });
   });
 });
 
