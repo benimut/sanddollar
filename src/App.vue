@@ -16,40 +16,19 @@ import TransactionForm from './components/TransactionForm.vue';
 import ReportView from './components/ReportView.vue';
 import SettingsView from './components/SettingsView.vue';
 import InvestmentHoldingsView from './components/investment/InvestmentHoldingsView.vue';
+import InvestmentTransactionList from './components/investment/InvestmentTransactionList.vue';
+import InvestmentFormShell from './components/investment/InvestmentFormShell.vue';
+import InvestmentReportView from './components/investment/InvestmentReportView.vue';
+import InvestmentSettingsView from './components/investment/InvestmentSettingsView.vue';
+import { useInvestmentPreferences } from './investment/composables/useInvestmentPreferences';
 import type { TransactionEditTarget } from './types';
+import type { InvestmentEvent, InvestmentFormPreset } from './types/investment';
 
 /** 應用程式頂層模式：日常記帳或投資帳本 */
 type AppMode = 'daily' | 'investment';
 
 /** 投資模式底部 5 分頁代碼 */
 type InvestmentTab = 'holdings' | 'list' | 'trade' | 'report' | 'settings';
-
-/** 投資模式佔位分頁說明對照表（Wave 3 接通前顯示） */
-const INVESTMENT_PLACEHOLDER_META: Record<
-  Exclude<InvestmentTab, 'holdings'>,
-  { icon: string; title: string; description: string }
-> = {
-  list: {
-    icon: '📋',
-    title: '投資交易明細',
-    description: '交易流水篩選、賣出批次重配與歷史紀錄編輯／刪除功能將於 Wave 3 接通。',
-  },
-  trade: {
-    icon: '✍️',
-    title: '新增投資紀錄',
-    description: '買賣交易、資金異動（入金／出金／換匯／轉帳）、配息與公司行動表單將於 Wave 3 接通。',
-  },
-  report: {
-    icon: '📊',
-    title: '投資區間報表',
-    description: '區間績效總覽、XIRR 年化報酬率、資產配置與走勢圖表將於 Wave 3 接通。',
-  },
-  settings: {
-    icon: '⚙️',
-    title: '投資帳本管理',
-    description: '標準 CSV 匯入精靈、投資獨立 JSON 備份還原與公開追蹤清單管理將於 Wave 3 接通。',
-  },
-};
 
 /** 由網址查詢參數讀取初始目標模式、分頁與錯誤回報意圖 */
 function readInitialRouteIntent(): {
@@ -80,8 +59,14 @@ const currentTab = ref<'list' | 'transaction' | 'report' | 'settings'>(
 /** 投資模式目前選取的分頁視圖：預設為 'holdings'（持倉總覽） */
 const investmentTab = ref<InvestmentTab>('holdings');
 
-/** 從持倉總覽跳轉至紀錄／匯入頁時暫存的導引提示訊息 */
-const investmentPendingHint = ref('');
+/** 投資模組共用損益配色偏好（跨持倉、報表與管理頁即時同步） */
+const { pnlScheme } = useInvestmentPreferences();
+
+/** 從持倉總覽跳轉至紀錄表單時帶入的預填設定 */
+const investmentFormPreset = ref<InvestmentFormPreset | undefined>(undefined);
+
+/** 當前正在編輯的投資事件（若無則為 null 處於新增模式） */
+const editingInvestmentEvent = ref<InvestmentEvent | null>(null);
 
 /** 認證導回後是否自動開啟錯誤回報表單 */
 const autoOpenBugReport = ref(initialIntent.openBugReport);
@@ -114,8 +99,18 @@ function switchAppMode(targetMode: AppMode) {
   appMode.value = targetMode;
   if (targetMode === 'investment') {
     investmentTab.value = 'holdings';
-    investmentPendingHint.value = '';
+    editingInvestmentEvent.value = null;
+    investmentFormPreset.value = undefined;
   }
+}
+
+/**
+ * 切換投資底部導覽分頁，並清理殘留的編輯／跨頁預填狀態
+ */
+function switchInvestmentTab(targetTab: InvestmentTab) {
+  investmentTab.value = targetTab;
+  editingInvestmentEvent.value = null;
+  investmentFormPreset.value = undefined;
 }
 
 /**
@@ -126,20 +121,53 @@ function handleGoToInvestmentTrade(payload?: {
   accountId?: number;
   symbol?: string;
 }) {
+  editingInvestmentEvent.value = null;
+  investmentFormPreset.value = {
+    tab: 'trade',
+    tradeSide: payload?.mode ?? 'buy',
+    accountId: payload?.accountId,
+    symbol: payload?.symbol,
+  };
   investmentTab.value = 'trade';
-  if (payload?.mode === 'sell' && payload.symbol) {
-    investmentPendingHint.value = `已帶入賣出標的「${payload.symbol}」，完整下單表單將於 Wave 3 接通。`;
-  } else {
-    investmentPendingHint.value = '';
-  }
 }
 
 /**
  * 處理持倉總覽頁點擊「匯入明細」跳轉至投資管理頁
  */
 function handleGoToInvestmentImport() {
+  editingInvestmentEvent.value = null;
+  investmentFormPreset.value = undefined;
   investmentTab.value = 'settings';
-  investmentPendingHint.value = '標準 CSV 交易匯入精靈將於 Wave 3 接通。';
+}
+
+/**
+ * 處理投資明細列表點擊「編輯」請求
+ */
+function handleEditInvestmentEvent(event: InvestmentEvent) {
+  investmentFormPreset.value = undefined;
+  editingInvestmentEvent.value = event;
+  investmentTab.value = 'trade';
+}
+
+/**
+ * 處理投資記帳儲存完成，重設狀態並切回投資明細分頁
+ */
+function handleInvestmentFormSaved() {
+  editingInvestmentEvent.value = null;
+  investmentFormPreset.value = undefined;
+  investmentTab.value = 'list';
+}
+
+/**
+ * 處理投資表單取消操作（若為編輯模式則返回明細列表）
+ */
+function handleInvestmentFormCancel() {
+  const wasEditing = Boolean(editingInvestmentEvent.value);
+  editingInvestmentEvent.value = null;
+  investmentFormPreset.value = undefined;
+  if (wasEditing) {
+    investmentTab.value = 'list';
+  }
 }
 
 /**
@@ -240,36 +268,24 @@ function handleTransactionCancel() {
           @go-to-trade="handleGoToInvestmentTrade"
           @go-to-import="handleGoToInvestmentImport"
         />
-
-        <!-- 其餘 4 分頁簡潔佔位提示（待 Wave 3 接通） -->
-        <section
-          v-else
-          class="rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xs space-y-3"
-        >
-          <div class="text-3xl">{{ INVESTMENT_PLACEHOLDER_META[investmentTab].icon }}</div>
-          <h2 class="text-base font-bold text-slate-800">
-            {{ INVESTMENT_PLACEHOLDER_META[investmentTab].title }}
-          </h2>
-          <p class="text-xs text-slate-500 leading-relaxed">
-            {{ INVESTMENT_PLACEHOLDER_META[investmentTab].description }}
-          </p>
-          <p
-            v-if="investmentPendingHint"
-            class="rounded-xl border border-cyan-100 bg-cyan-50 px-3 py-2 text-xs font-medium text-cyan-800"
-          >
-            {{ investmentPendingHint }}
-          </p>
-          <button
-            type="button"
-            class="mt-2 inline-flex items-center justify-center rounded-xl bg-cyan-800 px-4 py-2 text-xs font-bold text-white hover:bg-cyan-900"
-            @click="
-              investmentTab = 'holdings';
-              investmentPendingHint = '';
-            "
-          >
-            返回 💼 持倉總覽
-          </button>
-        </section>
+        <InvestmentTransactionList
+          v-else-if="investmentTab === 'list'"
+          @edit="handleEditInvestmentEvent"
+        />
+        <InvestmentFormShell
+          v-else-if="investmentTab === 'trade'"
+          :preset="investmentFormPreset"
+          :edit-event="editingInvestmentEvent"
+          @saved="handleInvestmentFormSaved"
+          @cancel="handleInvestmentFormCancel"
+        />
+        <InvestmentReportView
+          v-else-if="investmentTab === 'report'"
+          :pnl-scheme="pnlScheme"
+        />
+        <InvestmentSettingsView
+          v-else-if="investmentTab === 'settings'"
+        />
       </template>
     </main>
 
@@ -349,7 +365,7 @@ function handleTransactionCancel() {
           :aria-selected="investmentTab === 'holdings'"
           class="flex flex-col items-center justify-center flex-1 py-1 rounded-xl transition-all"
           :class="investmentTab === 'holdings' ? 'text-cyan-900 font-bold' : 'text-slate-400 hover:text-slate-600 font-medium'"
-          @click="investmentTab = 'holdings'; investmentPendingHint = ''"
+          @click="switchInvestmentTab('holdings')"
         >
           <span class="text-lg">💼</span>
           <span class="text-xs mt-0.5">持倉</span>
@@ -361,7 +377,7 @@ function handleTransactionCancel() {
           :aria-selected="investmentTab === 'list'"
           class="flex flex-col items-center justify-center flex-1 py-1 rounded-xl transition-all"
           :class="investmentTab === 'list' ? 'text-cyan-900 font-bold' : 'text-slate-400 hover:text-slate-600 font-medium'"
-          @click="investmentTab = 'list'; investmentPendingHint = ''"
+          @click="switchInvestmentTab('list')"
         >
           <span class="text-lg">📋</span>
           <span class="text-xs mt-0.5">明細</span>
@@ -373,7 +389,7 @@ function handleTransactionCancel() {
           :aria-selected="investmentTab === 'trade'"
           class="flex flex-col items-center justify-center flex-1 py-1 rounded-xl transition-all"
           :class="investmentTab === 'trade' ? 'text-cyan-900 font-bold' : 'text-slate-400 hover:text-slate-600 font-medium'"
-          @click="investmentTab = 'trade'; investmentPendingHint = ''"
+          @click="switchInvestmentTab('trade')"
         >
           <span class="text-lg">✍️</span>
           <span class="text-xs mt-0.5">紀錄</span>
@@ -385,7 +401,7 @@ function handleTransactionCancel() {
           :aria-selected="investmentTab === 'report'"
           class="flex flex-col items-center justify-center flex-1 py-1 rounded-xl transition-all"
           :class="investmentTab === 'report' ? 'text-cyan-900 font-bold' : 'text-slate-400 hover:text-slate-600 font-medium'"
-          @click="investmentTab = 'report'; investmentPendingHint = ''"
+          @click="switchInvestmentTab('report')"
         >
           <span class="text-lg">📊</span>
           <span class="text-xs mt-0.5">報表</span>
@@ -397,7 +413,7 @@ function handleTransactionCancel() {
           :aria-selected="investmentTab === 'settings'"
           class="flex flex-col items-center justify-center flex-1 py-1 rounded-xl transition-all"
           :class="investmentTab === 'settings' ? 'text-cyan-900 font-bold' : 'text-slate-400 hover:text-slate-600 font-medium'"
-          @click="investmentTab = 'settings'; investmentPendingHint = ''"
+          @click="switchInvestmentTab('settings')"
         >
           <span class="text-lg">⚙️</span>
           <span class="text-xs mt-0.5">管理</span>

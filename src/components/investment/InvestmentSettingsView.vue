@@ -30,13 +30,20 @@ import {
   previewInvestmentBackupImport,
   type InvestmentBackupPreviewData,
 } from '@/investment/utils/investmentBackup';
-import type { InvestmentAccount } from '@/types/investment';
+import type { InvestmentAccount, InvestmentAssetType } from '@/types/investment';
+import {
+  INVESTMENT_PNL_SCHEME_STORAGE_KEY,
+  useInvestmentPreferences,
+} from '@/investment/composables/useInvestmentPreferences';
+import {
+  fetchTrackedAssets,
+  updateTrackedAsset,
+  type TrackedAssetItem,
+} from '@/investment/utils/marketApi';
 import InvestmentImportWizardModal from './InvestmentImportWizardModal.vue';
 
-/** 盈虧色系偏好 localStorage 儲存鍵 */
-const PNL_SCHEME_STORAGE_KEY = 'sanddollar_inv_pnl_scheme';
-/** 盈虧色系偏好型別（對齊 useInvestmentPreferences：'green_up' 綠賺紅賠 | 'red_up' 紅賺綠賠） */
-type PnlScheme = 'green_up' | 'red_up';
+/** 共用投資模組盈虧色系偏好（跨持倉、報表與管理頁即時同步） */
+const { pnlScheme, setPnlScheme } = useInvestmentPreferences();
 
 /** 投資帳戶清單 */
 const accounts = ref<InvestmentAccount[]>([]);
@@ -80,11 +87,14 @@ const isBackupImporting = ref(false);
 const backupFeedback = ref<{ type: 'success' | 'error'; message: string } | null>(null);
 const backupFileInputRef = ref<HTMLInputElement | null>(null);
 
-/** 盈虧色系偏好：預設 'green_up' 綠賺紅賠 | 'red_up' 紅賺綠賠 */
-const pnlScheme = ref<PnlScheme>('green_up');
-
 /** 行情快取清除回饋 */
 const cacheFeedback = ref('');
+
+/** 公開行情追蹤清單（Supabase 排程用）狀態 */
+const trackedAssets = ref<TrackedAssetItem[]>([]);
+const isLoadingTracked = ref(false);
+const trackedErrorMessage = ref('');
+const trackedUpdatingSymbol = ref<string | null>(null);
 
 /** 二次確認清空投資資料庫步驟 */
 const clearConfirmDialogRef = ref<HTMLDialogElement | null>(null);
@@ -128,26 +138,89 @@ async function loadInvestmentOverview() {
 }
 
 /**
- * 自 localStorage 讀取盈虧色系偏好
- * 相容舊版鍵值：若讀取到 'tw' 或 'red_up' 視為紅賺綠賠（'red_up'），否則一律為綠賺紅賠（'green_up'）
+ * 同步檢查舊版 localStorage 盈虧偏好鍵值（相容舊值 'tw' -> 'red_up'）
  */
-function loadPnlSchemePreference() {
+function syncLegacyPnlSchemePreference() {
   try {
-    const saved = window.localStorage.getItem(PNL_SCHEME_STORAGE_KEY);
-    pnlScheme.value = saved === 'tw' || saved === 'red_up' ? 'red_up' : 'green_up';
+    const saved = window.localStorage.getItem(INVESTMENT_PNL_SCHEME_STORAGE_KEY);
+    if (saved === 'tw') {
+      setPnlScheme('red_up');
+    }
   } catch {
-    pnlScheme.value = 'green_up';
+    // 受限環境忽略讀取異常
   }
 }
 
-/** 切換並持久化盈虧色系偏好 */
-function setPnlScheme(scheme: PnlScheme) {
-  pnlScheme.value = scheme;
-  try {
-    window.localStorage.setItem(PNL_SCHEME_STORAGE_KEY, scheme);
-  } catch {
-    // 受限環境忽略儲存異常
+/** 取得公開行情追蹤標的之資產類別繁體中文顯示標籤 */
+function getTrackedAssetTypeLabel(assetType: string): string {
+  switch (assetType as InvestmentAssetType) {
+    case 'tw_stock':
+      return '台股';
+    case 'tw_etf':
+      return '台股 ETF';
+    case 'us_stock':
+      return '美股';
+    case 'us_etf':
+      return '美股 ETF';
+    case 'fund':
+      return '基金';
+    case 'bond':
+      return '債券';
+    case 'crypto':
+      return '加密貨幣';
+    default:
+      return assetType || '投資標的';
   }
+}
+
+/** 載入 Cloudflare + Supabase 自動登記之公開行情追蹤清單（離線或未認證時優雅降級） */
+async function loadTrackedAssets(): Promise<void> {
+  if (isLoadingTracked.value) return;
+  isLoadingTracked.value = true;
+  trackedErrorMessage.value = '';
+  try {
+    const res = await fetchTrackedAssets();
+    if (!res.ok) {
+      trackedErrorMessage.value = res.message || '暫時無法取得公開行情追蹤清單';
+      return;
+    }
+    trackedAssets.value = res.items;
+  } finally {
+    isLoadingTracked.value = false;
+  }
+}
+
+/** 共用更新追蹤清單設定 helper（切換 isActive 或 providerHint） */
+async function patchTrackedItem(
+  symbol: string,
+  patch: { isActive?: boolean; providerHint?: 'auto' | 'manual_only' },
+): Promise<void> {
+  if (trackedUpdatingSymbol.value) return;
+  trackedUpdatingSymbol.value = symbol;
+  trackedErrorMessage.value = '';
+  try {
+    const res = await updateTrackedAsset(symbol, patch);
+    if (!res.ok || !res.item) {
+      trackedErrorMessage.value = res.message || `更新追蹤標的「${symbol}」設定失敗`;
+      return;
+    }
+    trackedAssets.value = trackedAssets.value.map((entry) =>
+      entry.symbol === symbol ? res.item! : entry,
+    );
+  } finally {
+    trackedUpdatingSymbol.value = null;
+  }
+}
+
+/** 切換單一標的自動排程啟用／停用狀態 */
+function handleToggleTrackedActive(item: TrackedAssetItem): void {
+  void patchTrackedItem(item.symbol, { isActive: !item.isActive });
+}
+
+/** 切換單一標的抓取模式（auto ↔ manual_only） */
+function handleToggleTrackedProvider(item: TrackedAssetItem): void {
+  const nextHint = item.providerHint === 'manual_only' ? 'auto' : 'manual_only';
+  void patchTrackedItem(item.symbol, { providerHint: nextHint });
 }
 
 /** 開啟或收合新增帳戶表單 */
@@ -525,8 +598,8 @@ watch(
 );
 
 onMounted(async () => {
-  loadPnlSchemePreference();
-  await loadInvestmentOverview();
+  syncLegacyPnlSchemePreference();
+  await Promise.all([loadInvestmentOverview(), loadTrackedAssets()]);
 });
 </script>
 
@@ -857,7 +930,127 @@ onMounted(async () => {
       </div>
     </section>
 
-    <!-- 4. 快取管理與危險清空操作區 -->
+    <!-- 4. 公開行情追蹤清單（Supabase 排程用，僅唯讀展示與切換開關，不提供手動新增入口） -->
+    <section
+      data-testid="tracked-assets-section"
+      class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3"
+    >
+      <header class="flex items-center justify-between gap-2">
+        <div>
+          <h2 class="text-sm font-bold text-slate-800">公開行情追蹤清單（Supabase 排程用）</h2>
+          <p class="text-[11px] text-slate-500">
+            由持倉同步時自動登記，僅供調整自動抓取開關與報價模式
+          </p>
+        </div>
+        <button
+          type="button"
+          data-testid="btn-refresh-tracked-assets"
+          :disabled="isLoadingTracked"
+          class="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+          @click="loadTrackedAssets"
+        >
+          {{ isLoadingTracked ? '載入中...' : '重新整理' }}
+        </button>
+      </header>
+
+      <div
+        v-if="trackedErrorMessage"
+        role="alert"
+        class="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-xs font-medium text-amber-800"
+      >
+        {{ trackedErrorMessage }}
+      </div>
+
+      <div
+        v-if="isLoadingTracked && trackedAssets.length === 0"
+        class="rounded-xl bg-slate-50 p-4 text-center text-xs text-slate-500"
+      >
+        正在讀取公開行情追蹤清單...
+      </div>
+
+      <div
+        v-else-if="trackedAssets.length === 0"
+        class="rounded-xl bg-slate-50 p-4 text-center text-xs text-slate-500"
+      >
+        目前尚無已登記之追蹤標的（於持倉頁同步最新報價後將自動納入排程）。
+      </div>
+
+      <ul v-else class="divide-y divide-slate-100 rounded-xl border border-slate-200">
+        <li
+          v-for="item in trackedAssets"
+          :key="item.symbol"
+          :data-testid="`tracked-asset-${item.symbol}`"
+          class="p-3 space-y-2"
+        >
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0 space-y-0.5">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-xs font-extrabold text-slate-900">{{ item.symbol }}</span>
+                <span v-if="item.assetName" class="text-xs font-medium text-slate-600 truncate">
+                  {{ item.assetName }}
+                </span>
+                <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                  {{ getTrackedAssetTypeLabel(item.assetType) }}
+                </span>
+              </div>
+              <div class="text-[11px] text-slate-500 space-x-2">
+                <span>報價來源：{{ item.lastSource || '尚未同步' }}</span>
+                <span>·</span>
+                <span class="tabular-nums">
+                  上次更新：{{ item.lastFetchedDate || '尚無紀錄' }}
+                </span>
+              </div>
+              <p v-if="item.lastError" class="text-[11px] font-medium text-rose-600">
+                異常訊息：{{ item.lastError }}
+              </p>
+            </div>
+
+            <div class="flex flex-col items-end gap-1 shrink-0">
+              <span
+                class="rounded-full px-2 py-0.5 text-[10px] font-bold"
+                :class="
+                  item.isActive
+                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                    : 'bg-slate-100 text-slate-500 border border-slate-200'
+                "
+              >
+                {{ item.isActive ? '排程啟用中' : '已暫停' }}
+              </span>
+              <span class="text-[10px] text-slate-400">
+                {{ item.providerHint === 'manual_only' ? '僅手動模式' : '自動來源' }}
+              </span>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap justify-end gap-1.5 pt-1">
+            <button
+              type="button"
+              :disabled="trackedUpdatingSymbol === item.symbol"
+              class="rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors disabled:opacity-50"
+              :class="
+                item.isActive
+                  ? 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+              "
+              @click="handleToggleTrackedActive(item)"
+            >
+              {{ item.isActive ? '停用追蹤' : '啟用追蹤' }}
+            </button>
+
+            <button
+              type="button"
+              :disabled="trackedUpdatingSymbol === item.symbol"
+              class="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              @click="handleToggleTrackedProvider(item)"
+            >
+              {{ item.providerHint === 'manual_only' ? '切換為自動' : '切換為手動' }}
+            </button>
+          </div>
+        </li>
+      </ul>
+    </section>
+
+    <!-- 5. 快取管理與危險清空操作區 -->
     <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
       <div>
         <h2 class="text-sm font-bold text-slate-800">本機快取與資料維護</h2>

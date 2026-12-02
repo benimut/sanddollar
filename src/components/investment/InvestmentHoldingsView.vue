@@ -38,6 +38,7 @@ import {
   getPnlTextClass,
 } from '@/investment/utils/pnlStyle';
 import { useInvestmentPreferences } from '@/investment/composables/useInvestmentPreferences';
+import { syncHeldMarketQuotes } from '@/investment/utils/marketApi';
 import InvestmentAccountModal from '@/components/investment/InvestmentAccountModal.vue';
 import ManualPriceModal, {
   type ManualPriceModalTarget,
@@ -81,9 +82,11 @@ const sortOption = ref<HoldingSortOption>('value_desc');
 const isCashPoolExpanded = ref(false);
 const expandedLotKeys = ref<Record<string, boolean>>({});
 
-/** 行情重整非阻斷提示訊息與時間 */
+/** 行情重整非阻斷提示訊息、狀態等級與時間 */
+const isSyncingQuotes = ref(false);
 const lastRefreshedLabel = ref('');
 const quoteNoticeMessage = ref('');
+const quoteNoticeKind = ref<'info' | 'warning' | 'error'>('info');
 
 /** 彈窗控制狀態 */
 const isAccountModalOpen = ref(false);
@@ -461,15 +464,47 @@ async function handlePriceSaved(): Promise<void> {
 }
 
 /**
- * 重新整理本機行情快照（雲端自動更新將於後續版本接通）
+ * 同步公開市場最新行情與匯率至本機快照並重算持倉市值（離線或失敗時安全降級不阻斷）
  */
 async function handleRefreshQuotes(): Promise<void> {
-  await loadPortfolioData();
-  const now = new Date();
-  const hh = String(now.getHours()).padStart(2, '0');
-  const mm = String(now.getMinutes()).padStart(2, '0');
-  lastRefreshedLabel.value = `${hh}:${mm}`;
-  quoteNoticeMessage.value = '已重新載入本機最新行情快照；手動改價可點擊各標的「改價」。';
+  if (isSyncingQuotes.value) return;
+  isSyncingQuotes.value = true;
+  try {
+    const syncRes = await syncHeldMarketQuotes();
+    await loadPortfolioData();
+
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    lastRefreshedLabel.value = `${hh}:${mm}`;
+
+    if (!syncRes.ok) {
+      quoteNoticeKind.value = syncRes.statusKind === 'offline' ? 'warning' : 'error';
+      quoteNoticeMessage.value =
+        syncRes.message || '同步最新報價失敗，已退回顯示本機快取資料。';
+      return;
+    }
+
+    if (syncRes.errors.length > 0) {
+      const errorDetail = syncRes.errors
+        .map((e) => `${e.symbol || e.baseCurrency || '未知標的'}：${e.error}`)
+        .join('；');
+      quoteNoticeKind.value = 'warning';
+      quoteNoticeMessage.value = `已更新部分行情（${syncRes.prices.length} 檔報價、${syncRes.fx.length} 筆匯率）；部分項目失敗：${errorDetail}`;
+      return;
+    }
+
+    if (syncRes.prices.length === 0 && syncRes.fx.length === 0) {
+      quoteNoticeKind.value = 'info';
+      quoteNoticeMessage.value = '目前無需同步的持有標的或外幣，已重新載入本機最新快照。';
+      return;
+    }
+
+    quoteNoticeKind.value = 'info';
+    quoteNoticeMessage.value = `已同步 ${syncRes.prices.length} 檔標的報價與 ${syncRes.fx.length} 筆外幣匯率，持倉市值已重算。`;
+  } finally {
+    isSyncingQuotes.value = false;
+  }
 }
 
 onMounted(() => {
@@ -596,10 +631,11 @@ onMounted(() => {
         <div class="flex items-center justify-between gap-2 text-xs">
           <button
             type="button"
-            class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-100"
+            :disabled="isSyncingQuotes"
+            class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
             @click="handleRefreshQuotes"
           >
-            🔄 同步最新報價<span v-if="lastRefreshedLabel" class="ml-1 text-slate-400 tabular-nums">({{ lastRefreshedLabel }})</span>
+            {{ isSyncingQuotes ? '🔄 同步最新報價中...' : '🔄 同步最新報價' }}<span v-if="lastRefreshedLabel" class="ml-1 text-slate-400 tabular-nums">({{ lastRefreshedLabel }})</span>
           </button>
 
           <button
@@ -613,7 +649,14 @@ onMounted(() => {
 
         <p
           v-if="quoteNoticeMessage"
-          class="rounded-lg bg-cyan-50/70 px-2.5 py-1.5 text-[11px] text-cyan-800"
+          class="rounded-lg px-2.5 py-1.5 text-[11px]"
+          :class="
+            quoteNoticeKind === 'error'
+              ? 'bg-rose-50 text-rose-700 border border-rose-200'
+              : quoteNoticeKind === 'warning'
+                ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                : 'bg-cyan-50/70 text-cyan-800'
+          "
         >
           {{ quoteNoticeMessage }}
         </p>
@@ -852,7 +895,7 @@ onMounted(() => {
                   class="text-sm font-extrabold tabular-nums"
                   :class="getPnlTextClass(holding.unrealizedPnl, pnlScheme)"
                 >
-                  {{ formatSignedCurrency(holding.unrealizedPnl, holding.currency) }}
+                  {{ formatSignedCurrency(holding.unrealizedPnl, holding.currency, true) }}
                 </div>
                 <div
                   v-if="holding.currency !== 'TWD' && holding.unrealizedPnlTwd !== undefined"

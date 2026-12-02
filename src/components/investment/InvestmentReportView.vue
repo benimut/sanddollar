@@ -41,6 +41,8 @@ import {
   type SymbolRankingRow,
 } from '@/investment/engine/reportEngine';
 import { getTodayDateString, shiftMonth } from '@/utils/date';
+import { isBrowserOffline } from '@/utils/cloudflareApi';
+import { fetchMarketHistory } from '@/investment/utils/marketApi';
 import type {
   InvestmentAccount,
   InvestmentEvent,
@@ -557,8 +559,84 @@ function formatPercent(rate: number | null, withSign = true): string {
 }
 
 // ============================================================================
-// 資料載入與響應式監聽
+// 資料載入、歷史行情補抓與響應式監聽
 // ============================================================================
+
+let isComponentUnmounted = false;
+let historySyncSeq = 0;
+const syncedRangeKeys = new Set<string>();
+
+/**
+ * 自所有投資事件提取歷史補抓所需的標的代號與非 TWD 外幣清單
+ */
+function extractReportMarketTargets(): { symbols: string[]; currencies: string[] } {
+  const symbolSet = new Set<string>();
+  const currencySet = new Set<string>();
+
+  for (const ev of events.value) {
+    if (ev.symbol?.trim()) {
+      symbolSet.add(ev.symbol.trim());
+    }
+    const candidates = [ev.currency, ev.fromCurrency, ev.toCurrency];
+    for (const raw of candidates) {
+      const code = raw?.trim().toUpperCase();
+      if (code && code !== 'TWD') {
+        currencySet.add(code);
+      }
+    }
+  }
+
+  return {
+    symbols: Array.from(symbolSet),
+    currencies: Array.from(currencySet),
+  };
+}
+
+/**
+ * 於在線環境非同步嘗試向後端補抓區間歷史收盤價與匯率並寫入本機快照；
+ * 離線或任何異常時靜默退回本機快照（LOCF），絕不阻斷報表顯示。
+ */
+async function syncHistoryForCurrentRange(): Promise<void> {
+  if (isComponentUnmounted || isBrowserOffline()) return;
+  if (!startDate.value || !endDate.value || startDate.value > endDate.value) return;
+
+  const rangeKey = `${startDate.value}__${endDate.value}`;
+  if (syncedRangeKeys.has(rangeKey)) return;
+
+  const { symbols, currencies } = extractReportMarketTargets();
+  if (symbols.length === 0 && currencies.length === 0) return;
+
+  const currentSeq = ++historySyncSeq;
+  try {
+    const res = await fetchMarketHistory({
+      symbols,
+      currencies,
+      startDate: startDate.value,
+      endDate: endDate.value,
+      dbInstance: investmentDb,
+    });
+
+    if (isComponentUnmounted || currentSeq !== historySyncSeq) return;
+    if (!res.ok) return;
+
+    syncedRangeKeys.add(rangeKey);
+    if (res.prices.length === 0 && res.fx.length === 0) return;
+
+    const [updatedPrices, updatedFx] = await Promise.all([
+      investmentDb.priceSnapshots.toArray(),
+      investmentDb.fxSnapshots.toArray(),
+    ]);
+    if (isComponentUnmounted || currentSeq !== historySyncSeq) return;
+
+    priceSnapshots.value = updatedPrices;
+    fxSnapshots.value = updatedFx;
+    recomputeReport();
+    await nextTick();
+    renderAllCharts();
+  } catch {
+    // 歷史補抓任何非預期異常均靜默略過，確保本機快照 LOCF 報表正常顯示
+  }
+}
 
 async function loadData(): Promise<void> {
   isLoading.value = true;
@@ -584,6 +662,7 @@ async function loadData(): Promise<void> {
 
   await nextTick();
   renderAllCharts();
+  void syncHistoryForCurrentRange();
 }
 
 watch([selectedAccountId, startDate, endDate], async () => {
@@ -591,6 +670,7 @@ watch([selectedAccountId, startDate, endDate], async () => {
   recomputeReport();
   await nextTick();
   renderAllCharts();
+  void syncHistoryForCurrentRange();
 });
 
 watch(pieDimension, async () => {
@@ -607,10 +687,12 @@ watch(periodBucket, async () => {
 });
 
 onMounted(async () => {
+  isComponentUnmounted = false;
   await loadData();
 });
 
 onUnmounted(() => {
+  isComponentUnmounted = true;
   lineChartInstance = destroyChart(lineChartInstance);
   pieChartInstance = destroyChart(pieChartInstance);
   barChartInstance = destroyChart(barChartInstance);

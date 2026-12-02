@@ -238,7 +238,7 @@ onMounted(async () => {
           :class="!isValid ? 'border-rose-400' : 'border-slate-300'"
           @change="handleCategoryChange"
         >
-          <option value="">-- 請選擇日常分類 --</option>
+          <option value="">-- 請選擇分類 --</option>
           <option v-for="cat in categoryOptions" :key="cat" :value="cat">
             {{ cat }}
           </option>

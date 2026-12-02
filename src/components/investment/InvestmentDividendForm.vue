@@ -215,7 +215,7 @@ const validationError = computed<string>(() => {
     return '請輸入大於 0 的配息金額。';
   }
   if (!isDailySyncValid.value) {
-    return '已開啟同步日常帳本，請選擇日常分類。';
+    return '已開啟同步日常帳本，請先於上方選取目標分類。';
   }
   if (!isTwdEquivalentValid.value) {
     return '外幣配息同步日常收入時，必須填寫大於 0 的台幣等值（TWD）。';
