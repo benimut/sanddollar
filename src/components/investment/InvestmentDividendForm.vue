@@ -1,0 +1,460 @@
+<script setup lang="ts">
+/**
+ * @file InvestmentDividendForm.vue
+ * @description 投資現金股利／配息記帳表單元件
+ *
+ * 核心職責：
+ * 1. 記錄特定標的或帳戶現金股利（支援原幣配息總額與預扣稅費／手續費扣除，計算實領淨額）。
+ * 2. 整合 DailySyncSection，預設關閉，開啟後可將實領淨配息單向同步至日常收入帳本（分類初始為空）。
+ * 3. 寫入前執行 validateLedgerMutation 檢核，編輯既有已同步事件時連動更新日常收入紀錄。
+ */
+
+import { ref, computed, watch, onMounted, useId } from 'vue';
+import { db } from '@/db';
+import {
+  getInvestmentAccounts,
+  getInvestmentEvents,
+  addInvestmentEvent,
+  updateInvestmentEvent,
+} from '@/db/investmentDb';
+import { validateLedgerMutation } from '@/investment/engine/ledgerEngine';
+import {
+  syncInvestmentEventToDaily,
+  updateSyncedDailyRecord,
+} from '@/investment/utils/dailySync';
+import { getTodayDateString } from '@/utils/date';
+import {
+  INVESTMENT_CURRENCIES,
+  type DailySyncFormState,
+  type InvestmentAccount,
+  type InvestmentEvent,
+  type InvestmentFormPreset,
+} from '@/types/investment';
+import DailySyncSection from './DailySyncSection.vue';
+
+const props = withDefaults(
+  defineProps<{
+    /** 預設選取之投資帳戶 ID */
+    initialAccountId?: number;
+    /** 跨頁帶入預填設定 */
+    preset?: InvestmentFormPreset;
+    /** 編輯既有配息事件 */
+    editEvent?: InvestmentEvent | null;
+  }>(),
+  {},
+);
+
+const emit = defineEmits<{
+  (e: 'saved', event: InvestmentEvent): void;
+  (e: 'cancel'): void;
+}>();
+
+const uid = useId();
+const isEditMode = computed(() => Boolean(props.editEvent?.id));
+
+const accounts = ref<InvestmentAccount[]>([]);
+const allEvents = ref<InvestmentEvent[]>([]);
+const isLoading = ref(false);
+const isSubmitting = ref(false);
+const submitError = ref('');
+
+/** 表單欄位狀態 */
+const accountId = ref<number | ''>('');
+const date = ref<string>(getTodayDateString());
+const currency = ref<string>('TWD');
+const symbol = ref<string>('');
+const assetName = ref<string>('');
+const grossAmount = ref<string>('');
+const fee = ref<string>('0');
+const note = ref<string>('');
+
+/** 跨帳本同步狀態 */
+const dailySyncState = ref<DailySyncFormState>({
+  enabled: false,
+  category: '',
+  incomeSource: '',
+});
+const isDailySyncValid = ref(true);
+const syncedRecordMissing = ref(false);
+
+/** 初始化欄位 */
+async function initFromProps(): Promise<void> {
+  const ev = props.editEvent;
+  if (ev) {
+    accountId.value = ev.accountId;
+    date.value = ev.date || getTodayDateString();
+    currency.value = ev.currency || 'TWD';
+    symbol.value = ev.symbol ?? '';
+    assetName.value = ev.assetName ?? '';
+    grossAmount.value = ev.amount !== undefined ? String(ev.amount) : '';
+    fee.value = ev.fee !== undefined ? String(ev.fee) : '0';
+    note.value = ev.note ?? '';
+
+    if (ev.syncedDailyType === 'income' && ev.syncedDailyRecordId) {
+      const inc = await db.incomes.get(ev.syncedDailyRecordId);
+      if (inc) {
+        dailySyncState.value = {
+          enabled: true,
+          category: inc.category ?? '',
+          incomeSource: inc.source ?? '',
+        };
+        syncedRecordMissing.value = false;
+      } else {
+        dailySyncState.value = { enabled: false, category: '', incomeSource: '' };
+        syncedRecordMissing.value = true;
+      }
+    } else {
+      dailySyncState.value = { enabled: false, category: '', incomeSource: '' };
+      syncedRecordMissing.value = false;
+    }
+    return;
+  }
+
+  const p = props.preset;
+  if (p?.accountId !== undefined) {
+    accountId.value = p.accountId;
+  } else if (props.initialAccountId !== undefined) {
+    accountId.value = props.initialAccountId;
+  }
+  date.value = getTodayDateString();
+  currency.value = p?.currency ?? 'TWD';
+  symbol.value = p?.symbol ?? '';
+  assetName.value = p?.assetName ?? '';
+  grossAmount.value = '';
+  fee.value = '0';
+  note.value = '';
+  dailySyncState.value = {
+    enabled: false,
+    category: '',
+    incomeSource: '',
+  };
+  syncedRecordMissing.value = false;
+}
+
+/** 載入帳戶與事件資料 */
+async function loadLedgerData(): Promise<void> {
+  isLoading.value = true;
+  try {
+    const [accList, evList] = await Promise.all([
+      getInvestmentAccounts(),
+      getInvestmentEvents(),
+    ]);
+    accounts.value = accList;
+    allEvents.value = evList;
+    if (accountId.value === '' && accList.length > 0 && accList[0].id !== undefined) {
+      accountId.value = accList[0].id;
+    }
+  } finally {
+    isLoading.value = false;
+  }
+}
+
+onMounted(async () => {
+  await initFromProps();
+  await loadLedgerData();
+});
+
+watch(
+  () => [props.editEvent, props.preset, props.initialAccountId] as const,
+  async () => {
+    await initFromProps();
+  },
+);
+
+const currencyOptions = computed<string[]>(() => {
+  const set = new Set<string>(INVESTMENT_CURRENCIES);
+  if (currency.value) set.add(currency.value);
+  return Array.from(set);
+});
+
+const numericGrossAmount = computed(() => {
+  const n = Number(grossAmount.value);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+});
+
+const numericFee = computed(() => {
+  const n = Number(fee.value);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+});
+
+/** 實領配息淨額 */
+const netDividendAmount = computed(() => Math.max(0, numericGrossAmount.value - numericFee.value));
+
+const canSubmit = computed(() => {
+  if (isLoading.value || isSubmitting.value) return false;
+  if (typeof accountId.value !== 'number' || !date.value) return false;
+  if (numericGrossAmount.value <= 0) return false;
+  if (!isDailySyncValid.value) return false;
+  return true;
+});
+
+function formatMoney(val: number): string {
+  if (!Number.isFinite(val)) return '0';
+  return val.toLocaleString('zh-TW', { maximumFractionDigits: 4 });
+}
+
+/** 儲存配息事件並執行同步寫入／更新 */
+async function handleSubmit(): Promise<void> {
+  submitError.value = '';
+  if (!canSubmit.value) {
+    submitError.value = !isDailySyncValid.value
+      ? '已開啟同步日常帳本，請選擇日常分類。'
+      : '請確認帳戶、日期與大於 0 的配息金額皆已填寫。';
+    return;
+  }
+
+  const now = Date.now();
+  const candidate: InvestmentEvent = {
+    ...(isEditMode.value && props.editEvent?.id !== undefined ? { id: props.editEvent.id } : {}),
+    accountId: Number(accountId.value),
+    date: date.value,
+    type: 'dividend',
+    currency: currency.value,
+    symbol: symbol.value.trim() || undefined,
+    assetName: assetName.value.trim() || undefined,
+    amount: numericGrossAmount.value,
+    fee: numericFee.value,
+    note: note.value.trim() || undefined,
+    syncedDailyType: props.editEvent?.syncedDailyType,
+    syncedDailyRecordId: props.editEvent?.syncedDailyRecordId,
+    createdAt: isEditMode.value && props.editEvent ? props.editEvent.createdAt : now,
+    updatedAt: now,
+  };
+
+  const validation = validateLedgerMutation(accounts.value, allEvents.value, {
+    kind: 'upsert_event',
+    event: candidate,
+  });
+
+  if (!validation.valid) {
+    submitError.value = validation.issues.map((i) => i.message).join('；');
+    return;
+  }
+
+  isSubmitting.value = true;
+  try {
+    const accName = accounts.value.find((a) => a.id === candidate.accountId)?.name ?? '投資帳戶';
+
+    if (isEditMode.value && props.editEvent?.id !== undefined) {
+      const { id, ...changes } = candidate;
+      await updateInvestmentEvent(id!, changes);
+
+      if (props.editEvent.syncedDailyType && props.editEvent.syncedDailyRecordId) {
+        await updateSyncedDailyRecord(
+          props.editEvent.syncedDailyType,
+          props.editEvent.syncedDailyRecordId,
+          {
+            date: candidate.date,
+            amount: netDividendAmount.value,
+            category: dailySyncState.value.category || undefined,
+            incomeSource: dailySyncState.value.incomeSource || undefined,
+            note: candidate.note,
+          },
+        );
+      }
+
+      const savedEvent: InvestmentEvent = { ...candidate, id };
+      await loadLedgerData();
+      emit('saved', savedEvent);
+      return;
+    }
+
+    if (dailySyncState.value.enabled) {
+      const syncRes = await syncInvestmentEventToDaily(candidate, {
+        enabled: true,
+        category: dailySyncState.value.category,
+        incomeSource: dailySyncState.value.incomeSource,
+        accountName: accName,
+      });
+      if (syncRes) {
+        candidate.syncedDailyType = syncRes.syncedDailyType;
+        candidate.syncedDailyRecordId = syncRes.syncedDailyRecordId;
+      }
+    }
+
+    const { id: _unused, ...payload } = candidate;
+    const savedId = await addInvestmentEvent(payload);
+    const savedEvent: InvestmentEvent = { ...candidate, id: savedId };
+    await loadLedgerData();
+    emit('saved', savedEvent);
+  } catch (err) {
+    submitError.value = err instanceof Error ? err.message : '儲存配息紀錄時發生錯誤';
+  } finally {
+    isSubmitting.value = false;
+  }
+}
+</script>
+
+<template>
+  <form class="space-y-4" @submit.prevent="handleSubmit">
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div class="space-y-1">
+        <label :for="`div-account-${uid}`" class="block text-xs font-semibold text-slate-700">
+          投資帳戶
+        </label>
+        <select
+          :id="`div-account-${uid}`"
+          v-model="accountId"
+          name="accountId"
+          required
+          class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
+        >
+          <option v-if="accounts.length === 0" value="" disabled>請先建立投資帳戶</option>
+          <option v-for="acc in accounts" :key="acc.id" :value="acc.id">
+            {{ acc.name }}
+          </option>
+        </select>
+      </div>
+
+      <div class="space-y-1">
+        <label :for="`div-date-${uid}`" class="block text-xs font-semibold text-slate-700">
+          配息日期
+        </label>
+        <input
+          :id="`div-date-${uid}`"
+          v-model="date"
+          type="date"
+          name="date"
+          required
+          class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
+        />
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div class="space-y-1">
+        <label :for="`div-currency-${uid}`" class="block text-xs font-semibold text-slate-700">
+          配息幣別
+        </label>
+        <select
+          :id="`div-currency-${uid}`"
+          v-model="currency"
+          name="currency"
+          class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
+        >
+          <option v-for="cur in currencyOptions" :key="cur" :value="cur">
+            {{ cur }}
+          </option>
+        </select>
+      </div>
+
+      <div class="space-y-1">
+        <label :for="`div-symbol-${uid}`" class="block text-xs font-semibold text-slate-700">
+          標的代號（選填）
+        </label>
+        <input
+          :id="`div-symbol-${uid}`"
+          v-model="symbol"
+          type="text"
+          name="symbol"
+          placeholder="例如：0050、AAPL"
+          class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
+        />
+      </div>
+
+      <div class="space-y-1">
+        <label :for="`div-asset-name-${uid}`" class="block text-xs font-semibold text-slate-700">
+          標的名稱（選填）
+        </label>
+        <input
+          :id="`div-asset-name-${uid}`"
+          v-model="assetName"
+          type="text"
+          name="assetName"
+          placeholder="例如：元大台灣50"
+          class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
+        />
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div class="space-y-1">
+        <label :for="`div-amount-${uid}`" class="block text-xs font-semibold text-slate-700">
+          配息金額（稅前總額）
+        </label>
+        <input
+          :id="`div-amount-${uid}`"
+          v-model="grossAmount"
+          type="number"
+          step="any"
+          min="0"
+          name="amount"
+          required
+          placeholder="輸入配息總額"
+          class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
+        />
+      </div>
+
+      <div class="space-y-1">
+        <label :for="`div-fee-${uid}`" class="block text-xs font-semibold text-slate-700">
+          預扣稅費／匯費手續費
+        </label>
+        <input
+          :id="`div-fee-${uid}`"
+          v-model="fee"
+          type="number"
+          step="any"
+          min="0"
+          name="fee"
+          class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
+        />
+      </div>
+    </div>
+
+    <div class="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs flex items-center justify-between">
+      <span class="font-semibold text-emerald-900">實領配息淨額：</span>
+      <span class="font-extrabold text-emerald-700">
+        {{ currency }} {{ formatMoney(netDividendAmount) }}
+      </span>
+    </div>
+
+    <!-- 跨帳本同步日常收入 -->
+    <DailySyncSection
+      v-model="dailySyncState"
+      sync-type="income"
+      :is-edit-mode="isEditMode"
+      :synced-record-missing="syncedRecordMissing"
+      @validation-change="isDailySyncValid = $event"
+    />
+
+    <div class="space-y-1">
+      <label :for="`div-note-${uid}`" class="block text-xs font-semibold text-slate-700">
+        備註（選填）
+      </label>
+      <input
+        :id="`div-note-${uid}`"
+        v-model="note"
+        type="text"
+        name="note"
+        placeholder="輸入配息備註"
+        class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
+      />
+    </div>
+
+    <p
+      v-if="submitError"
+      role="alert"
+      class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700"
+    >
+      {{ submitError }}
+    </p>
+
+    <div class="flex gap-2 pt-1">
+      <button
+        v-if="isEditMode"
+        type="button"
+        class="flex-1 rounded-xl border border-slate-300 bg-white py-2.5 text-sm font-bold text-slate-700 hover:bg-slate-50"
+        @click="emit('cancel')"
+      >
+        取消
+      </button>
+      <button
+        type="submit"
+        :disabled="!canSubmit"
+        class="flex-1 rounded-xl bg-teal-600 py-2.5 text-sm font-bold text-white shadow-xs transition-colors hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {{ isEditMode ? '儲存更新' : '確認新增配息' }}
+      </button>
+    </div>
+  </form>
+</template>

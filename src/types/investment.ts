@@ -133,6 +133,10 @@ export interface InvestmentEvent {
   ratioDenominator?: number;
   /** 使用者自訂備註 */
   note?: string;
+  /** 跨帳本同步至日常帳本之紀錄類型（'expense' 支出或 'income' 收入） */
+  syncedDailyType?: 'expense' | 'income';
+  /** 跨帳本同步至日常帳本之紀錄主鍵 ID */
+  syncedDailyRecordId?: number;
   /** 記錄建立時間戳記（毫秒 Epoch 時間） */
   createdAt: number;
   /** 記錄最後更新時間戳記（毫秒 Epoch 時間） */
@@ -486,3 +490,88 @@ export interface LedgerValidationResult {
   /** 完整重放試算結果 */
   replayResult?: LedgerReplayResult;
 }
+
+/**
+ * 投資表單同步日常帳本設定狀態
+ */
+export interface DailySyncFormState {
+  /** 是否啟用同步寫入日常帳本 */
+  enabled: boolean;
+  /** 目標日常分類（啟用時必填，預設必為空字串 ''） */
+  category: string;
+  /** 支出支付方式（入金同步支出時使用） */
+  paymentMethod?: string;
+  /** 收入來源（出金／配息同步收入時使用） */
+  incomeSource?: string;
+}
+
+/**
+ * 投資表單殼層支援之頁籤類型
+ */
+export type InvestmentFormTab = 'trade' | 'cash' | 'dividend' | 'corporate_action';
+
+/**
+ * 從其他頁面（如持倉頁）跳轉至投資記帳表單時帶入之預填參數
+ */
+export interface InvestmentFormPreset {
+  /** 預設頁籤 */
+  tab?: InvestmentFormTab;
+  /** 買賣方向 */
+  tradeSide?: 'buy' | 'sell';
+  /** 資金異動子模式 */
+  cashMode?: 'deposit' | 'withdraw' | 'fx_exchange' | 'transfer';
+  /** 預選帳戶 ID */
+  accountId?: number;
+  /** 預填標的代號 */
+  symbol?: string;
+  /** 預填標的名稱 */
+  assetName?: string;
+  /** 預填資產類型 */
+  assetType?: InvestmentAssetType;
+  /** 預填幣別 */
+  currency?: InvestmentCurrency;
+}
+
+/**
+ * 投資表單支援之預設幣別選項清單
+ */
+export const INVESTMENT_CURRENCIES: readonly string[] = [
+  'TWD',
+  'USD',
+  'JPY',
+  'EUR',
+  'HKD',
+  'CNY',
+  'GBP',
+];
+
+/**
+ * 投資資產分類選單選項清單
+ */
+export const INVESTMENT_ASSET_TYPE_OPTIONS: ReadonlyArray<{
+  value: InvestmentAssetType;
+  label: string;
+}> = [
+  { value: 'tw_stock', label: '台股' },
+  { value: 'tw_etf', label: '台股 ETF' },
+  { value: 'us_stock', label: '美股' },
+  { value: 'us_etf', label: '美股 ETF' },
+  { value: 'fund', label: '基金' },
+  { value: 'bond', label: '債券' },
+  { value: 'crypto', label: '加密貨幣' },
+  { value: 'other', label: '其他' },
+];
+
+/**
+ * 投資事件類型繁體中文顯示標籤映射
+ */
+export const INVESTMENT_EVENT_TYPE_LABELS: Record<InvestmentEventType, string> = {
+  buy: '買入',
+  sell: '賣出',
+  deposit: '入金',
+  withdraw: '出金',
+  fx_exchange: '換匯',
+  transfer: '轉帳',
+  dividend: '配息',
+  corporate_action: '公司行動',
+};
