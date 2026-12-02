@@ -575,3 +575,100 @@ export const INVESTMENT_EVENT_TYPE_LABELS: Record<InvestmentEventType, string> =
   dividend: '配息',
   corporate_action: '公司行動',
 };
+
+/**
+ * 本機快取之 Supabase 公開行情追蹤標的（IndexedDB trackedAssets 表）
+ */
+export interface TrackedAssetCacheRecord {
+  /** 標的代號（主鍵） */
+  symbol: string;
+  /** 標的名稱 */
+  assetName: string;
+  /** 資產類型 */
+  assetType: string;
+  /** 計價幣別 */
+  currency: string;
+  /** 報價來源提示（auto / manual_only 等） */
+  providerHint: string;
+  /** 上次成功抓取之報價來源 */
+  lastSource: string;
+  /** 是否啟用排程 */
+  isActive: boolean;
+  /** 上次成功抓取日期（YYYY-MM-DD） */
+  lastFetchedDate: string | null;
+  /** 最近一次錯誤訊息 */
+  lastError: string | null;
+  /** 遠端最後更新時間（ISO 8601） */
+  updatedAt: string;
+}
+
+/**
+ * 本機 Supabase 行情備份同步中繼資料（IndexedDB syncMetadata 表）
+ */
+export interface MarketSyncMetadata {
+  /** 固定鍵名 */
+  key: 'market_backup';
+  /** 遠端追蹤清單最後更新時間（ISO 8601） */
+  trackedUpdatedAt: string | null;
+  /** 遠端每日股價／淨值最後更新時間（ISO 8601） */
+  pricesUpdatedAt: string | null;
+  /** 遠端每日匯率最後更新時間（ISO 8601） */
+  fxUpdatedAt: string | null;
+  /** 遠端追蹤清單總筆數 */
+  trackedCount: number;
+  /** 遠端每日股價／淨值總筆數 */
+  pricesCount: number;
+  /** 遠端每日匯率總筆數 */
+  fxCount: number;
+  /** 本機最後比對檢查時間（毫秒 Epoch） */
+  lastCheckedAt: number;
+  /** 本機最後實際寫入同步時間（毫秒 Epoch） */
+  lastSyncedAt: number | null;
+}
+
+/**
+ * Worker /api/market/sync-status 回傳之輕量比對狀態（最小化傳輸）
+ */
+export interface MarketSyncStatusDto {
+  trackedUpdatedAt: string | null;
+  pricesUpdatedAt: string | null;
+  fxUpdatedAt: string | null;
+  trackedCount: number;
+  pricesCount: number;
+  fxCount: number;
+}
+
+/**
+ * Worker /api/market/backup 回傳之完整／增量備份資料酬載
+ */
+export interface MarketBackupResponseDto {
+  trackedAssets: TrackedAssetCacheRecord[];
+  prices: Array<{
+    symbol: string;
+    date: string;
+    price: number;
+    currency: InvestmentCurrency;
+    source: string;
+    updatedAt: string;
+  }>;
+  fx: Array<{
+    baseCurrency: InvestmentCurrency;
+    quoteCurrency: InvestmentCurrency;
+    date: string;
+    rate: number;
+    source: string;
+    updatedAt: string;
+  }>;
+  status: MarketSyncStatusDto;
+}
+
+/**
+ * 從持倉頁跳轉至投資報表頁時帶入之預設顯示設定
+ */
+export interface InvestmentReportPreset {
+  /** 目標子頁籤：績效報表或市場行情與價格表 */
+  subTab?: 'performance' | 'market';
+  /** 欲自動選取並顯示單一走勢圖之標的代號 */
+  symbol?: string;
+}
+

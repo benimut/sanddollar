@@ -15,15 +15,24 @@ import {
   isBrowserOffline,
 } from '@/utils/cloudflareApi';
 import {
+  applyMarketFullBackup,
+  applyMarketIncrementalBackup,
   getInvestmentAccounts,
   getInvestmentEvents,
+  getMarketSyncMetadata,
   investmentDb,
+  saveMarketSyncMetadata,
   upsertFxSnapshot,
   upsertPriceSnapshot,
   type InvestmentDatabase,
 } from '@/db/investmentDb';
 import { LEDGER_EPSILON, replayLedger } from '@/investment/engine/ledgerEngine';
-import type { InvestmentAssetType } from '@/types/investment';
+import type {
+  InvestmentAssetType,
+  MarketBackupResponseDto,
+  MarketSyncMetadata,
+  MarketSyncStatusDto,
+} from '@/types/investment';
 
 /** 行情 API 執行狀態分類 */
 export type MarketApiStatusKind =
@@ -551,3 +560,260 @@ export async function updateTrackedAsset(
     item: res.data?.item ?? null,
   };
 }
+
+/** 備份同步結果模式 */
+export type MarketBackupSyncMode = 'up_to_date' | 'incremental' | 'full' | 'skipped';
+
+/** 備份同步檢查回傳結果 */
+export interface MarketBackupSyncResult {
+  ok: boolean;
+  statusKind: MarketApiStatusKind;
+  mode: MarketBackupSyncMode;
+  message: string;
+  syncedPricesCount: number;
+  syncedFxCount: number;
+  syncedTrackedCount: number;
+}
+
+/**
+ * 將後端備份 DTO 轉換為本機 IndexedDB 格式並執行完整或增量寫入
+ */
+async function persistMarketBackupPayload(
+  backup: MarketBackupResponseDto,
+  mode: 'full' | 'incremental',
+  dbInstance: InvestmentDatabase,
+  checkedAt: number,
+): Promise<void> {
+  const now = Date.now();
+  const prices = (Array.isArray(backup.prices) ? backup.prices : []).map((p) => ({
+    symbol: p.symbol,
+    date: p.date,
+    price: p.price,
+    currency: p.currency,
+    source: p.source,
+    updatedAt: p.updatedAt ? Date.parse(p.updatedAt) || now : now,
+  }));
+  const fx = (Array.isArray(backup.fx) ? backup.fx : []).map((f) => ({
+    baseCurrency: f.baseCurrency,
+    quoteCurrency: f.quoteCurrency,
+    date: f.date,
+    rate: f.rate,
+    source: f.source,
+    updatedAt: f.updatedAt ? Date.parse(f.updatedAt) || now : now,
+  }));
+  const trackedAssets = Array.isArray(backup.trackedAssets) ? backup.trackedAssets : [];
+
+  const metadata: MarketSyncMetadata = {
+    key: 'market_backup',
+    trackedUpdatedAt: backup.status?.trackedUpdatedAt ?? null,
+    pricesUpdatedAt: backup.status?.pricesUpdatedAt ?? null,
+    fxUpdatedAt: backup.status?.fxUpdatedAt ?? null,
+    trackedCount: backup.status?.trackedCount ?? trackedAssets.length,
+    pricesCount: backup.status?.pricesCount ?? prices.length,
+    fxCount: backup.status?.fxCount ?? fx.length,
+    lastCheckedAt: checkedAt,
+    lastSyncedAt: now,
+  };
+
+  if (mode === 'full') {
+    await applyMarketFullBackup({ trackedAssets, prices, fx, metadata }, dbInstance);
+  } else {
+    await applyMarketIncrementalBackup({ trackedAssets, prices, fx, metadata }, dbInstance);
+  }
+}
+
+/**
+ * 開 App 輕量檢查與最小化備份同步：
+ * 1. 先呼叫極小化的 GET /api/market/sync-status 比對全域最新 updated_at 與筆數（間接維持 Supabase 7 天活躍）。
+ * 2. 若本機與遠端完全一致，則不呼叫 /api/market/backup，零價格資料傳輸。
+ * 3. 若本機尚未備份或遠端筆數減少，則執行全量同步；若遠端有新增／更新，則以 since 執行增量同步。
+ */
+export async function checkAndSyncMarketBackup(
+  options: { dbInstance?: InvestmentDatabase; fetcher?: typeof fetch } = {},
+): Promise<MarketBackupSyncResult> {
+  const dbInstance = options.dbInstance ?? investmentDb;
+  const checkedAt = Date.now();
+
+  const statusRes = await requestMarketJson<MarketSyncStatusDto>('/api/market/sync-status', {
+    method: 'GET',
+    fetcher: options.fetcher,
+  });
+
+  if (!statusRes.ok) {
+    return {
+      ok: false,
+      statusKind: statusRes.statusKind,
+      mode: 'skipped',
+      message: statusRes.message,
+      syncedPricesCount: 0,
+      syncedFxCount: 0,
+      syncedTrackedCount: 0,
+    };
+  }
+  if (!statusRes.data) {
+    return {
+      ok: false,
+      statusKind: 'server_error',
+      mode: 'skipped',
+      message: '伺服器未回傳有效同步狀態',
+      syncedPricesCount: 0,
+      syncedFxCount: 0,
+      syncedTrackedCount: 0,
+    };
+  }
+
+  const remote = statusRes.data;
+  const localMeta = await getMarketSyncMetadata(dbInstance);
+
+  const isUpToDate =
+    localMeta !== null &&
+    localMeta.trackedUpdatedAt === remote.trackedUpdatedAt &&
+    localMeta.trackedCount === remote.trackedCount &&
+    localMeta.pricesUpdatedAt === remote.pricesUpdatedAt &&
+    localMeta.pricesCount === remote.pricesCount &&
+    localMeta.fxUpdatedAt === remote.fxUpdatedAt &&
+    localMeta.fxCount === remote.fxCount;
+
+  if (isUpToDate && localMeta) {
+    await saveMarketSyncMetadata({ ...localMeta, lastCheckedAt: checkedAt }, dbInstance);
+    return {
+      ok: true,
+      statusKind: 'ok',
+      mode: 'up_to_date',
+      message: '本機行情備份已是最新狀態',
+      syncedPricesCount: 0,
+      syncedFxCount: 0,
+      syncedTrackedCount: 0,
+    };
+  }
+
+  const needFullSync =
+    !localMeta ||
+    remote.trackedCount < localMeta.trackedCount ||
+    remote.pricesCount < localMeta.pricesCount ||
+    remote.fxCount < localMeta.fxCount;
+
+  const queryParams = new URLSearchParams();
+  if (!needFullSync && localMeta) {
+    if (
+      localMeta.trackedUpdatedAt === remote.trackedUpdatedAt &&
+      localMeta.trackedCount === remote.trackedCount
+    ) {
+      queryParams.set('skipTracked', '1');
+    } else if (localMeta.trackedUpdatedAt) {
+      queryParams.set('sinceTracked', localMeta.trackedUpdatedAt);
+    }
+
+    if (
+      localMeta.pricesUpdatedAt === remote.pricesUpdatedAt &&
+      localMeta.pricesCount === remote.pricesCount
+    ) {
+      queryParams.set('skipPrices', '1');
+    } else if (localMeta.pricesUpdatedAt) {
+      queryParams.set('sincePrices', localMeta.pricesUpdatedAt);
+    }
+
+    if (
+      localMeta.fxUpdatedAt === remote.fxUpdatedAt &&
+      localMeta.fxCount === remote.fxCount
+    ) {
+      queryParams.set('skipFx', '1');
+    } else if (localMeta.fxUpdatedAt) {
+      queryParams.set('sinceFx', localMeta.fxUpdatedAt);
+    }
+  }
+
+  const queryStr = queryParams.toString();
+  const backupUrl = queryStr ? `/api/market/backup?${queryStr}` : '/api/market/backup';
+  const backupRes = await requestMarketJson<MarketBackupResponseDto>(backupUrl, {
+    method: 'GET',
+    fetcher: options.fetcher,
+  });
+
+  if (!backupRes.ok) {
+    return {
+      ok: false,
+      statusKind: backupRes.statusKind,
+      mode: 'skipped',
+      message: backupRes.message,
+      syncedPricesCount: 0,
+      syncedFxCount: 0,
+      syncedTrackedCount: 0,
+    };
+  }
+  if (!backupRes.data) {
+    return {
+      ok: false,
+      statusKind: 'server_error',
+      mode: 'skipped',
+      message: '伺服器未回傳有效備份資料',
+      syncedPricesCount: 0,
+      syncedFxCount: 0,
+      syncedTrackedCount: 0,
+    };
+  }
+
+  const syncMode: 'full' | 'incremental' = needFullSync ? 'full' : 'incremental';
+  await persistMarketBackupPayload(backupRes.data, syncMode, dbInstance, checkedAt);
+
+  return {
+    ok: true,
+    statusKind: 'ok',
+    mode: syncMode,
+    message: syncMode === 'full' ? '已完成 Supabase 完整行情備份' : '已增量同步最新 Supabase 行情',
+    syncedPricesCount: backupRes.data.prices?.length ?? 0,
+    syncedFxCount: backupRes.data.fx?.length ?? 0,
+    syncedTrackedCount: backupRes.data.trackedAssets?.length ?? 0,
+  };
+}
+
+/**
+ * 強制拉取 Supabase 完整行情備份並覆寫本機遠端快取（保留本機手動改價紀錄）
+ */
+export async function forceFullMarketBackup(
+  options: { dbInstance?: InvestmentDatabase; fetcher?: typeof fetch } = {},
+): Promise<MarketBackupSyncResult> {
+  const dbInstance = options.dbInstance ?? investmentDb;
+  const checkedAt = Date.now();
+
+  const backupRes = await requestMarketJson<MarketBackupResponseDto>('/api/market/backup', {
+    method: 'GET',
+    fetcher: options.fetcher,
+  });
+
+  if (!backupRes.ok) {
+    return {
+      ok: false,
+      statusKind: backupRes.statusKind,
+      mode: 'skipped',
+      message: backupRes.message,
+      syncedPricesCount: 0,
+      syncedFxCount: 0,
+      syncedTrackedCount: 0,
+    };
+  }
+  if (!backupRes.data) {
+    return {
+      ok: false,
+      statusKind: 'server_error',
+      mode: 'skipped',
+      message: '伺服器未回傳有效備份資料',
+      syncedPricesCount: 0,
+      syncedFxCount: 0,
+      syncedTrackedCount: 0,
+    };
+  }
+
+  await persistMarketBackupPayload(backupRes.data, 'full', dbInstance, checkedAt);
+
+  return {
+    ok: true,
+    statusKind: 'ok',
+    mode: 'full',
+    message: '已完成 Supabase 完整行情備份',
+    syncedPricesCount: backupRes.data.prices?.length ?? 0,
+    syncedFxCount: backupRes.data.fx?.length ?? 0,
+    syncedTrackedCount: backupRes.data.trackedAssets?.length ?? 0,
+  };
+}
+
