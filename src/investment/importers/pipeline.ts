@@ -17,10 +17,12 @@ import {
   EVENT_TYPE_PRIORITY,
   replayLedger,
 } from '@/investment/engine/ledgerEngine';
-import type {
-  InvestmentEvent,
-  LedgerIssue,
-  LotAllocationItem,
+import {
+  normalizeEventIncomeCategoryForFingerprint,
+  normalizeEventTradeKindForFingerprint,
+  type InvestmentEvent,
+  type LedgerIssue,
+  type LotAllocationItem,
 } from '@/types/investment';
 import { getBrokerImportPluginById } from './registry';
 import type {
@@ -55,6 +57,8 @@ function buildImportDuplicateFingerprint(
     | 'accountId'
     | 'date'
     | 'type'
+    | 'tradeKind'
+    | 'incomeCategory'
     | 'currency'
     | 'amount'
     | 'twdEquivalent'
@@ -83,6 +87,8 @@ function buildImportDuplicateFingerprint(
     accountId: event.accountId,
     date: event.date.trim(),
     type: event.type,
+    tradeKind: normalizeEventTradeKindForFingerprint(event),
+    incomeCategory: normalizeEventIncomeCategoryForFingerprint(event),
     currency: normUpper(event.currency),
     amount: normNum(event.amount),
     twdEquivalent: normNum(event.twdEquivalent),

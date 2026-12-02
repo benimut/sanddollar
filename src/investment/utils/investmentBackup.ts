@@ -11,13 +11,15 @@
 import { investmentDb, type InvestmentDatabase } from '@/db/investmentDb';
 import { EVENT_TYPE_PRIORITY, replayLedger } from '@/investment/engine/ledgerEngine';
 import { ensureUtf8Bom, formatCsvRow } from '@/investment/importers/utils';
-import type {
-  InvestmentAccount,
-  InvestmentEvent,
-  InvestmentSymbolRecord,
-  MarketFxSnapshot,
-  MarketPriceSnapshot,
-  RealizedTrade,
+import {
+  normalizeEventIncomeCategoryForFingerprint,
+  normalizeEventTradeKindForFingerprint,
+  type InvestmentAccount,
+  type InvestmentEvent,
+  type InvestmentSymbolRecord,
+  type MarketFxSnapshot,
+  type MarketPriceSnapshot,
+  type RealizedTrade,
 } from '@/types/investment';
 
 /**
@@ -150,6 +152,8 @@ function buildEventFingerprint(
     accountId: resolvedAccountId,
     date: normStr(event.date),
     type: normStr(event.type),
+    tradeKind: normalizeEventTradeKindForFingerprint(event),
+    incomeCategory: normalizeEventIncomeCategoryForFingerprint(event),
     currency: normStr(event.currency).toUpperCase(),
     amount: normNum(event.amount),
     twdEquivalent: normNum(event.twdEquivalent),
@@ -752,6 +756,8 @@ export function exportInvestmentEventsCsv(
     '日期',
     '帳戶名稱',
     '事件類型',
+    '交易種類(tradeKind)',
+    '收益分類(incomeCategory)',
     '幣別',
     '標的代號',
     '標的名稱',
@@ -795,6 +801,8 @@ export function exportInvestmentEventsCsv(
         ev.date,
         accountName,
         ev.type,
+        ev.tradeKind ?? '',
+        ev.incomeCategory ?? '',
         ev.currency,
         ev.symbol ?? '',
         ev.assetName ?? '',

@@ -19,7 +19,11 @@ import {
 import { getBrokerImportPluginById, getBrokerImportPlugins } from '@/investment/importers/registry';
 import { commitBrokerImport, previewBrokerImport } from '@/investment/importers/pipeline';
 import type { BrokerImportPreviewResult } from '@/investment/importers/types';
-import type { InvestmentAccount } from '@/types/investment';
+import {
+  getInvestmentEventDisplayLabel,
+  type InvestmentAccount,
+  type InvestmentEventType,
+} from '@/types/investment';
 
 const props = withDefaults(
   defineProps<{
@@ -68,8 +72,8 @@ const commitSummary = ref<{ importedCount: number; accountName: string } | null>
 /** 操作錯誤訊息 */
 const actionError = ref('');
 
-/** 事件類型繁體中文顯示對照 */
-const EVENT_TYPE_LABELS: Record<string, string> = {
+/** 匯入精靈基礎事件類型繁體中文顯示對照（保留「買進」「現金股利」既有呈現） */
+const EVENT_TYPE_LABELS: Partial<Record<InvestmentEventType, string>> = {
   deposit: '入金',
   withdraw: '出金',
   transfer: '跨帳轉帳',
@@ -560,7 +564,7 @@ onMounted(async () => {
                         <template v-if="row.event">
                           <span>{{ row.event.date }}</span>
                           <span class="mx-1.5">·</span>
-                          <span>{{ EVENT_TYPE_LABELS[row.event.type] ?? row.event.type }}</span>
+                          <span>{{ getInvestmentEventDisplayLabel(row.event, EVENT_TYPE_LABELS) }}</span>
                           <span v-if="row.event.symbol" class="ml-1.5 font-bold text-teal-700">
                             {{ row.event.symbol }}
                           </span>

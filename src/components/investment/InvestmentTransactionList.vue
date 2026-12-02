@@ -26,7 +26,7 @@ import {
 import { deleteSyncedDailyRecord } from '@/investment/utils/dailySync';
 import { getCurrentMonthString, shiftMonth } from '@/utils/date';
 import {
-  INVESTMENT_EVENT_TYPE_LABELS,
+  getInvestmentEventDisplayLabel,
   type InvestmentAccount,
   type InvestmentEvent,
   type InvestmentEventType,
@@ -64,10 +64,12 @@ const replayResult = ref<LedgerReplayResult | null>(null);
 const isLoading = ref(false);
 
 /** 篩選條件狀態 */
+type TransactionFilterType = 'all' | InvestmentEventType | 'ipo' | 'securities_lending' | 'interest';
+
 const selectedMonth = ref<string>(props.initialMonth);
 const showAllTime = ref<boolean>(props.initialShowAllTime);
 const selectedAccountId = ref<string>('');
-const selectedType = ref<'all' | InvestmentEventType>('all');
+const selectedType = ref<TransactionFilterType>('all');
 const searchKeyword = ref<string>('');
 
 /** 批次重配彈窗狀態 */
@@ -79,16 +81,19 @@ const pendingDeleteEvent = ref<InvestmentEvent | null>(null);
 const alsoDeleteSyncedDaily = ref<boolean>(true);
 const isDeleting = ref<boolean>(false);
 
-/** 類別膠囊按鈕清單 */
-const typeCapsules: ReadonlyArray<{ value: 'all' | InvestmentEventType; label: string }> = [
+/** 類別膠囊按鈕清單（支援買入／IPO 申購／配息／借券費／存款息篩選） */
+const typeCapsules: ReadonlyArray<{ value: TransactionFilterType; label: string }> = [
   { value: 'all', label: '全部' },
   { value: 'buy', label: '買入' },
+  { value: 'ipo', label: 'IPO 申購' },
   { value: 'sell', label: '賣出' },
   { value: 'deposit', label: '入金' },
   { value: 'withdraw', label: '出金' },
   { value: 'fx_exchange', label: '換匯' },
   { value: 'transfer', label: '轉帳' },
   { value: 'dividend', label: '配息' },
+  { value: 'securities_lending', label: '借券費' },
+  { value: 'interest', label: '存款息' },
   { value: 'corporate_action', label: '公司行動' },
 ];
 
@@ -172,13 +177,21 @@ const filteredEvents = computed<InvestmentEvent[]>(() => {
       if (targetAccId !== null && ev.accountId !== targetAccId && ev.targetAccountId !== targetAccId) {
         return false;
       }
-      if (selectedType.value !== 'all' && ev.type !== selectedType.value) {
-        return false;
+      if (selectedType.value !== 'all') {
+        if (selectedType.value === 'ipo') {
+          if (!(ev.type === 'buy' && ev.tradeKind === 'ipo')) return false;
+        } else if (selectedType.value === 'securities_lending') {
+          if (!(ev.type === 'dividend' && ev.incomeCategory === 'securities_lending')) return false;
+        } else if (selectedType.value === 'interest') {
+          if (!(ev.type === 'dividend' && ev.incomeCategory === 'interest')) return false;
+        } else if (ev.type !== selectedType.value) {
+          return false;
+        }
       }
       if (kw) {
         const accName = accountNameMap.value.get(ev.accountId) ?? '';
         const targetName = ev.targetAccountId ? (accountNameMap.value.get(ev.targetAccountId) ?? '') : '';
-        const typeLabel = INVESTMENT_EVENT_TYPE_LABELS[ev.type] ?? '';
+        const typeLabel = getInvestmentEventDisplayLabel(ev);
         const haystack = [
           ev.symbol ?? '',
           ev.assetName ?? '',
@@ -356,7 +369,7 @@ async function handleConfirmDelete(): Promise<void> {
           確認刪除此筆投資紀錄？
         </h1>
         <p class="text-xs text-slate-600 leading-relaxed">
-          即將刪除 {{ pendingDeleteEvent.date }} 的「{{ INVESTMENT_EVENT_TYPE_LABELS[pendingDeleteEvent.type] }}」紀錄，此操作無法復原。
+          即將刪除 {{ pendingDeleteEvent.date }} 的「{{ getInvestmentEventDisplayLabel(pendingDeleteEvent) }}」紀錄，此操作無法復原。
         </p>
 
         <div
@@ -536,7 +549,7 @@ async function handleConfirmDelete(): Promise<void> {
           <div class="min-w-0 space-y-1">
             <div class="flex flex-wrap items-center gap-1.5">
               <span class="rounded-md bg-teal-50 border border-teal-200 px-2 py-0.5 text-[11px] font-bold text-teal-800">
-                {{ INVESTMENT_EVENT_TYPE_LABELS[ev.type] }}
+                {{ getInvestmentEventDisplayLabel(ev) }}
               </span>
               <span class="text-xs font-semibold text-slate-500">{{ ev.date }}</span>
               <span class="text-xs font-medium text-slate-600">
@@ -559,7 +572,7 @@ async function handleConfirmDelete(): Promise<void> {
                 轉入至 {{ accountNameMap.get(ev.targetAccountId) ?? `#${ev.targetAccountId}` }}
               </template>
               <template v-else>
-                {{ INVESTMENT_EVENT_TYPE_LABELS[ev.type] }}
+                {{ getInvestmentEventDisplayLabel(ev) }}
               </template>
             </div>
 

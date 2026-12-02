@@ -33,6 +33,8 @@ import {
   exportInvestmentEventsCsv,
   exportRealizedPnlCsv,
 } from '@/investment/utils/investmentBackup';
+import { parseCsvRows } from '@/investment/importers/utils';
+import type { InvestmentEvent } from '@/types/investment';
 import InvestmentSettingsView from '@/components/investment/InvestmentSettingsView.vue';
 
 /** 掛載測試結果結構 */
@@ -806,6 +808,221 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       expect(pnlCsv.startsWith('\uFEFF')).toBe(true);
       expect(pnlCsv).toContain('2330');
       expect(pnlCsv).toContain('4750'); // (50*1000 - 50 - 150) - (50*(900+1)) = 49800 - 45050 = 4750
+    });
+
+    it('備份合併去重指紋應區分不同 tradeKind (market vs ipo) 與不同 incomeCategory (dividend vs securities_lending vs interest)', async () => {
+      const sameTs = 1700000000000;
+      const sharedAccount = {
+        name: '測試證券帳戶',
+        initialCapitalTwd: 200000,
+        initialCapitalDate: '2026-01-01',
+        createdAt: sameTs,
+        updatedAt: sameTs,
+      };
+
+      // 目標資料庫：既有一般買入 (market) 與一般現金股利 (dividend)
+      const targetAccId = await addInvestmentAccount(sharedAccount, targetDb);
+      await addInvestmentEvent(
+        {
+          accountId: targetAccId,
+          date: '2026-03-10',
+          type: 'buy',
+          tradeKind: 'market',
+          currency: 'TWD',
+          symbol: '9901',
+          assetName: '測試新股',
+          assetType: 'tw_stock',
+          quantity: 1000,
+          unitPrice: 20,
+          fee: 0,
+          tax: 0,
+          createdAt: sameTs,
+          updatedAt: sameTs,
+        } as Omit<InvestmentEvent, 'id'>,
+        targetDb,
+      );
+      await addInvestmentEvent(
+        {
+          accountId: targetAccId,
+          date: '2026-03-15',
+          type: 'dividend',
+          incomeCategory: 'dividend',
+          currency: 'TWD',
+          symbol: '9902',
+          assetName: '測試ETF',
+          amount: 500,
+          fee: 0,
+          createdAt: sameTs,
+          updatedAt: sameTs,
+        } as Omit<InvestmentEvent, 'id'>,
+        targetDb,
+      );
+
+      // 來源資料庫：同帳戶、同日、同標的、同金額與同 createdAt，但 tradeKind / incomeCategory 不同 + 1 筆完全相同之重複對照
+      const srcAccId = await addInvestmentAccount(sharedAccount, sourceDb);
+      // 1. 與目標一般買入完全同日同價量，但 tradeKind 為 ipo -> 不得誤判重複
+      await addInvestmentEvent(
+        {
+          accountId: srcAccId,
+          date: '2026-03-10',
+          type: 'buy',
+          tradeKind: 'ipo',
+          currency: 'TWD',
+          symbol: '9901',
+          assetName: '測試新股',
+          assetType: 'tw_stock',
+          quantity: 1000,
+          unitPrice: 20,
+          fee: 0,
+          tax: 0,
+          createdAt: sameTs,
+          updatedAt: sameTs,
+        } as Omit<InvestmentEvent, 'id'>,
+        sourceDb,
+      );
+      // 2. 與目標股利同日同標的同金額，但 incomeCategory 為 securities_lending -> 不得誤判重複
+      await addInvestmentEvent(
+        {
+          accountId: srcAccId,
+          date: '2026-03-15',
+          type: 'dividend',
+          incomeCategory: 'securities_lending',
+          currency: 'TWD',
+          symbol: '9902',
+          assetName: '測試ETF',
+          amount: 500,
+          fee: 0,
+          createdAt: sameTs,
+          updatedAt: sameTs,
+        } as Omit<InvestmentEvent, 'id'>,
+        sourceDb,
+      );
+      // 3. 同日同標的同金額，incomeCategory 為 interest -> 不得誤判重複
+      await addInvestmentEvent(
+        {
+          accountId: srcAccId,
+          date: '2026-03-15',
+          type: 'dividend',
+          incomeCategory: 'interest',
+          currency: 'TWD',
+          symbol: '9902',
+          assetName: '測試ETF',
+          amount: 500,
+          fee: 0,
+          createdAt: sameTs,
+          updatedAt: sameTs,
+        } as Omit<InvestmentEvent, 'id'>,
+        sourceDb,
+      );
+      // 4. 完全相同的 dividend（對照驗證：真正重複的事件仍應略過）
+      await addInvestmentEvent(
+        {
+          accountId: srcAccId,
+          date: '2026-03-15',
+          type: 'dividend',
+          incomeCategory: 'dividend',
+          currency: 'TWD',
+          symbol: '9902',
+          assetName: '測試ETF',
+          amount: 500,
+          fee: 0,
+          createdAt: sameTs,
+          updatedAt: sameTs,
+        } as Omit<InvestmentEvent, 'id'>,
+        sourceDb,
+      );
+
+      const backupJson = await exportInvestmentBackupData(sourceDb);
+      const preview = await previewInvestmentBackupImport(backupJson, targetDb);
+      expect(preview.success).toBe(true);
+      expect(preview.preview?.toAddCount.events).toBe(3);
+      expect(preview.preview?.skippedCount.events).toBe(1);
+
+      const importRes = await importInvestmentBackupData(backupJson, targetDb);
+      expect(importRes.success).toBe(true);
+      expect(importRes.importedCount.events).toBe(3);
+      expect(importRes.skippedCount.events).toBe(1);
+
+      const mergedEvents = (await getInvestmentEvents(targetDb)) as Array<
+        InvestmentEvent & { tradeKind?: string; incomeCategory?: string }
+      >;
+      expect(mergedEvents).toHaveLength(5);
+      expect(mergedEvents.some((e) => e.type === 'buy' && e.tradeKind === 'ipo')).toBe(true);
+      expect(mergedEvents.some((e) => e.type === 'dividend' && e.incomeCategory === 'securities_lending')).toBe(true);
+      expect(mergedEvents.some((e) => e.type === 'dividend' && e.incomeCategory === 'interest')).toBe(true);
+    });
+
+    it('exportInvestmentEventsCsv 匯出字串應包含 tradeKind 與 incomeCategory 欄位與對應值', () => {
+      const accounts = [
+        {
+          id: 1,
+          name: '測試綜合帳戶',
+          initialCapitalTwd: 200000,
+          initialCapitalDate: '2026-01-01',
+          createdAt: 1700000000000,
+          updatedAt: 1700000000000,
+        },
+      ];
+      const events = [
+        {
+          id: 1,
+          accountId: 1,
+          date: '2026-03-01',
+          type: 'buy' as const,
+          tradeKind: 'ipo',
+          currency: 'TWD',
+          symbol: '9901',
+          assetName: '測試新股',
+          assetType: 'tw_stock',
+          quantity: 1000,
+          unitPrice: 20,
+          fee: 70,
+          tax: 0,
+          createdAt: 1700000010000,
+          updatedAt: 1700000010000,
+        },
+        {
+          id: 2,
+          accountId: 1,
+          date: '2026-03-05',
+          type: 'dividend' as const,
+          incomeCategory: 'securities_lending',
+          currency: 'TWD',
+          symbol: '9902',
+          assetName: '測試ETF',
+          amount: 500,
+          fee: 0,
+          createdAt: 1700000020000,
+          updatedAt: 1700000020000,
+        },
+        {
+          id: 3,
+          accountId: 1,
+          date: '2026-03-10',
+          type: 'dividend' as const,
+          incomeCategory: 'interest',
+          currency: 'TWD',
+          amount: 200,
+          fee: 0,
+          createdAt: 1700000030000,
+          updatedAt: 1700000030000,
+        },
+      ] as InvestmentEvent[];
+
+      const csv = exportInvestmentEventsCsv(events, accounts);
+      expect(csv.startsWith('\uFEFF')).toBe(true);
+
+      const rows = parseCsvRows(csv.replace(/^\uFEFF/, ''));
+      expect(rows.length).toBe(4);
+      const header = rows[0];
+      const tradeKindIdx = header.findIndex((col) => col.includes('tradeKind'));
+      const incomeCategoryIdx = header.findIndex((col) => col.includes('incomeCategory'));
+      expect(tradeKindIdx).toBeGreaterThanOrEqual(0);
+      expect(incomeCategoryIdx).toBeGreaterThanOrEqual(0);
+
+      expect(rows[1][tradeKindIdx]).toBe('ipo');
+      expect(rows[2][incomeCategoryIdx]).toBe('securities_lending');
+      expect(rows[3][incomeCategoryIdx]).toBe('interest');
     });
   });
 

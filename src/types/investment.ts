@@ -48,6 +48,16 @@ export type CorporateActionKind = 'split' | 'reverse_split';
 export type LotAllocationMode = 'fifo' | 'manual';
 
 /**
+ * 買入交易種類（一般市場買入或 IPO 申購）
+ */
+export type InvestmentTradeKind = 'market' | 'ipo';
+
+/**
+ * 收益事件分類（現金股利、借券費收入、交割戶存款息）
+ */
+export type InvestmentIncomeCategory = 'dividend' | 'securities_lending' | 'interest';
+
+/**
  * 單筆買進批次指定沖銷明細
  */
 export interface LotAllocationItem {
@@ -89,6 +99,10 @@ export interface InvestmentEvent {
   date: string;
   /** 事件類型 */
   type: InvestmentEventType;
+  /** 買入交易種類（僅 buy 使用，缺省視為 'market'） */
+  tradeKind?: InvestmentTradeKind;
+  /** 收益事件分類（僅 dividend 使用，缺省視為 'dividend'） */
+  incomeCategory?: InvestmentIncomeCategory;
   /** 主要交易或現金池幣別代碼 */
   currency: InvestmentCurrency;
   /** 事件金額（用於入金、出金、轉帳、配息總額或反分割畸零股退現） */
@@ -235,6 +249,8 @@ export interface OpenLot {
   currency: InvestmentCurrency;
   /** 買進日期 */
   buyDate: string;
+  /** 買入交易種類（例如 'market' 或 'ipo'） */
+  tradeKind?: InvestmentTradeKind;
   /** 原始買進股數／單位數 */
   originalQuantity: number;
   /** 目前剩餘可賣股數／單位數 */
@@ -391,6 +407,8 @@ export interface DividendRecord {
   netAmount: number;
   /** 依帳戶該幣別均匯折算之新台幣淨配息 */
   twdNetAmount: number;
+  /** 收益事件分類（缺省為 'dividend'） */
+  incomeCategory?: InvestmentIncomeCategory;
 }
 
 /**
@@ -519,6 +537,10 @@ export interface InvestmentFormPreset {
   tab?: InvestmentFormTab;
   /** 買賣方向 */
   tradeSide?: 'buy' | 'sell';
+  /** 買入交易種類（例如 'market' 或 'ipo'） */
+  tradeKind?: InvestmentTradeKind;
+  /** 收益事件分類（例如 'dividend'、'securities_lending'、'interest'） */
+  incomeCategory?: InvestmentIncomeCategory;
   /** 資金異動子模式 */
   cashMode?: 'deposit' | 'withdraw' | 'fx_exchange' | 'transfer';
   /** 預選帳戶 ID */
@@ -576,6 +598,75 @@ export const INVESTMENT_EVENT_TYPE_LABELS: Record<InvestmentEventType, string> =
   dividend: '配息',
   corporate_action: '公司行動',
 };
+
+/**
+ * 買入交易種類繁體中文顯示標籤映射
+ */
+export const INVESTMENT_TRADE_KIND_LABELS: Record<InvestmentTradeKind, string> = {
+  market: '一般買入',
+  ipo: 'IPO 申購',
+};
+
+/**
+ * 收益分類繁體中文顯示標籤映射
+ */
+export const INVESTMENT_INCOME_CATEGORY_LABELS: Record<InvestmentIncomeCategory, string> = {
+  dividend: '現金股利',
+  securities_lending: '借券費',
+  interest: '存款息',
+};
+
+/**
+ * 取得投資事件（含 IPO 申購、借券費、存款息等子分類）的繁體中文顯示標籤
+ *
+ * @param event - 投資事件或包含 type / tradeKind / incomeCategory 的片段物件
+ * @param baseLabels - 選填之基礎事件類型標籤覆寫（例如匯入精靈使用「買進」／「現金股利」）
+ * @returns 對應繁體中文標籤字串
+ */
+export function getInvestmentEventDisplayLabel(
+  event: Pick<InvestmentEvent, 'type' | 'tradeKind' | 'incomeCategory'>,
+  baseLabels: Partial<Record<InvestmentEventType, string>> = INVESTMENT_EVENT_TYPE_LABELS,
+): string {
+  if (event.type === 'buy' && event.tradeKind === 'ipo') {
+    return INVESTMENT_TRADE_KIND_LABELS.ipo;
+  }
+  if (event.type === 'dividend') {
+    const category = event.incomeCategory ?? 'dividend';
+    if (category !== 'dividend') {
+      return INVESTMENT_INCOME_CATEGORY_LABELS[category] ?? INVESTMENT_EVENT_TYPE_LABELS.dividend;
+    }
+    return baseLabels.dividend ?? INVESTMENT_EVENT_TYPE_LABELS.dividend;
+  }
+  return baseLabels[event.type] ?? INVESTMENT_EVENT_TYPE_LABELS[event.type] ?? event.type;
+}
+
+/**
+ * 將買入事件之 tradeKind 正規化為去重指紋專用字串（僅 buy 有效，缺省視為 'market'）
+ *
+ * @param event - 投資事件或含 type / tradeKind 的片段物件
+ * @returns 正規化後之 tradeKind 字串，非 buy 事件回傳空字串
+ */
+export function normalizeEventTradeKindForFingerprint(
+  event: Pick<InvestmentEvent, 'type' | 'tradeKind'>,
+): string {
+  if (event.type !== 'buy') return '';
+  const raw = typeof event.tradeKind === 'string' ? event.tradeKind.trim() : '';
+  return raw || 'market';
+}
+
+/**
+ * 將收益事件之 incomeCategory 正規化為去重指紋專用字串（僅 dividend 有效，缺省視為 'dividend'）
+ *
+ * @param event - 投資事件或含 type / incomeCategory 的片段物件
+ * @returns 正規化後之 incomeCategory 字串，非 dividend 事件回傳空字串
+ */
+export function normalizeEventIncomeCategoryForFingerprint(
+  event: Pick<InvestmentEvent, 'type' | 'incomeCategory'>,
+): string {
+  if (event.type !== 'dividend') return '';
+  const raw = typeof event.incomeCategory === 'string' ? event.incomeCategory.trim() : '';
+  return raw || 'dividend';
+}
 
 /**
  * 本機快取之 Supabase 公開行情追蹤標的（IndexedDB trackedAssets 表）

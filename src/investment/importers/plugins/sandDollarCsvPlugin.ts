@@ -8,6 +8,8 @@
 import type {
   CorporateActionKind,
   InvestmentEventType,
+  InvestmentIncomeCategory,
+  InvestmentTradeKind,
 } from '@/types/investment';
 import type {
   BrokerImportPlugin,
@@ -29,6 +31,8 @@ import {
 export const STANDARD_CSV_HEADERS = [
   'date',
   'type',
+  'tradeKind',
+  'incomeCategory',
   'currency',
   'amount',
   'twdEquivalent',
@@ -65,6 +69,50 @@ const VALID_EVENT_TYPES = new Set<InvestmentEventType>([
   'sell',
 ]);
 
+/** 事件類型別名映射表（去空白並轉小寫後匹配） */
+const TYPE_ALIAS_MAP: Record<
+  string,
+  {
+    type: InvestmentEventType;
+    impliedTradeKind?: InvestmentTradeKind;
+    impliedIncomeCategory?: InvestmentIncomeCategory;
+  }
+> = {
+  deposit: { type: 'deposit' },
+  withdraw: { type: 'withdraw' },
+  transfer: { type: 'transfer' },
+  dividend: { type: 'dividend' },
+  fx_exchange: { type: 'fx_exchange' },
+  corporate_action: { type: 'corporate_action' },
+  buy: { type: 'buy' },
+  sell: { type: 'sell' },
+  ipo: { type: 'buy', impliedTradeKind: 'ipo' },
+  ipo申購: { type: 'buy', impliedTradeKind: 'ipo' },
+  securities_lending: { type: 'dividend', impliedIncomeCategory: 'securities_lending' },
+  借券費: { type: 'dividend', impliedIncomeCategory: 'securities_lending' },
+  interest: { type: 'dividend', impliedIncomeCategory: 'interest' },
+  存款息: { type: 'dividend', impliedIncomeCategory: 'interest' },
+};
+
+/** 交易種類別名映射表 */
+const TRADE_KIND_ALIAS_MAP: Record<string, InvestmentTradeKind> = {
+  market: 'market',
+  一般買入: 'market',
+  ipo: 'ipo',
+  ipo申購: 'ipo',
+};
+
+/** 收益分類別名映射表 */
+const INCOME_CATEGORY_ALIAS_MAP: Record<string, InvestmentIncomeCategory> = {
+  dividend: 'dividend',
+  現金股利: 'dividend',
+  配息: 'dividend',
+  securities_lending: 'securities_lending',
+  借券費: 'securities_lending',
+  interest: 'interest',
+  存款息: 'interest',
+};
+
 /** 支援之公司行動種類集合（僅限 split 與 reverse_split） */
 const VALID_ACTION_KINDS = new Set<CorporateActionKind>(['split', 'reverse_split']);
 
@@ -75,6 +123,12 @@ const HEADER_ALIAS_MAP: Record<string, StandardHeaderKey> = {
   type: 'type',
   事件類型: 'type',
   類型: 'type',
+  tradekind: 'tradeKind',
+  交易種類: 'tradeKind',
+  交易方式: 'tradeKind',
+  incomecategory: 'incomeCategory',
+  收益分類: 'incomeCategory',
+  配息分類: 'incomeCategory',
   currency: 'currency',
   幣別: 'currency',
   amount: 'amount',
@@ -170,11 +224,60 @@ function parseSingleRow(
     errors.push(`日期格式無效或日期不存在：${rawDate || '(空白)'}`);
   }
 
-  const rawType = readCell(rawRow, columnIndexMap, 'type').toLowerCase();
-  if (!VALID_EVENT_TYPES.has(rawType as InvestmentEventType)) {
-    errors.push(`不支援的事件類型：${rawType || '(空白)'}`);
+  const rawTypeCell = readCell(rawRow, columnIndexMap, 'type');
+  const normalizedTypeToken = rawTypeCell.replace(/\s+/g, '').toLowerCase();
+  const typeAlias = TYPE_ALIAS_MAP[normalizedTypeToken];
+  if (!typeAlias) {
+    errors.push(`不支援的事件類型：${rawTypeCell || '(空白)'}`);
   }
-  const type = rawType as InvestmentEventType;
+  const type = (typeAlias?.type ?? normalizedTypeToken) as InvestmentEventType;
+  const isValidType = Boolean(typeAlias && VALID_EVENT_TYPES.has(type));
+
+  // 解析並檢核選填 tradeKind / incomeCategory 欄位與 type 別名是否衝突
+  const rawTradeKindCell = readCell(rawRow, columnIndexMap, 'tradeKind');
+  const normalizedTradeKindToken = rawTradeKindCell.replace(/\s+/g, '').toLowerCase();
+  let explicitTradeKind: InvestmentTradeKind | undefined;
+  if (normalizedTradeKindToken) {
+    explicitTradeKind = TRADE_KIND_ALIAS_MAP[normalizedTradeKindToken];
+    if (!explicitTradeKind) {
+      errors.push(`無效的 tradeKind「${rawTradeKindCell}」，僅支援 market 或 ipo`);
+    } else if (isValidType && type !== 'buy') {
+      errors.push(`事件類型「${rawTypeCell}」不支援指定 tradeKind「${rawTradeKindCell}」`);
+    } else if (
+      typeAlias?.impliedTradeKind &&
+      explicitTradeKind !== typeAlias.impliedTradeKind
+    ) {
+      errors.push(
+        `事件類型「${rawTypeCell}」與 tradeKind「${rawTradeKindCell}」並存衝突`,
+      );
+    }
+  }
+
+  const rawIncomeCategoryCell = readCell(rawRow, columnIndexMap, 'incomeCategory');
+  const normalizedIncomeCategoryToken = rawIncomeCategoryCell.replace(/\s+/g, '').toLowerCase();
+  let explicitIncomeCategory: InvestmentIncomeCategory | undefined;
+  if (normalizedIncomeCategoryToken) {
+    explicitIncomeCategory = INCOME_CATEGORY_ALIAS_MAP[normalizedIncomeCategoryToken];
+    if (!explicitIncomeCategory) {
+      errors.push(
+        `無效的 incomeCategory「${rawIncomeCategoryCell}」，僅支援 dividend、securities_lending 或 interest`,
+      );
+    } else if (isValidType && type !== 'dividend') {
+      errors.push(
+        `事件類型「${rawTypeCell}」不支援指定 incomeCategory「${rawIncomeCategoryCell}」`,
+      );
+    } else if (
+      typeAlias?.impliedIncomeCategory &&
+      explicitIncomeCategory !== typeAlias.impliedIncomeCategory
+    ) {
+      errors.push(
+        `事件類型「${rawTypeCell}」與 incomeCategory「${rawIncomeCategoryCell}」並存衝突`,
+      );
+    }
+  }
+
+  const resolvedTradeKind = typeAlias?.impliedTradeKind ?? explicitTradeKind;
+  const resolvedIncomeCategory = typeAlias?.impliedIncomeCategory ?? explicitIncomeCategory;
 
   const rawCurrency = readCell(rawRow, columnIndexMap, 'currency').toUpperCase();
   const fromCurrency = readCell(rawRow, columnIndexMap, 'fromCurrency').toUpperCase() || undefined;
@@ -204,7 +307,7 @@ function parseSingleRow(
   if (tax < 0) errors.push('交易稅不可為負數');
 
   // 依事件類型執行專屬欄位規則驗證
-  if (VALID_EVENT_TYPES.has(type)) {
+  if (isValidType) {
     switch (type) {
       case 'deposit': {
         if (currency !== 'TWD') {
@@ -299,6 +402,10 @@ function parseSingleRow(
   const event: ParsedCandidateEvent = {
     date: normalizedDate,
     type,
+    ...(type === 'buy' && resolvedTradeKind ? { tradeKind: resolvedTradeKind } : {}),
+    ...(type === 'dividend' && resolvedIncomeCategory
+      ? { incomeCategory: resolvedIncomeCategory }
+      : {}),
     currency: currency || 'TWD',
     ...(amount !== undefined ? { amount } : {}),
     ...(twdEquivalent !== undefined ? { twdEquivalent } : {}),
@@ -342,15 +449,19 @@ export const sandDollarCsvPlugin: BrokerImportPlugin = {
   supportedExtensions: ['.csv'],
 
   generateTemplateCsv(): string {
+    const sampleObjects: Array<Partial<Record<StandardHeaderKey, string>>> = [
+      { date: '2026-01-02', type: 'deposit', currency: 'TWD', amount: '200000', fee: '0', feeCurrency: 'TWD', tax: '0', note: '起始加碼入金' },
+      { date: '2026-01-05', type: 'buy', tradeKind: 'market', currency: 'TWD', symbol: '2330', assetName: '台積電', assetType: 'tw_stock', quantity: '100', unitPrice: '900', fee: '128', feeCurrency: 'TWD', tax: '0', note: '台股買進範例' },
+      { date: '2026-01-10', type: 'fx_exchange', currency: 'TWD', fromCurrency: 'TWD', fromAmount: '32500', toCurrency: 'USD', toAmount: '1000', fee: '0', feeCurrency: 'TWD', tax: '0', note: '換匯美元範例' },
+      { date: '2026-01-15', type: 'buy', tradeKind: 'market', currency: 'USD', symbol: 'VOO', assetName: 'Vanguard S&P 500 ETF', assetType: 'us_etf', quantity: '2', unitPrice: '480', fee: '0', feeCurrency: 'USD', tax: '0', note: '美股買進範例' },
+      { date: '2026-02-01', type: 'dividend', incomeCategory: 'dividend', currency: 'TWD', amount: '450', symbol: '2330', assetName: '台積電', assetType: 'tw_stock', fee: '0', feeCurrency: 'TWD', tax: '0', note: '現金股利範例' },
+      { date: '2026-02-15', type: 'corporate_action', currency: 'TWD', symbol: '2330', assetName: '台積電', assetType: 'tw_stock', fee: '0', feeCurrency: 'TWD', tax: '0', actionKind: 'split', ratioNumerator: '2', ratioDenominator: '1', note: '股票分割範例' },
+      { date: '2026-03-01', type: 'sell', currency: 'TWD', symbol: '2330', assetName: '台積電', assetType: 'tw_stock', quantity: '50', unitPrice: '520', fee: '37', feeCurrency: 'TWD', tax: '78', note: '賣出範例（系統將自動採 FIFO 配對）' },
+    ];
+
     const sampleRows: unknown[][] = [
       [...STANDARD_CSV_HEADERS],
-      ['2026-01-02', 'deposit', 'TWD', '200000', '', '', '', '', '', '', '', '', '', '', '', '0', 'TWD', '0', '', '', '', '起始加碼入金'],
-      ['2026-01-05', 'buy', 'TWD', '', '', '', '', '', '', '', '2330', '台積電', 'tw_stock', '100', '900', '128', 'TWD', '0', '', '', '', '台股買進範例'],
-      ['2026-01-10', 'fx_exchange', 'TWD', '', '', '', 'TWD', '32500', 'USD', '1000', '', '', '', '', '', '0', 'TWD', '0', '', '', '', '換匯美元範例'],
-      ['2026-01-15', 'buy', 'USD', '', '', '', '', '', '', '', 'VOO', 'Vanguard S&P 500 ETF', 'us_etf', '2', '480', '0', 'USD', '0', '', '', '', '美股買進範例'],
-      ['2026-02-01', 'dividend', 'TWD', '450', '', '', '', '', '', '', '2330', '台積電', 'tw_stock', '', '', '0', 'TWD', '0', '', '', '', '現金股利範例'],
-      ['2026-02-15', 'corporate_action', 'TWD', '', '', '', '', '', '', '', '2330', '台積電', 'tw_stock', '', '', '0', 'TWD', '0', 'split', '2', '1', '股票分割範例'],
-      ['2026-03-01', 'sell', 'TWD', '', '', '', '', '', '', '', '2330', '台積電', 'tw_stock', '50', '520', '37', 'TWD', '78', '', '', '', '賣出範例（系統將自動採 FIFO 配對）'],
+      ...sampleObjects.map((obj) => STANDARD_CSV_HEADERS.map((key) => obj[key] ?? '')),
     ];
 
     const body = sampleRows.map(formatCsvRow).join('\r\n');

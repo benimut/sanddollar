@@ -36,6 +36,7 @@ import {
   type InvestmentEvent,
   type InvestmentFormPreset,
   type InvestmentSymbolRecord,
+  type InvestmentTradeKind,
   type LotAllocationItem,
   type LotAllocationMode,
   type OpenLot,
@@ -43,12 +44,16 @@ import {
 import SelectModal, { type SelectItem } from '@/components/SelectModal.vue';
 import LotAllocationPicker from './LotAllocationPicker.vue';
 
+type TradeFormMode = 'buy' | 'sell' | 'ipo';
+
 const props = withDefaults(
   defineProps<{
     /** 預設選取之投資帳戶 ID */
     initialAccountId?: number;
     /** 預設買賣方向（'buy' 或 'sell'） */
     initialSide?: 'buy' | 'sell';
+    /** 預設買入交易種類（'market' 或 'ipo'） */
+    initialTradeKind?: InvestmentTradeKind;
     /** 跨頁帶入預填設定 */
     preset?: InvestmentFormPreset;
     /** 編輯既有事件資料（有值即進入編輯模式） */
@@ -78,7 +83,8 @@ const isSubmitting = ref(false);
 const submitError = ref('');
 
 /** 表單欄位狀態 */
-const tradeSide = ref<'buy' | 'sell'>('buy');
+const tradeMode = ref<TradeFormMode>('buy');
+const tradeSide = computed<'buy' | 'sell'>(() => (tradeMode.value === 'sell' ? 'sell' : 'buy'));
 const accountId = ref<number | ''>('');
 const assetType = ref<InvestmentAssetType>('tw_stock');
 const currency = ref<string>('TWD');
@@ -143,11 +149,24 @@ function applyQuickSymbol(sym: string): void {
   }
 }
 
+/** 切換交易模式（買入 / 賣出 / IPO 申購）並套用模式預設費用規則 */
+function selectTradeMode(mode: TradeFormMode): void {
+  tradeMode.value = mode;
+  if (mode === 'ipo') {
+    tax.value = '0';
+    if (!isEditMode.value) {
+      fee.value = '0';
+    }
+  } else if (mode === 'buy') {
+    tax.value = '0';
+  }
+}
+
 /** 依據既有事件或預設參數初始化表單欄位 */
 function initFromProps(): void {
   const ev = props.editEvent;
   if (ev) {
-    tradeSide.value = ev.type === 'sell' ? 'sell' : 'buy';
+    tradeMode.value = ev.type === 'sell' ? 'sell' : ev.tradeKind === 'ipo' ? 'ipo' : 'buy';
     accountId.value = ev.accountId;
     assetType.value = ev.assetType ?? 'tw_stock';
     currency.value = ev.currency || 'TWD';
@@ -159,7 +178,7 @@ function initFromProps(): void {
     rawQuantity.value = ev.quantity !== undefined ? String(ev.quantity) : '';
     unitPrice.value = ev.unitPrice !== undefined ? String(ev.unitPrice) : '';
     fee.value = ev.fee !== undefined ? String(ev.fee) : '0';
-    tax.value = ev.tax !== undefined ? String(ev.tax) : '0';
+    tax.value = tradeMode.value === 'ipo' ? '0' : (ev.tax !== undefined ? String(ev.tax) : '0');
     note.value = ev.note ?? '';
     allocationMode.value = ev.allocationMode ?? 'fifo';
     lotAllocations.value = ev.lotAllocations ? ev.lotAllocations.map((a) => ({ ...a })) : [];
@@ -167,7 +186,12 @@ function initFromProps(): void {
   }
 
   const p = props.preset;
-  tradeSide.value = p?.tradeSide ?? props.initialSide ?? 'buy';
+  const resolvedTradeKind = p?.tradeKind ?? props.initialTradeKind;
+  if (resolvedTradeKind === 'ipo' && (p?.tradeSide ?? props.initialSide ?? 'buy') !== 'sell') {
+    tradeMode.value = 'ipo';
+  } else {
+    tradeMode.value = p?.tradeSide ?? props.initialSide ?? 'buy';
+  }
   if (p?.accountId !== undefined) {
     accountId.value = p.accountId;
   } else if (props.initialAccountId !== undefined) {
@@ -221,7 +245,7 @@ onMounted(async () => {
 });
 
 watch(
-  () => [props.editEvent, props.preset, props.initialAccountId, props.initialSide] as const,
+  () => [props.editEvent, props.preset, props.initialAccountId, props.initialSide, props.initialTradeKind] as const,
   () => {
     initFromProps();
   },
@@ -430,11 +454,15 @@ const sellAllocationValidationError = computed<string>(() => {
 /** 組合試算用事件物件 */
 function buildCandidateEvent(now: number): InvestmentEvent {
   const cleanSymbol = symbol.value.trim();
+  const eventType: 'buy' | 'sell' = tradeSide.value;
   const base: InvestmentEvent = {
     ...(isEditMode.value && props.editEvent?.id !== undefined ? { id: props.editEvent.id } : {}),
     accountId: Number(accountId.value),
     date: date.value,
-    type: tradeSide.value,
+    type: eventType,
+    ...(eventType === 'buy'
+      ? { tradeKind: tradeMode.value === 'ipo' ? 'ipo' : 'market' }
+      : {}),
     currency: currency.value,
     symbol: cleanSymbol,
     assetName: assetName.value.trim() || undefined,
@@ -442,13 +470,13 @@ function buildCandidateEvent(now: number): InvestmentEvent {
     quantity: actualQuantity.value,
     unitPrice: numericUnitPrice.value,
     fee: numericFee.value,
-    tax: tradeSide.value === 'sell' ? numericTax.value : 0,
+    tax: eventType === 'sell' ? numericTax.value : 0,
     note: note.value.trim() || undefined,
     createdAt: isEditMode.value && props.editEvent ? props.editEvent.createdAt : now,
     updatedAt: now,
   };
 
-  if (tradeSide.value === 'sell') {
+  if (eventType === 'sell') {
     base.allocationMode = allocationMode.value;
     if (allocationMode.value === 'manual') {
       base.lotAllocations = lotAllocations.value
@@ -546,31 +574,46 @@ async function handleSubmit(): Promise<void> {
 
 <template>
   <form class="space-y-4" @submit.prevent="handleSubmit">
-    <!-- 買入 / 賣出切換 -->
-    <div class="grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1">
+    <!-- 買入 / 賣出 / IPO 申購切換 -->
+    <div class="grid grid-cols-3 gap-1.5 rounded-xl bg-slate-100 p-1">
       <button
         type="button"
+        :aria-pressed="tradeMode === 'buy'"
         class="rounded-lg py-2 text-sm font-bold transition-colors"
         :class="
-          tradeSide === 'buy'
+          tradeMode === 'buy'
             ? 'bg-rose-600 text-white shadow-xs'
             : 'text-slate-600 hover:text-slate-900'
         "
-        @click="tradeSide = 'buy'"
+        @click="selectTradeMode('buy')"
       >
         買入
       </button>
       <button
         type="button"
+        :aria-pressed="tradeMode === 'sell'"
         class="rounded-lg py-2 text-sm font-bold transition-colors"
         :class="
-          tradeSide === 'sell'
+          tradeMode === 'sell'
             ? 'bg-emerald-600 text-white shadow-xs'
             : 'text-slate-600 hover:text-slate-900'
         "
-        @click="tradeSide = 'sell'"
+        @click="selectTradeMode('sell')"
       >
         賣出
+      </button>
+      <button
+        type="button"
+        :aria-pressed="tradeMode === 'ipo'"
+        class="rounded-lg py-2 text-sm font-bold transition-colors"
+        :class="
+          tradeMode === 'ipo'
+            ? 'bg-amber-600 text-white shadow-xs'
+            : 'text-slate-600 hover:text-slate-900'
+        "
+        @click="selectTradeMode('ipo')"
+      >
+        IPO 申購
       </button>
     </div>
 
@@ -787,20 +830,33 @@ async function handleSubmit(): Promise<void> {
           name="fee"
           class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
         />
+        <div v-if="tradeMode === 'ipo'" class="pt-0.5">
+          <button
+            type="button"
+            data-testid="btn-ipo-fee-70"
+            class="rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 transition-colors"
+            @click="fee = '70'"
+          >
+            新股抽籤 70 元
+          </button>
+        </div>
       </div>
 
-      <div v-if="tradeSide === 'sell'" class="space-y-1">
+      <div v-if="tradeMode === 'sell' || tradeMode === 'ipo'" class="space-y-1">
         <label :for="`trade-tax-${uid}`" class="block text-xs font-semibold text-slate-700">
-          交易稅（{{ currency }}）
+          {{ tradeMode === 'ipo' ? '證交稅／交易稅（IPO 免稅）' : `交易稅（${currency}）` }}
         </label>
         <input
           :id="`trade-tax-${uid}`"
-          v-model="tax"
+          :value="tradeMode === 'ipo' ? '0' : tax"
           type="number"
           step="any"
           min="0"
           name="tax"
-          class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
+          :disabled="tradeMode === 'ipo'"
+          :readonly="tradeMode === 'ipo'"
+          class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100 disabled:text-slate-500"
+          @input="tax = ($event.target as HTMLInputElement).value"
         />
       </div>
     </div>
@@ -911,7 +967,15 @@ async function handleSubmit(): Promise<void> {
         :disabled="!canSubmit"
         class="flex-1 rounded-xl bg-teal-600 py-2.5 text-sm font-bold text-white shadow-xs transition-colors hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-50"
       >
-        {{ isEditMode ? '儲存更新' : tradeSide === 'buy' ? '確認買入' : '確認賣出' }}
+        {{
+          isEditMode
+            ? '儲存更新'
+            : tradeMode === 'ipo'
+              ? '確認 IPO 申購'
+              : tradeMode === 'buy'
+                ? '確認買入'
+                : '確認賣出'
+        }}
       </button>
     </div>
   </form>

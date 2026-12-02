@@ -130,6 +130,7 @@ function handleGoToCash(payload: { accountId: number; currency: string; shortage
       v-if="activeTab === 'trade'"
       :initial-account-id="preset?.accountId"
       :initial-side="preset?.tradeSide"
+      :initial-trade-kind="preset?.tradeKind"
       :preset="preset"
       :edit-event="editEvent"
       @go-to-cash="handleGoToCash"
@@ -149,6 +150,7 @@ function handleGoToCash(payload: { accountId: number; currency: string; shortage
     <InvestmentDividendForm
       v-else-if="activeTab === 'dividend'"
       :initial-account-id="preset?.accountId"
+      :initial-income-category="preset?.incomeCategory"
       :preset="preset"
       :edit-event="editEvent"
       @saved="emit('saved', $event)"
