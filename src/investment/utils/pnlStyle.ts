@@ -114,16 +114,21 @@ export function formatCurrencyAmount(amount: number | null | undefined, currency
  *
  * @param amount - 損益金額數值
  * @param currency - 幣別代碼，預設 `'TWD'`
+ * @param useCurrencyCode - 是否強制使用 ISO 幣別代碼（如 `TWD`、`USD`）作為前綴，預設 `false`
  * @returns 帶符號與幣別之格式化字串（無效數值安全回傳 `'—'`）
  */
-export function formatSignedCurrency(amount: number, currency = 'TWD'): string {
+export function formatSignedCurrency(
+  amount: number,
+  currency = 'TWD',
+  useCurrencyCode = false,
+): string {
   if (typeof amount !== 'number' || !Number.isFinite(amount)) {
     return '—';
   }
 
   const normalizedCurrency = (currency || 'TWD').toUpperCase();
   const isZeroDecimal = ZERO_DECIMAL_CURRENCIES.has(normalizedCurrency);
-  const prefix = getCurrencyPrefix(normalizedCurrency);
+  const prefix = useCurrencyCode ? normalizedCurrency : getCurrencyPrefix(normalizedCurrency);
   const roundFactor = isZeroDecimal ? 1 : 100;
   const rounded = Math.round(amount * roundFactor) / roundFactor;
 
