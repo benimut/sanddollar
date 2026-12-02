@@ -823,13 +823,15 @@ function processSell(ctx: ReplayContext, account: AccountLedgerState, event: Inv
     return;
   }
 
-  const useManual =
-    event.allocationMode === 'manual' ||
-    (Array.isArray(event.lotAllocations) && event.lotAllocations.length > 0);
-  const allocationMode = useManual ? 'manual' : 'fifo';
+  const hasExplicitLots = Array.isArray(event.lotAllocations) && event.lotAllocations.length > 0;
+  const allocationMode =
+    event.allocationMode === 'manual' || (event.allocationMode === undefined && hasExplicitLots)
+      ? 'manual'
+      : 'fifo';
+  const useExplicitAllocations = allocationMode === 'manual' || hasExplicitLots;
 
   let allocations: LotAllocationItem[];
-  if (useManual) {
+  if (useExplicitAllocations) {
     const manualList = event.lotAllocations ?? [];
     const requestedSum = manualList.reduce((sum, item) => sum + item.quantity, 0);
     if (Math.abs(requestedSum - quantity) > LEDGER_EPSILON) {
