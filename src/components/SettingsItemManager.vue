@@ -133,6 +133,20 @@ function isItemDefault(item: ItemRecord): boolean {
 }
 
 /**
+ * 取得星號按鈕的提示與無障礙替代文字
+ *
+ * @param item - 項目物件
+ * @returns 複選區塊回傳「目前偏好」／「設為偏好」，單選區塊回傳「目前預設」／「設為預設」
+ */
+function getStarLabel(item: ItemRecord): string {
+  const active = isItemDefault(item);
+  if (props.multiDefault) {
+    return active ? '目前偏好' : '設為偏好';
+  }
+  return active ? '目前預設' : '設為預設';
+}
+
+/**
  * 處理設為預設／切換常用項目
  *
  * @param id - 項目 ID
@@ -220,8 +234,8 @@ function handleSetDefault(id: number) {
                   : 'text-slate-300 hover:text-amber-500 hover:bg-amber-50',
               ]"
               class="px-1.5 py-1 rounded-lg transition-colors text-sm leading-none"
-              :title="isItemDefault(item) ? '目前預設' : '設為預設'"
-              :aria-label="isItemDefault(item) ? '目前預設' : '設為預設'"
+              :title="getStarLabel(item)"
+              :aria-label="getStarLabel(item)"
               :data-is-default="isItemDefault(item) ? 'true' : 'false'"
               @click="handleSetDefault(item.id!)"
             >
