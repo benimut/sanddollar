@@ -1,0 +1,462 @@
+/**
+ * @file pipeline.ts
+ * @description 投資模組券商交易匯入預覽與原子寫入管線
+ * 負責：
+ * 1. 呼叫註冊外掛解析與格式檢核
+ * 2. 與既有資料庫事件比對產生重複警示（預設略過，支援手動切換強匯）
+ * 3. 全時間序帳務重放防呆驗證（阻擋資金不足、超賣與無效公司行動）
+ * 4. 賣出事件自動執行 FIFO 預配對與標記 allocationMode: 'fifo'
+ * 5. 在單一 IndexedDB 交易中原子寫入，並將同批買賣之臨時批次 ID 映射為真實資料庫 ID
+ */
+
+import {
+  investmentDb,
+  type InvestmentDatabase,
+} from '@/db/investmentDb';
+import {
+  EVENT_TYPE_PRIORITY,
+  replayLedger,
+} from '@/investment/engine/ledgerEngine';
+import type {
+  InvestmentEvent,
+  LedgerIssue,
+  LotAllocationItem,
+} from '@/types/investment';
+import { getBrokerImportPluginById } from './registry';
+import type {
+  BrokerImportPreviewResult,
+  CommitBrokerImportOptions,
+  CommitBrokerImportResult,
+  PreviewBrokerImportOptions,
+  PreviewImportRow,
+} from './types';
+
+/**
+ * 將字串正規化為大寫修剪形式（用於幣別與標的比對）
+ */
+function normUpper(value: string | undefined): string {
+  return (value ?? '').trim().toUpperCase();
+}
+
+/**
+ * 將數值正規化為有限數字或 null
+ */
+function normNum(value: number | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * 建立用於重複交易偵測之事件內容指紋
+ * 忽略資料庫主鍵、時間戳記、備註，並正規化預設手續費與稅費欄位
+ */
+function buildImportDuplicateFingerprint(
+  event: Pick<
+    InvestmentEvent,
+    | 'accountId'
+    | 'date'
+    | 'type'
+    | 'currency'
+    | 'amount'
+    | 'twdEquivalent'
+    | 'targetAccountId'
+    | 'fromCurrency'
+    | 'fromAmount'
+    | 'toCurrency'
+    | 'toAmount'
+    | 'symbol'
+    | 'quantity'
+    | 'unitPrice'
+    | 'fee'
+    | 'feeCurrency'
+    | 'tax'
+    | 'actionKind'
+    | 'ratioNumerator'
+    | 'ratioDenominator'
+  >,
+): string {
+  const defaultFeeCurrency =
+    event.type === 'fx_exchange'
+      ? normUpper(event.fromCurrency ?? event.currency)
+      : normUpper(event.currency);
+
+  return JSON.stringify({
+    accountId: event.accountId,
+    date: event.date.trim(),
+    type: event.type,
+    currency: normUpper(event.currency),
+    amount: normNum(event.amount),
+    twdEquivalent: normNum(event.twdEquivalent),
+    targetAccountId: normNum(event.targetAccountId),
+    fromCurrency: normUpper(event.fromCurrency),
+    fromAmount: normNum(event.fromAmount),
+    toCurrency: normUpper(event.toCurrency),
+    toAmount: normNum(event.toAmount),
+    symbol: normUpper(event.symbol),
+    quantity: normNum(event.quantity),
+    unitPrice: normNum(event.unitPrice),
+    fee: normNum(event.fee ?? 0) ?? 0,
+    feeCurrency: normUpper(event.feeCurrency) || defaultFeeCurrency,
+    tax: normNum(event.tax ?? 0) ?? 0,
+    actionKind: event.actionKind ?? '',
+    ratioNumerator: normNum(event.ratioNumerator),
+    ratioDenominator: normNum(event.ratioDenominator),
+  });
+}
+
+/**
+ * 依確定性時間序與事件類型優先序排序待寫入項目，確保同批買進先於賣出寫入
+ */
+function sortCommitEntriesDeterministically<T extends { event: Omit<InvestmentEvent, 'id'>; tempId: number }>(
+  entries: T[],
+): T[] {
+  return [...entries].sort((a, b) => {
+    const dateCmp = a.event.date.localeCompare(b.event.date);
+    if (dateCmp !== 0) return dateCmp;
+
+    const prioA = EVENT_TYPE_PRIORITY[a.event.type] ?? 99;
+    const prioB = EVENT_TYPE_PRIORITY[b.event.type] ?? 99;
+    if (prioA !== prioB) return prioA - prioB;
+
+    // 臨時 ID 為遞減負數（-1, -2, ...），反向比較可保持原 CSV 列順序
+    return b.tempId - a.tempId;
+  });
+}
+
+/**
+ * 預覽券商或標準 CSV 匯入結果
+ * 執行格式檢查、重複列偵測、全時間序帳務重放防呆及賣出 FIFO 預配對
+ *
+ * @param options - 匯入預覽設定參數
+ * @returns 完整匯入預覽與檢核結果
+ */
+export async function previewBrokerImport(
+  options: PreviewBrokerImportOptions,
+): Promise<BrokerImportPreviewResult> {
+  const {
+    pluginId,
+    rawData,
+    accountId,
+    existingAccounts,
+    existingEvents,
+    forceIncludeDuplicateIndices = [],
+  } = options;
+
+  const plugin = getBrokerImportPluginById(pluginId);
+  if (!plugin) {
+    return {
+      valid: false,
+      pluginId,
+      accountId,
+      fileErrors: [`找不到指定的匯入格式外掛：${pluginId}`],
+      rows: [],
+      duplicateCount: 0,
+      eventsToCommit: [],
+      ledgerIssues: [],
+    };
+  }
+
+  const targetAccount = existingAccounts.find((a) => a.id === accountId);
+  const fileErrors: string[] = [];
+  if (!targetAccount) {
+    fileErrors.push(`找不到目標投資帳戶 (ID: ${accountId})`);
+  }
+
+  const parseResult = plugin.parse(rawData);
+  fileErrors.push(...parseResult.errors);
+
+  // 建立既有事件重複指紋對照表（映射至既有事件 ID）
+  const existingFingerprintMap = new Map<string, number>();
+  for (const ev of existingEvents) {
+    if (ev.accountId !== accountId) continue;
+    const fp = buildImportDuplicateFingerprint(ev);
+    if (!existingFingerprintMap.has(fp) && ev.id !== undefined) {
+      existingFingerprintMap.set(fp, ev.id);
+    }
+  }
+
+  const forceSet = new Set(forceIncludeDuplicateIndices);
+  const now = Date.now();
+  const previewRows: PreviewImportRow[] = [];
+  let duplicateCount = 0;
+
+  interface CandidateCommitEntry {
+    rowIndex: number;
+    tempId: number;
+    event: Omit<InvestmentEvent, 'id'>;
+  }
+  const candidateEntries: CandidateCommitEntry[] = [];
+
+  for (const parsedRow of parseResult.rows) {
+    if (parsedRow.errors.length > 0 || !parsedRow.event) {
+      previewRows.push({
+        rowIndex: parsedRow.rowIndex,
+        lineNumber: parsedRow.lineNumber,
+        rawRow: parsedRow.rawRow,
+        errors: [...parsedRow.errors],
+        isDuplicate: false,
+        included: false,
+      });
+      continue;
+    }
+
+    const fullEvent: Omit<InvestmentEvent, 'id'> = {
+      ...parsedRow.event,
+      accountId,
+      createdAt: now + parsedRow.rowIndex,
+      updatedAt: now + parsedRow.rowIndex,
+      ...(parsedRow.event.type === 'sell' ? { allocationMode: 'fifo' as const } : {}),
+    };
+
+    const fp = buildImportDuplicateFingerprint(fullEvent);
+    const matchedExistingId = existingFingerprintMap.get(fp);
+    const isDuplicate = matchedExistingId !== undefined;
+    if (isDuplicate) {
+      duplicateCount += 1;
+    }
+
+    const included = !isDuplicate || forceSet.has(parsedRow.rowIndex);
+
+    previewRows.push({
+      rowIndex: parsedRow.rowIndex,
+      lineNumber: parsedRow.lineNumber,
+      rawRow: parsedRow.rawRow,
+      event: fullEvent,
+      errors: [],
+      isDuplicate,
+      duplicateOfEventId: matchedExistingId,
+      included,
+    });
+
+    if (included) {
+      // 使用安全之遞減負數作為同批預配對臨時識別碼，與真實資料庫正數 ID 隔離
+      const tempId = -(candidateEntries.length + 1);
+      candidateEntries.push({
+        rowIndex: parsedRow.rowIndex,
+        tempId,
+        event: fullEvent,
+      });
+    }
+  }
+
+  // 依確定性順序排列待寫入事件並以臨時負數 ID 執行全時間序帳務重放
+  const sortedEntries = sortCommitEntriesDeterministically(candidateEntries);
+  const simulatedIncomingEvents: InvestmentEvent[] = sortedEntries.map((entry) => ({
+    ...entry.event,
+    id: entry.tempId,
+  }));
+
+  const replayResult = replayLedger(existingAccounts, [
+    ...existingEvents,
+    ...simulatedIncomingEvents,
+  ]);
+
+  // 從重放結果中擷取每筆待寫入賣出事件所計算出的 FIFO 配對結果
+  const realizedByTempSellId = new Map<number, LotAllocationItem[]>();
+  for (const trade of replayResult.realizedTrades) {
+    if (trade.sellEventId < 0) {
+      realizedByTempSellId.set(
+        trade.sellEventId,
+        trade.allocations.map((alloc) => ({
+          buyEventId: alloc.buyEventId,
+          quantity: alloc.quantity,
+        })),
+      );
+    }
+  }
+
+  // 依原始順序將預配對結果回填至 eventsToCommit 與預覽列
+  const allocationsByRowIndex = new Map<number, LotAllocationItem[]>();
+  const orderedEntriesByCommitOrder = sortedEntries.map((entry) => {
+    if (entry.event.type !== 'sell') {
+      return entry;
+    }
+    const fifoAllocations = realizedByTempSellId.get(entry.tempId) ?? [];
+    allocationsByRowIndex.set(entry.rowIndex, fifoAllocations);
+    return {
+      ...entry,
+      event: {
+        ...entry.event,
+        allocationMode: 'fifo' as const,
+        lotAllocations: fifoAllocations,
+      },
+    };
+  });
+
+  for (const row of previewRows) {
+    if (row.event?.type === 'sell' && allocationsByRowIndex.has(row.rowIndex)) {
+      row.event = {
+        ...row.event,
+        allocationMode: 'fifo',
+        lotAllocations: allocationsByRowIndex.get(row.rowIndex),
+      };
+    }
+  }
+
+  const hasRowErrors = previewRows.some((row) => row.errors.length > 0);
+  const ledgerIssues: LedgerIssue[] = replayResult.issues;
+  const valid =
+    fileErrors.length === 0 &&
+    !hasRowErrors &&
+    replayResult.valid;
+
+  return {
+    valid,
+    pluginId,
+    accountId,
+    fileErrors,
+    rows: previewRows,
+    duplicateCount,
+    eventsToCommit: orderedEntriesByCommitOrder.map((entry) => entry.event),
+    commitTempIds: orderedEntriesByCommitOrder.map((entry) => entry.tempId),
+    ledgerIssues,
+    replayResult,
+  };
+}
+
+/**
+ * 清理事件物件中的負數臨時批次 ID 與巢狀屬性，確保寫入 IndexedDB 時為純物件
+ */
+function buildPersistableEvent(
+  rawEvent: Omit<InvestmentEvent, 'id'>,
+  tempToRealBuyIdMap: Map<number, number>,
+): Omit<InvestmentEvent, 'id'> {
+  const cloned: Omit<InvestmentEvent, 'id'> = { ...rawEvent };
+  if (cloned.type === 'sell') {
+    cloned.allocationMode = 'fifo';
+    if (Array.isArray(rawEvent.lotAllocations)) {
+      cloned.lotAllocations = rawEvent.lotAllocations.map((alloc) => {
+        const mappedBuyId =
+          alloc.buyEventId < 0
+            ? (tempToRealBuyIdMap.get(alloc.buyEventId) ?? alloc.buyEventId)
+            : alloc.buyEventId;
+        return {
+          buyEventId: Number(mappedBuyId),
+          quantity: Number(alloc.quantity),
+        };
+      });
+    }
+  }
+  return cloned;
+}
+
+/**
+ * 將通過預覽檢核的交易事件原子性寫入投資資料庫
+ * 若預覽結果不合法或交易內二次全時間序重放失敗，將完全回滾並回傳錯誤
+ *
+ * @param options - 匯入寫入參數
+ * @returns 原子寫入結果
+ */
+export async function commitBrokerImport(
+  options: CommitBrokerImportOptions,
+): Promise<CommitBrokerImportResult> {
+  const { accountId, previewResult, dbInstance = investmentDb } = options;
+
+  if (
+    !previewResult.valid ||
+    previewResult.fileErrors.length > 0 ||
+    previewResult.rows.some((r) => r.errors.length > 0) ||
+    previewResult.ledgerIssues.length > 0
+  ) {
+    const errors = [
+      ...previewResult.fileErrors,
+      ...previewResult.ledgerIssues.map((i) => i.message),
+    ];
+    if (errors.length === 0) {
+      errors.push('匯入預覽包含格式或帳務驗證錯誤，已阻擋寫入');
+    }
+    return {
+      success: false,
+      importedCount: 0,
+      errors,
+      ledgerIssues: previewResult.ledgerIssues,
+    };
+  }
+
+  if (previewResult.eventsToCommit.length === 0) {
+    return {
+      success: true,
+      importedCount: 0,
+      errors: [],
+    };
+  }
+
+  try {
+    let importedCount = 0;
+
+    await dbInstance.transaction('rw', [dbInstance.accounts, dbInstance.events], async () => {
+      const currentAccounts = await dbInstance.accounts.toArray();
+      const currentEvents = await dbInstance.events.toArray();
+
+      // 將待寫入事件與臨時 ID 組成時間序排序清單，供交易內再次防呆驗證
+      const commitItems = previewResult.eventsToCommit.map((ev, idx) => ({
+        tempId: previewResult.commitTempIds?.[idx] ?? -(idx + 1),
+        event: { ...ev, accountId },
+      }));
+      const sortedCommitItems = sortCommitEntriesDeterministically(commitItems);
+
+      const simulatedEvents: InvestmentEvent[] = sortedCommitItems.map((item) => ({
+        ...item.event,
+        id: item.tempId,
+      }));
+
+      const liveCheck = replayLedger(currentAccounts, [...currentEvents, ...simulatedEvents]);
+      if (!liveCheck.valid) {
+        const msg = liveCheck.issues.map((i) => i.message).join('；') || '帳務時間序重放檢核未通過';
+        throw new Error(msg);
+      }
+
+      // 重新由即時重放結果取得最新賣出 FIFO 配對
+      const liveFifoMap = new Map<number, LotAllocationItem[]>();
+      for (const trade of liveCheck.realizedTrades) {
+        if (trade.sellEventId < 0) {
+          liveFifoMap.set(
+            trade.sellEventId,
+            trade.allocations.map((alloc) => ({
+              buyEventId: alloc.buyEventId,
+              quantity: alloc.quantity,
+            })),
+          );
+        }
+      }
+
+      const tempToRealIdMap = new Map<number, number>();
+
+      for (const item of sortedCommitItems) {
+        const eventWithLatestAlloc: Omit<InvestmentEvent, 'id'> =
+          item.event.type === 'sell'
+            ? {
+                ...item.event,
+                allocationMode: 'fifo',
+                lotAllocations: liveFifoMap.get(item.tempId) ?? item.event.lotAllocations,
+              }
+            : item.event;
+
+        const persistable = buildPersistableEvent(eventWithLatestAlloc, tempToRealIdMap);
+
+        // 雙重確認賣出配對中不殘留任何尚未映射的負數臨時買進 ID
+        if (
+          persistable.type === 'sell' &&
+          persistable.lotAllocations?.some((alloc) => alloc.buyEventId <= 0)
+        ) {
+          throw new Error('賣出事件之同批買進批次關聯映射異常，已終止匯入');
+        }
+
+        const realId = (await dbInstance.events.add(persistable)) as number;
+        tempToRealIdMap.set(item.tempId, realId);
+        importedCount += 1;
+      }
+    });
+
+    return {
+      success: true,
+      importedCount,
+      errors: [],
+    };
+  } catch (err) {
+    return {
+      success: false,
+      importedCount: 0,
+      errors: [err instanceof Error ? err.message : '原子寫入投資資料庫時發生未知錯誤'],
+    };
+  }
+}
