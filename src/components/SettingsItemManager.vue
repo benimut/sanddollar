@@ -220,8 +220,8 @@ function handleSetDefault(id: number) {
                   : 'text-slate-300 hover:text-amber-500 hover:bg-amber-50',
               ]"
               class="px-1.5 py-1 rounded-lg transition-colors text-sm leading-none"
-              :title="isItemDefault(item) ? '目前預設' : '設為預設'"
-              :aria-label="isItemDefault(item) ? '目前預設' : '設為預設'"
+              :title="isItemDefault(item) ? '目前偏好' : '設為偏好'"
+              :aria-label="isItemDefault(item) ? '目前偏好' : '設為偏好'"
               :data-is-default="isItemDefault(item) ? 'true' : 'false'"
               @click="handleSetDefault(item.id!)"
             >
