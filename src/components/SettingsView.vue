@@ -918,8 +918,8 @@ onUnmounted(() => {
                     ? 'text-amber-500 bg-amber-50/70'
                     : 'text-slate-300 hover:text-amber-500 hover:bg-amber-50'
                 "
-                :title="effectiveDefaultCategoryId === cat.id ? '目前預設' : '設為預設'"
-                :aria-label="effectiveDefaultCategoryId === cat.id ? '目前預設' : '設為預設'"
+                :title="effectiveDefaultCategoryId === cat.id ? '目前偏好' : '設為偏好'"
+                :aria-label="effectiveDefaultCategoryId === cat.id ? '目前偏好' : '設為偏好'"
                 :data-is-default="effectiveDefaultCategoryId === cat.id ? 'true' : 'false'"
                 @click="handleSetDefaultCategory(cat.id!)"
               >
