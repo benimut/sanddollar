@@ -7,6 +7,12 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createApp, nextTick, type ComponentPublicInstance } from 'vue';
 import {
+  db,
+  TrackerDatabase,
+  clearAllDatabaseData,
+  getExpenses,
+} from '@/db';
+import {
   InvestmentDatabase,
   investmentDb,
   addInvestmentAccount,
@@ -108,6 +114,7 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
     testDb = new InvestmentDatabase(`TestImportPipelineDB_${dbSeq}_${Date.now()}`);
     await clearAllInvestmentData(testDb);
     await clearAllInvestmentData(investmentDb);
+    await clearAllDatabaseData();
   });
 
   afterEach(async () => {
@@ -115,6 +122,7 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
     activeCleanups = [];
     vi.restoreAllMocks();
     await clearAllInvestmentData(investmentDb);
+    await clearAllDatabaseData();
     await testDb.delete();
   });
 
@@ -327,6 +335,52 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       expect(invalidParsed.rows).toHaveLength(6);
       invalidParsed.rows.forEach((row) => {
         expect(row.errors.length, `第 ${row.lineNumber} 列應回報列級錯誤`).toBeGreaterThan(0);
+      });
+    });
+
+    it('支援 dailySyncType / dailyCategory / dailyPaymentMethod / dailyMerchant 欄位解析，允許出金留空分類待批次補齊，並阻擋非出金事件誤填 dailySyncType', () => {
+      // 1. 合法情境：withdraw 搭配 dailySyncType=expense（含完整欄位與留空分類／支付方式兩種）
+      const validCsv = [
+        'date,type,currency,amount,twdEquivalent,dailySyncType,dailyCategory,dailyPaymentMethod,dailyMerchant,note',
+        '2026-03-10,withdraw,TWD,1500,,expense,餐飲,測試電支,測試消費,完整日常消費同步欄位',
+        '2026-03-11,withdraw,USD,100,3200,expense,,,,待精靈批次選填分類與支付方式',
+      ].join('\n');
+
+      const validParsed = sandDollarCsvPlugin.parse(validCsv);
+      expect(validParsed.errors).toEqual([]);
+      expect(validParsed.rows).toHaveLength(2);
+      validParsed.rows.forEach((row) => {
+        expect(row.errors).toEqual([]);
+        expect(row.event).toBeDefined();
+      });
+
+      const getMeta = (row: (typeof validParsed.rows)[number]) =>
+        (row as { dailySyncMeta?: Record<string, unknown> }).dailySyncMeta ??
+        (row.event as { dailySyncMeta?: Record<string, unknown> } | undefined)?.dailySyncMeta;
+
+      const meta0 = getMeta(validParsed.rows[0]);
+      expect(meta0, 'withdraw 搭配 dailySyncType=expense 應解析出 dailySyncMeta').toBeDefined();
+      expect(meta0!.dailySyncType ?? meta0!.targetDailyType).toBe('expense');
+      expect(meta0!.category).toBe('餐飲');
+      expect(meta0!.paymentMethod).toBe('測試電支');
+      expect(meta0!.merchant).toBe('測試消費');
+
+      const meta1 = getMeta(validParsed.rows[1]);
+      expect(meta1, '留空分類與支付方式之 withdraw 仍應解析出 dailySyncMeta 且不報錯').toBeDefined();
+      expect(meta1!.dailySyncType ?? meta1!.targetDailyType).toBe('expense');
+
+      // 2. 非法情境：buy / sell / fx_exchange 誤填 dailySyncType 必須回報列級錯誤
+      const invalidCsv = [
+        'date,type,currency,amount,fromCurrency,fromAmount,toCurrency,toAmount,symbol,assetName,assetType,quantity,unitPrice,dailySyncType,dailyCategory,dailyPaymentMethod',
+        '2026-03-01,buy,TWD,,,,,,2330,測試股票,tw_stock,100,500,expense,餐飲,測試電支',
+        '2026-03-02,sell,TWD,,,,,,2330,測試股票,tw_stock,50,550,expense,餐飲,測試電支',
+        '2026-03-03,fx_exchange,TWD,,TWD,32000,USD,1000,,,,,,expense,餐飲,測試電支',
+      ].join('\n');
+
+      const invalidParsed = sandDollarCsvPlugin.parse(invalidCsv);
+      expect(invalidParsed.rows).toHaveLength(3);
+      invalidParsed.rows.forEach((row) => {
+        expect(row.errors.length, `第 ${row.lineNumber} 列誤填 dailySyncType 應回報列級錯誤`).toBeGreaterThan(0);
       });
     });
   });
@@ -735,6 +789,213 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
 
       expect(preview.eventsToCommit).toHaveLength(2);
     });
+
+    it('withdraw 搭配 dailySyncType=expense 時，缺分類或支付方式應阻擋預覽；補齊後原子雙寫投資事件與日常消費支出（無 TransactionInactiveError 且 items[0].id 不撞碼）', async () => {
+      const isolatedDailyDb = new TrackerDatabase(`TestImportDailySyncDB_${Date.now()}`);
+      try {
+        const accountId = await addInvestmentAccount(
+          {
+            name: '測試證券帳戶',
+            initialCapitalTwd: 200000,
+            initialCapitalDate: '2026-01-01',
+            createdAt: 1700000000000,
+            updatedAt: 1700000000000,
+          },
+          testDb,
+        );
+        // 預先換匯取得 500 USD 供外幣出金重放檢核
+        await addInvestmentEvent(
+          {
+            accountId,
+            date: '2026-01-02',
+            type: 'fx_exchange',
+            currency: 'USD',
+            fromCurrency: 'TWD',
+            fromAmount: 16000,
+            toCurrency: 'USD',
+            toAmount: 500,
+            createdAt: 1700000010000,
+            updatedAt: 1700000010000,
+          },
+          testDb,
+        );
+
+        const existingAccounts = await testDb.accounts.toArray();
+        const existingEvents = await getInvestmentEvents(testDb);
+
+        const csv = [
+          'date,type,currency,amount,twdEquivalent,dailySyncType,dailyCategory,dailyPaymentMethod,dailyMerchant,note',
+          '2026-03-05,withdraw,TWD,1200,,expense,,,,測試消費第一筆',
+          '2026-03-06,withdraw,USD,100,3200,expense,餐飲,測試電支,行動支付消費,測試消費第二筆',
+        ].join('\n');
+
+        // 1. 缺分類時應標記 valid: false 阻擋寫入
+        const previewMissingCat = await previewBrokerImport({
+          pluginId: 'sand_dollar_csv',
+          rawData: csv,
+          accountId,
+          existingAccounts,
+          existingEvents,
+          dailySyncDefaults: {
+            category: '',
+            paymentMethod: '測試電支',
+            merchant: '測試消費',
+          },
+        } as Parameters<typeof previewBrokerImport>[0]);
+        expect(previewMissingCat.valid).toBe(false);
+
+        // 2. 缺支付方式時應標記 valid: false 阻擋寫入
+        const previewMissingPm = await previewBrokerImport({
+          pluginId: 'sand_dollar_csv',
+          rawData: csv,
+          accountId,
+          existingAccounts,
+          existingEvents,
+          dailySyncDefaults: {
+            category: '餐飲',
+            paymentMethod: '',
+            merchant: '測試消費',
+          },
+        } as Parameters<typeof previewBrokerImport>[0]);
+        expect(previewMissingPm.valid).toBe(false);
+
+        // 3. 補齊 dailySyncDefaults 後應通過預覽並可雙寫
+        const previewValid = await previewBrokerImport({
+          pluginId: 'sand_dollar_csv',
+          rawData: csv,
+          accountId,
+          existingAccounts,
+          existingEvents,
+          dailySyncDefaults: {
+            category: '餐飲',
+            paymentMethod: '測試電支',
+            merchant: '測試消費',
+          },
+        } as Parameters<typeof previewBrokerImport>[0]);
+        expect(previewValid.valid).toBe(true);
+
+        const commitRes = await commitBrokerImport({
+          accountId,
+          previewResult: previewValid,
+          dbInstance: testDb,
+          dailyDb: isolatedDailyDb,
+        } as Parameters<typeof commitBrokerImport>[0]);
+
+        expect(commitRes.success).toBe(true);
+        expect(commitRes.importedCount).toBe(2);
+
+        const allEvents = await getInvestmentEvents(testDb);
+        const withdrawEvents = allEvents.filter((e) => e.type === 'withdraw');
+        expect(withdrawEvents).toHaveLength(2);
+        withdrawEvents.forEach((ev) => {
+          expect(ev.syncedDailyType).toBe('expense');
+          expect(typeof ev.syncedDailyRecordId).toBe('number');
+          expect(ev.syncedDailyRecordId).toBeGreaterThan(0);
+        });
+
+        const expenses = await isolatedDailyDb.expenses.toArray();
+        expect(expenses).toHaveLength(2);
+        const itemIds = expenses.map((e) => e.items[0]?.id);
+        expect(new Set(itemIds).size).toBe(2);
+
+        const twdExpense = expenses.find((e) => e.totalAmount === 1200);
+        expect(twdExpense).toBeDefined();
+        expect(twdExpense!.items[0].category).toBe('餐飲');
+        expect(twdExpense!.paymentMethod).toBe('測試電支');
+        expect(twdExpense!.merchant).toBe('測試消費');
+
+        const usdExpense = expenses.find((e) => e.totalAmount === 3200);
+        expect(usdExpense).toBeDefined();
+        expect(usdExpense!.isForeign).toBe(true);
+        expect(usdExpense!.currency).toBe('USD');
+        expect(usdExpense!.foreignAmount).toBe(100);
+        expect(usdExpense!.merchant).toBe('行動支付消費');
+      } finally {
+        await isolatedDailyDb.delete();
+      }
+    });
+
+    it('批次匯入含同步日常消費出金列時，若投資資料庫寫入失敗應補償清理已寫入的日常消費紀錄（不留孤兒支出）', async () => {
+      const isolatedDailyDb = new TrackerDatabase(`TestImportCompensationDB_${Date.now()}`);
+      try {
+        const accountId = await addInvestmentAccount(
+          {
+            name: '測試補償帳戶',
+            initialCapitalTwd: 200000,
+            initialCapitalDate: '2026-01-01',
+            createdAt: 1700000000000,
+            updatedAt: 1700000000000,
+          },
+          testDb,
+        );
+        const existingAccounts = await testDb.accounts.toArray();
+
+        // 先驗證正常匯入會確實寫入日常支出，避免因尚未實作雙寫而產生假通過
+        const baselineCsv = [
+          'date,type,currency,amount,dailySyncType,dailyCategory,dailyPaymentMethod,dailyMerchant,note',
+          '2026-03-01,withdraw,TWD,500,expense,餐飲,測試電支,測試消費,基準同步出金',
+        ].join('\n');
+        const baselinePreview = await previewBrokerImport({
+          pluginId: 'sand_dollar_csv',
+          rawData: baselineCsv,
+          accountId,
+          existingAccounts,
+          existingEvents: [],
+        });
+        expect(baselinePreview.valid).toBe(true);
+
+        const baselineCommit = await commitBrokerImport({
+          accountId,
+          previewResult: baselinePreview,
+          dbInstance: testDb,
+          dailyDb: isolatedDailyDb,
+        } as Parameters<typeof commitBrokerImport>[0]);
+        expect(baselineCommit.success).toBe(true);
+        expect(await isolatedDailyDb.expenses.toArray()).toHaveLength(1);
+
+        // 再進行含同步出金與第 2 筆異常失敗之批次匯入
+        const afterBaselineEvents = await getInvestmentEvents(testDb);
+        const failCsv = [
+          'date,type,currency,amount,dailySyncType,dailyCategory,dailyPaymentMethod,dailyMerchant,note',
+          '2026-03-05,withdraw,TWD,1000,expense,餐飲,測試電支,測試消費,第一筆同步出金',
+          '2026-03-06,deposit,TWD,5000,,,,,第二筆入金觸發失敗',
+        ].join('\n');
+
+        const failPreview = await previewBrokerImport({
+          pluginId: 'sand_dollar_csv',
+          rawData: failCsv,
+          accountId,
+          existingAccounts,
+          existingEvents: afterBaselineEvents,
+        });
+        expect(failPreview.valid).toBe(true);
+
+        // 模擬投資庫寫入第 2 筆事件時發生非預期寫入異常，觸發交易回滾與日常端補償刪除
+        const originalAdd = testDb.events.add.bind(testDb.events);
+        let callCount = 0;
+        vi.spyOn(testDb.events, 'add').mockImplementation(async (item, key) => {
+          callCount += 1;
+          if (callCount >= 2) {
+            throw new Error('模擬投資資料庫寫入失敗');
+          }
+          return originalAdd(item, key);
+        });
+
+        const commitRes = await commitBrokerImport({
+          accountId,
+          previewResult: failPreview,
+          dbInstance: testDb,
+          dailyDb: isolatedDailyDb,
+        } as Parameters<typeof commitBrokerImport>[0]);
+
+        expect(commitRes.success).toBe(false);
+        // 投資庫維持僅有基準 1 筆事件，日常庫維持僅有基準 1 筆支出（絕不留孤兒支出）
+        expect(await getInvestmentEvents(testDb)).toHaveLength(1);
+        expect(await isolatedDailyDb.expenses.toArray()).toHaveLength(1);
+      } finally {
+        await isolatedDailyDb.delete();
+      }
+    });
   });
 
   // ============================================================================
@@ -1061,6 +1322,108 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
 
       expect(interestRow, '預覽應包含存款息列').toBeDefined();
       expect(interestRow!.textContent).toContain('存款息');
+    });
+
+    it('上傳含 dailySyncType=expense（分類與支付方式留空）之標準 CSV 時，步驟三顯示「同步日常消費設定」批次選填區塊，選填後可雙寫投資與日常支出', async () => {
+      await db.categories.bulkAdd([
+        { name: '餐飲', type: 'expense', isDefault: true, isPreferred: false },
+        { name: '交通', type: 'expense', isDefault: true, isPreferred: false },
+      ]);
+      await db.paymentMethods.bulkAdd([
+        { name: '測試電支', isDefault: false, isPreferred: false },
+      ]);
+
+      const accountId = await addInvestmentAccount(
+        {
+          name: '測試證券帳戶',
+          initialCapitalTwd: 100000,
+          initialCapitalDate: '2026-01-01',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        investmentDb,
+      );
+
+      const accounts = await investmentDb.accounts.toArray();
+      const { container, cleanup } = mountWizardModal({ accounts });
+      activeCleanups.push(cleanup);
+      await flushAsync();
+
+      const fileInput = await advanceWizardToUploadStep(container, accountId);
+
+      const csvText = [
+        'date,type,currency,amount,dailySyncType,dailyCategory,dailyPaymentMethod,dailyMerchant,note',
+        '2026-03-10,withdraw,TWD,1500,expense,,,,測試消費同步',
+      ].join('\n');
+      dispatchFileUpload(
+        fileInput,
+        new File([csvText], 'withdraw-expense-sync.csv', { type: 'text/csv' }),
+      );
+      await flushAsync(120);
+
+      // 步驟三應顯示「同步日常消費設定」批次選填區塊
+      expect(container.textContent).toContain('同步日常消費設定');
+
+      const commitBtn =
+        findButton(container, '確認匯入', '[data-testid="btn-commit-import"]') ??
+        findButton(container, '開始匯入') ??
+        findButton(container, '寫入');
+      expect(commitBtn).not.toBeNull();
+      // 未選填分類與支付方式時應為 disabled
+      expect(commitBtn!.disabled, '未選填同步日常消費之分類與支付方式前，確認匯入必須為 disabled').toBe(true);
+
+      // 在「同步日常消費設定」區塊中尋找分類與支付方式選單
+      const selects = Array.from(container.querySelectorAll<HTMLSelectElement>('select'));
+      const catSelect =
+        container.querySelector<HTMLSelectElement>('[data-testid="batch-daily-category"]') ??
+        selects.find((sel) =>
+          Array.from(sel.options).some((opt) => opt.value === '餐飲' || opt.textContent?.includes('餐飲')),
+        );
+      const paySelect =
+        container.querySelector<HTMLSelectElement>('[data-testid="batch-daily-payment-method"]') ??
+        selects.find((sel) =>
+          Array.from(sel.options).some((opt) => opt.value === '測試電支' || opt.textContent?.includes('測試電支')),
+        );
+
+      expect(catSelect, '步驟三應提供本機日常支出分類選單').toBeDefined();
+      expect(paySelect, '步驟三應提供本機支付方式選單').toBeDefined();
+
+      catSelect!.value = '餐飲';
+      catSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+      await flushAsync(60);
+
+      paySelect!.value = '測試電支';
+      paySelect!.dispatchEvent(new Event('change', { bubbles: true }));
+      await flushAsync(120);
+
+      const merchantInput = container.querySelector<HTMLInputElement>(
+        '[data-testid="batch-daily-merchant"], input[name="dailyMerchant"]',
+      );
+      if (merchantInput) {
+        merchantInput.value = '測試消費';
+        merchantInput.dispatchEvent(new Event('input', { bubbles: true }));
+        merchantInput.dispatchEvent(new Event('change', { bubbles: true }));
+        await flushAsync(80);
+      }
+
+      // 選填完整後應自動重算並轉為 enabled
+      expect(commitBtn!.disabled, '補齊日常消費分類與支付方式後，確認匯入應轉為 enabled').toBe(false);
+
+      commitBtn!.click();
+      await flushAsync(140);
+
+      const invEvents = await getInvestmentEvents(investmentDb);
+      const expenses = await getExpenses();
+
+      expect(invEvents).toHaveLength(1);
+      expect(expenses).toHaveLength(1);
+      expect(invEvents[0].type).toBe('withdraw');
+      expect(invEvents[0].syncedDailyType).toBe('expense');
+      expect(invEvents[0].syncedDailyRecordId).toBe(expenses[0].id);
+
+      expect(expenses[0].totalAmount).toBe(1500);
+      expect(expenses[0].items[0].category).toBe('餐飲');
+      expect(expenses[0].paymentMethod).toBe('測試電支');
     });
   });
 });

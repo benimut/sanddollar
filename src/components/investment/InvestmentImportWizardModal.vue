@@ -11,6 +11,7 @@
  */
 
 import { computed, onMounted, ref, watch } from 'vue';
+import { db, getCategories, getPaymentMethods } from '@/db';
 import {
   getInvestmentAccounts,
   getInvestmentEvents,
@@ -18,7 +19,11 @@ import {
 } from '@/db/investmentDb';
 import { getBrokerImportPluginById, getBrokerImportPlugins } from '@/investment/importers/registry';
 import { commitBrokerImport, previewBrokerImport } from '@/investment/importers/pipeline';
-import type { BrokerImportPreviewResult } from '@/investment/importers/types';
+import type {
+  BrokerImportPreviewResult,
+  ImportDailySyncDefaults,
+} from '@/investment/importers/types';
+import { sortStringsNaturally } from '@/utils/sort';
 import {
   getInvestmentEventDisplayLabel,
   type InvestmentAccount,
@@ -72,6 +77,16 @@ const commitSummary = ref<{ importedCount: number; accountName: string } | null>
 /** 操作錯誤訊息 */
 const actionError = ref('');
 
+/** 日常消費同步批次補齊選項與設定（初始必為空字串，避免未選即通過驗證） */
+const dailyExpenseCategories = ref<string[]>([]);
+const dailyPaymentMethods = ref<string[]>([]);
+const batchDailyCategory = ref('');
+const batchDailyPaymentMethod = ref('');
+const batchDailyMerchant = ref('');
+
+/** 預覽請求序號，確保快速變更批次設定時不會以舊預覽結果覆蓋新狀態 */
+let previewRequestSeq = 0;
+
 /** 匯入精靈基礎事件類型繁體中文顯示對照（保留「買進」「現金股利」既有呈現） */
 const EVENT_TYPE_LABELS: Partial<Record<InvestmentEventType, string>> = {
   deposit: '入金',
@@ -87,12 +102,38 @@ const EVENT_TYPE_LABELS: Partial<Record<InvestmentEventType, string>> = {
 /** 當前選中之外掛 */
 const selectedPlugin = computed(() => getBrokerImportPluginById(selectedPluginId.value));
 
+/** 是否存在標記同步至日常消費支出之資料列 */
+const hasDailyExpenseSyncRows = computed(() =>
+  Boolean(
+    previewResult.value?.rows.some(
+      (row) => row.dailySyncMeta?.targetDailyType === 'expense',
+    ),
+  ),
+);
+
+/** 組裝目前批次日常消費同步預設參數 */
+const currentDailySyncDefaults = computed<ImportDailySyncDefaults>(() => ({
+  category: batchDailyCategory.value.trim() || undefined,
+  paymentMethod: batchDailyPaymentMethod.value.trim() || undefined,
+  merchant: batchDailyMerchant.value.trim() || undefined,
+}));
+
 /** 是否允許執行原子寫入 */
 const canCommit = computed(() => {
   if (isProcessing.value || commitSummary.value !== null) return false;
   if (!previewResult.value) return false;
   return previewResult.value.valid && previewResult.value.eventsToCommit.length > 0;
 });
+
+/** 載入日常帳本之支出分類與支付方式選項 */
+async function loadDailyExpenseOptions() {
+  const [categories, methods] = await Promise.all([
+    getCategories('expense'),
+    getPaymentMethods(),
+  ]);
+  dailyExpenseCategories.value = sortStringsNaturally(categories.map((c) => c.name));
+  dailyPaymentMethods.value = sortStringsNaturally(Array.isArray(methods) ? methods : []);
+}
 
 /** 載入可用投資帳戶清單 */
 async function loadAccounts() {
@@ -126,6 +167,9 @@ function resetWizardState() {
   commitSummary.value = null;
   actionError.value = '';
   isProcessing.value = false;
+  batchDailyCategory.value = '';
+  batchDailyPaymentMethod.value = '';
+  batchDailyMerchant.value = '';
 }
 
 /** 下載目前選取格式之標準 CSV 範本（含 UTF-8 BOM） */
@@ -166,6 +210,7 @@ function goToPrevStep() {
 /** 執行或重新執行預覽管線 */
 async function runPreview() {
   if (!rawFileBytes.value || selectedAccountId.value === undefined) return;
+  const seq = ++previewRequestSeq;
   isProcessing.value = true;
   actionError.value = '';
   try {
@@ -176,20 +221,35 @@ async function runPreview() {
       getInvestmentEvents(investmentDb),
     ]);
 
-    previewResult.value = await previewBrokerImport({
+    const result = await previewBrokerImport({
       pluginId: selectedPluginId.value,
       rawData: rawFileBytes.value,
       accountId: selectedAccountId.value,
       existingAccounts: latestAccounts,
       existingEvents: latestEvents,
       forceIncludeDuplicateIndices: forceDuplicateIndices.value,
+      dailySyncDefaults: currentDailySyncDefaults.value,
     });
+    if (seq !== previewRequestSeq) return;
+    previewResult.value = result;
+
+    if (result.rows.some((row) => row.dailySyncMeta?.targetDailyType === 'expense')) {
+      await loadDailyExpenseOptions();
+    }
   } catch (err) {
+    if (seq !== previewRequestSeq) return;
     actionError.value = err instanceof Error ? err.message : '解析匯入檔案時發生錯誤';
     previewResult.value = null;
   } finally {
-    isProcessing.value = false;
+    if (seq === previewRequestSeq) {
+      isProcessing.value = false;
+    }
   }
+}
+
+/** 變更批次日常消費同步設定時重新執行預覽驗證 */
+async function handleBatchDailySettingChange() {
+  await runPreview();
 }
 
 /** 處理 CSV 檔案上傳 */
@@ -238,6 +298,8 @@ async function handleCommitImport() {
       accountId: selectedAccountId.value,
       previewResult: previewResult.value,
       dbInstance: investmentDb,
+      dailyDb: db,
+      dailySyncDefaults: currentDailySyncDefaults.value,
     });
 
     if (!result.success) {
@@ -543,6 +605,76 @@ onMounted(async () => {
                 <div class="rounded-xl border border-teal-200 bg-teal-50 p-2.5">
                   <div class="text-[11px] text-teal-700">預計寫入筆數</div>
                   <div class="text-base font-bold text-teal-800">{{ previewResult.eventsToCommit.length }}</div>
+                </div>
+              </div>
+
+              <!-- 同步日常消費設定批次選填區塊（偵測到出金同步日常支出列時顯示） -->
+              <div
+                v-if="hasDailyExpenseSyncRows"
+                data-testid="batch-daily-sync-section"
+                class="rounded-xl border border-teal-200 bg-teal-50/70 p-3.5 space-y-3"
+              >
+                <div>
+                  <h2 class="text-xs font-bold text-teal-900">
+                    同步日常消費設定
+                  </h2>
+                  <p class="text-[11px] text-teal-700 mt-0.5">
+                    部分或全部出金列已標記同步為日常消費支出，請選擇本批預設日常分類與支付方式（CSV 已填寫之列將保留原欄位設定）。
+                  </p>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div class="space-y-1">
+                    <label for="batch-daily-category" class="block text-[11px] font-semibold text-slate-700">
+                      日常支出分類 <span class="text-rose-600">*</span>
+                    </label>
+                    <select
+                      id="batch-daily-category"
+                      v-model="batchDailyCategory"
+                      data-testid="batch-daily-category"
+                      class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
+                      @change="handleBatchDailySettingChange"
+                    >
+                      <option value="">-- 請選擇分類 --</option>
+                      <option v-for="cat in dailyExpenseCategories" :key="cat" :value="cat">
+                        {{ cat }}
+                      </option>
+                    </select>
+                  </div>
+
+                  <div class="space-y-1">
+                    <label for="batch-daily-payment-method" class="block text-[11px] font-semibold text-slate-700">
+                      支付方式 <span class="text-rose-600">*</span>
+                    </label>
+                    <select
+                      id="batch-daily-payment-method"
+                      v-model="batchDailyPaymentMethod"
+                      data-testid="batch-daily-payment-method"
+                      class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
+                      @change="handleBatchDailySettingChange"
+                    >
+                      <option value="">-- 請選擇支付方式 --</option>
+                      <option v-for="pm in dailyPaymentMethods" :key="pm" :value="pm">
+                        {{ pm }}
+                      </option>
+                    </select>
+                  </div>
+
+                  <div class="space-y-1">
+                    <label for="batch-daily-merchant" class="block text-[11px] font-semibold text-slate-700">
+                      消費店家（選填）
+                    </label>
+                    <input
+                      id="batch-daily-merchant"
+                      v-model="batchDailyMerchant"
+                      name="dailyMerchant"
+                      type="text"
+                      data-testid="batch-daily-merchant"
+                      placeholder="未填預設投資帳戶名稱"
+                      class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
+                      @change="handleBatchDailySettingChange"
+                    />
+                  </div>
                 </div>
               </div>
 

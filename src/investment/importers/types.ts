@@ -3,6 +3,7 @@
  * @description 投資模組券商匯入管線與外掛註冊表之共用型別定義
  */
 
+import type { TrackerDatabase } from '@/db';
 import type { InvestmentDatabase } from '@/db/investmentDb';
 import type {
   InvestmentAccount,
@@ -15,6 +16,38 @@ import type {
  * 匯入外掛支援之原始輸入資料格式
  */
 export type ImportRawInput = string | ArrayBuffer | Uint8Array;
+
+/**
+ * 單列 CSV 解析出之跨帳本日常同步中繼資料
+ */
+export interface ImportRowDailySyncMeta {
+  /** 目標同步之日常紀錄類型 */
+  targetDailyType: 'expense' | 'income';
+  /** CSV 原欄位標記之同步類型（與 targetDailyType 一致） */
+  dailySyncType: 'expense' | 'income';
+  /** 日常分類名稱（CSV 留空時可由批次預設值補齊） */
+  category?: string;
+  /** 支出支付方式（同步日常支出時使用） */
+  paymentMethod?: string;
+  /** 收入來源（同步日常收入時使用） */
+  incomeSource?: string;
+  /** 消費店家名稱（同步日常支出時使用） */
+  merchant?: string;
+}
+
+/**
+ * 匯入精靈或管線批次補齊之日常同步預設設定
+ */
+export interface ImportDailySyncDefaults {
+  /** 批次預設日常分類 */
+  category?: string;
+  /** 批次預設支出支付方式 */
+  paymentMethod?: string;
+  /** 批次預設收入來源 */
+  incomeSource?: string;
+  /** 批次預設消費店家 */
+  merchant?: string;
+}
 
 /**
  * 外掛解析單列資料後的候選事件結構（尚未填入最終 accountId 與時間戳記）
@@ -35,6 +68,8 @@ export interface ParsedImportRow {
   rawRow: string[];
   /** 解析成功並正規化後的事件資料（若格式有誤則可能為 undefined） */
   event?: ParsedCandidateEvent;
+  /** 跨帳本日常同步中繼設定（若有標註 dailySyncType 時產出） */
+  dailySyncMeta?: ImportRowDailySyncMeta;
   /** 單列格式驗證錯誤訊息清單 */
   errors: string[];
 }
@@ -85,6 +120,8 @@ export interface PreviewImportRow {
   rawRow: string[];
   /** 結合目標帳戶後的完整待寫入事件（無 id） */
   event?: Omit<InvestmentEvent, 'id'>;
+  /** 結合批次預設值後的日常同步中繼設定 */
+  dailySyncMeta?: ImportRowDailySyncMeta;
   /** 單列格式驗證錯誤 */
   errors: string[];
   /** 是否與資料庫既有事件重複 */
@@ -111,6 +148,8 @@ export interface PreviewBrokerImportOptions {
   existingEvents: InvestmentEvent[];
   /** 強制納入寫入之重複列 rowIndex 清單 */
   forceIncludeDuplicateIndices?: number[];
+  /** 批次補齊日常同步設定預設值（用於補齊 CSV 留空之分類、支付方式或店家） */
+  dailySyncDefaults?: ImportDailySyncDefaults;
 }
 
 /**
@@ -131,6 +170,10 @@ export interface BrokerImportPreviewResult {
   duplicateCount: number;
   /** 本次預計寫入的事件陣列（賣出事件已完成 FIFO 預配對與 allocationMode: 'fifo' 標記） */
   eventsToCommit: Array<Omit<InvestmentEvent, 'id'>>;
+  /** 內部使用：每個待寫入事件對應之日常同步中繼設定（索引對齊 eventsToCommit） */
+  commitDailySyncMetas?: Array<ImportRowDailySyncMeta | undefined>;
+  /** 本次預覽所套用之批次日常同步預設值 */
+  dailySyncDefaults?: ImportDailySyncDefaults;
   /** 全時間序重放防呆衝突清單 */
   ledgerIssues: LedgerIssue[];
   /** 模擬重放完整帳務結果 */
@@ -149,6 +192,10 @@ export interface CommitBrokerImportOptions {
   previewResult: BrokerImportPreviewResult;
   /** 選填之投資資料庫實例（預設使用全域 investmentDb） */
   dbInstance?: InvestmentDatabase;
+  /** 選填之日常帳本資料庫實例（預設使用全域 db，供測試隔離） */
+  dailyDb?: TrackerDatabase;
+  /** 選填之批次日常同步預設設定（未提供時採用預覽結果內已合併設定） */
+  dailySyncDefaults?: ImportDailySyncDefaults;
 }
 
 /**

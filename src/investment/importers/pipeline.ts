@@ -9,6 +9,7 @@
  * 5. 在單一 IndexedDB 交易中原子寫入，並將同批買賣之臨時批次 ID 映射為真實資料庫 ID
  */
 
+import { db } from '@/db';
 import {
   investmentDb,
   type InvestmentDatabase,
@@ -17,6 +18,10 @@ import {
   EVENT_TYPE_PRIORITY,
   replayLedger,
 } from '@/investment/engine/ledgerEngine';
+import {
+  deleteSyncedDailyRecord,
+  syncInvestmentEventToDaily,
+} from '@/investment/utils/dailySync';
 import {
   normalizeEventIncomeCategoryForFingerprint,
   normalizeEventTradeKindForFingerprint,
@@ -29,6 +34,8 @@ import type {
   BrokerImportPreviewResult,
   CommitBrokerImportOptions,
   CommitBrokerImportResult,
+  ImportDailySyncDefaults,
+  ImportRowDailySyncMeta,
   PreviewBrokerImportOptions,
   PreviewImportRow,
 } from './types';
@@ -129,6 +136,46 @@ function sortCommitEntriesDeterministically<T extends { event: Omit<InvestmentEv
 }
 
 /**
+ * 合併單列 CSV 日常同步中繼設定與批次預設值（單列有填寫時優先採用單列設定）
+ */
+function mergeDailySyncMeta(
+  rowMeta?: ImportRowDailySyncMeta,
+  defaults?: ImportDailySyncDefaults,
+): ImportRowDailySyncMeta | undefined {
+  if (!rowMeta) return undefined;
+  const category = rowMeta.category?.trim() || defaults?.category?.trim() || undefined;
+  const paymentMethod = rowMeta.paymentMethod?.trim() || defaults?.paymentMethod?.trim() || undefined;
+  const incomeSource = rowMeta.incomeSource?.trim() || defaults?.incomeSource?.trim() || undefined;
+  const merchant = rowMeta.merchant?.trim() || defaults?.merchant?.trim() || undefined;
+
+  return {
+    targetDailyType: rowMeta.targetDailyType,
+    dailySyncType: rowMeta.dailySyncType,
+    ...(category !== undefined ? { category } : {}),
+    ...(paymentMethod !== undefined ? { paymentMethod } : {}),
+    ...(incomeSource !== undefined ? { incomeSource } : {}),
+    ...(merchant !== undefined ? { merchant } : {}),
+  };
+}
+
+/**
+ * 驗證合併批次預設值後之日常同步設定是否齊全
+ */
+function validateMergedDailySyncMeta(meta: ImportRowDailySyncMeta): string[] {
+  const errors: string[] = [];
+  if (!meta.category?.trim()) {
+    errors.push('啟用同步至日常帳本時，必須指定日常分類（可於 CSV 填寫或由精靈批次補齊）');
+  }
+  if (meta.targetDailyType === 'expense' && !meta.paymentMethod?.trim()) {
+    errors.push('同步至日常支出帳本時，必須指定支付方式（可於 CSV 填寫或由精靈批次補齊）');
+  }
+  if (meta.targetDailyType === 'income' && !meta.incomeSource?.trim()) {
+    errors.push('同步至日常收入帳本時，必須指定收入來源（可於 CSV 填寫或由精靈批次補齊）');
+  }
+  return errors;
+}
+
+/**
  * 預覽券商或標準 CSV 匯入結果
  * 執行格式檢查、重複列偵測、全時間序帳務重放防呆及賣出 FIFO 預配對
  *
@@ -145,6 +192,7 @@ export async function previewBrokerImport(
     existingAccounts,
     existingEvents,
     forceIncludeDuplicateIndices = [],
+    dailySyncDefaults,
   } = options;
 
   const plugin = getBrokerImportPluginById(pluginId);
@@ -189,6 +237,7 @@ export async function previewBrokerImport(
     rowIndex: number;
     tempId: number;
     event: Omit<InvestmentEvent, 'id'>;
+    dailySyncMeta?: ImportRowDailySyncMeta;
   }
   const candidateEntries: CandidateCommitEntry[] = [];
 
@@ -198,12 +247,16 @@ export async function previewBrokerImport(
         rowIndex: parsedRow.rowIndex,
         lineNumber: parsedRow.lineNumber,
         rawRow: parsedRow.rawRow,
+        ...(parsedRow.dailySyncMeta ? { dailySyncMeta: parsedRow.dailySyncMeta } : {}),
         errors: [...parsedRow.errors],
         isDuplicate: false,
         included: false,
       });
       continue;
     }
+
+    const mergedMeta = mergeDailySyncMeta(parsedRow.dailySyncMeta, dailySyncDefaults);
+    const dailySyncErrors = mergedMeta ? validateMergedDailySyncMeta(mergedMeta) : [];
 
     const fullEvent: Omit<InvestmentEvent, 'id'> = {
       ...parsedRow.event,
@@ -212,6 +265,20 @@ export async function previewBrokerImport(
       updatedAt: now + parsedRow.rowIndex,
       ...(parsedRow.event.type === 'sell' ? { allocationMode: 'fifo' as const } : {}),
     };
+
+    if (dailySyncErrors.length > 0) {
+      previewRows.push({
+        rowIndex: parsedRow.rowIndex,
+        lineNumber: parsedRow.lineNumber,
+        rawRow: parsedRow.rawRow,
+        event: fullEvent,
+        ...(mergedMeta ? { dailySyncMeta: mergedMeta } : {}),
+        errors: dailySyncErrors,
+        isDuplicate: false,
+        included: false,
+      });
+      continue;
+    }
 
     const fp = buildImportDuplicateFingerprint(fullEvent);
     const matchedExistingId = existingFingerprintMap.get(fp);
@@ -227,6 +294,7 @@ export async function previewBrokerImport(
       lineNumber: parsedRow.lineNumber,
       rawRow: parsedRow.rawRow,
       event: fullEvent,
+      ...(mergedMeta ? { dailySyncMeta: mergedMeta } : {}),
       errors: [],
       isDuplicate,
       duplicateOfEventId: matchedExistingId,
@@ -240,6 +308,7 @@ export async function previewBrokerImport(
         rowIndex: parsedRow.rowIndex,
         tempId,
         event: fullEvent,
+        ...(mergedMeta ? { dailySyncMeta: mergedMeta } : {}),
       });
     }
   }
@@ -313,6 +382,8 @@ export async function previewBrokerImport(
     rows: previewRows,
     duplicateCount,
     eventsToCommit: orderedEntriesByCommitOrder.map((entry) => entry.event),
+    commitDailySyncMetas: orderedEntriesByCommitOrder.map((entry) => entry.dailySyncMeta),
+    dailySyncDefaults,
     commitTempIds: orderedEntriesByCommitOrder.map((entry) => entry.tempId),
     ledgerIssues,
     replayResult,
@@ -346,8 +417,13 @@ function buildPersistableEvent(
 }
 
 /**
- * 將通過預覽檢核的交易事件原子性寫入投資資料庫
- * 若預覽結果不合法或交易內二次全時間序重放失敗，將完全回滾並回傳錯誤
+ * 將通過預覽檢核的交易事件原子性寫入投資資料庫，並支援跨庫日常消費／收入同步與失敗補償清理
+ *
+ * 跨庫交易順序：
+ * 1. 先以記憶體 replayLedger 進行防呆預檢，未過則不觸及任何資料庫。
+ * 2. 於進入投資庫 Dexie transaction 前，先寫入日常帳本並追蹤已建紀錄清單。
+ * 3. 再進入投資庫單一原子交易寫入投資事件（含回填 syncedDailyType / syncedDailyRecordId）。
+ * 4. 若任一步失敗（包含投資庫 transaction 回滾），於 catch 逐筆補償刪除已建日常紀錄，確保零孤兒紀錄。
  *
  * @param options - 匯入寫入參數
  * @returns 原子寫入結果
@@ -355,7 +431,13 @@ function buildPersistableEvent(
 export async function commitBrokerImport(
   options: CommitBrokerImportOptions,
 ): Promise<CommitBrokerImportResult> {
-  const { accountId, previewResult, dbInstance = investmentDb } = options;
+  const {
+    accountId,
+    previewResult,
+    dbInstance = investmentDb,
+    dailyDb = db,
+    dailySyncDefaults,
+  } = options;
 
   if (
     !previewResult.valid ||
@@ -386,21 +468,99 @@ export async function commitBrokerImport(
     };
   }
 
+  const effectiveDefaults = dailySyncDefaults ?? previewResult.dailySyncDefaults;
+  const createdDailyRecords: Array<{ type: 'expense' | 'income'; id: number }> = [];
+
   try {
+    // 1. 交易前先行讀取快照並執行記憶體全時間序重放檢核，避免誤寫入日常庫
+    const [preCheckAccounts, preCheckEvents] = await Promise.all([
+      dbInstance.accounts.toArray(),
+      dbInstance.events.toArray(),
+    ]);
+    const accountName =
+      preCheckAccounts.find((a) => a.id === accountId)?.name ?? '投資帳戶';
+
+    const commitItems = previewResult.eventsToCommit.map((ev, idx) => ({
+      tempId: previewResult.commitTempIds?.[idx] ?? -(idx + 1),
+      event: { ...ev, accountId },
+      dailySyncMeta: mergeDailySyncMeta(
+        previewResult.commitDailySyncMetas?.[idx],
+        effectiveDefaults,
+      ),
+    }));
+    const sortedCommitItems = sortCommitEntriesDeterministically(commitItems);
+
+    const preSimulatedEvents: InvestmentEvent[] = sortedCommitItems.map((item) => ({
+      ...item.event,
+      id: item.tempId,
+    }));
+    const preCheck = replayLedger(preCheckAccounts, [
+      ...preCheckEvents,
+      ...preSimulatedEvents,
+    ]);
+    if (!preCheck.valid) {
+      return {
+        success: false,
+        importedCount: 0,
+        errors: preCheck.issues.map((i) => i.message),
+        ledgerIssues: preCheck.issues,
+      };
+    }
+
+    // 2. 進入投資庫 Dexie transaction 前先寫入日常帳本（避免跨庫 TransactionInactiveError）
+    const itemsWithDailyLink: typeof sortedCommitItems = [];
+    for (const item of sortedCommitItems) {
+      if (!item.dailySyncMeta) {
+        itemsWithDailyLink.push(item);
+        continue;
+      }
+
+      const meta = item.dailySyncMeta;
+      const validationErrors = validateMergedDailySyncMeta(meta);
+      if (validationErrors.length > 0) {
+        throw new Error(validationErrors.join('；'));
+      }
+
+      const syncRes = await syncInvestmentEventToDaily(
+        { ...item.event, id: item.tempId },
+        {
+          enabled: true,
+          targetDailyType: meta.targetDailyType,
+          category: meta.category ?? '',
+          paymentMethod: meta.paymentMethod,
+          incomeSource: meta.incomeSource,
+          merchant: meta.merchant,
+          accountName,
+        },
+        dailyDb,
+      );
+
+      if (syncRes) {
+        createdDailyRecords.push({
+          type: syncRes.syncedDailyType,
+          id: syncRes.syncedDailyRecordId,
+        });
+        itemsWithDailyLink.push({
+          ...item,
+          event: {
+            ...item.event,
+            syncedDailyType: syncRes.syncedDailyType,
+            syncedDailyRecordId: syncRes.syncedDailyRecordId,
+          },
+        });
+      } else {
+        itemsWithDailyLink.push(item);
+      }
+    }
+
     let importedCount = 0;
 
+    // 3. 進入單一投資資料庫原子交易寫入投資事件
     await dbInstance.transaction('rw', [dbInstance.accounts, dbInstance.events], async () => {
       const currentAccounts = await dbInstance.accounts.toArray();
       const currentEvents = await dbInstance.events.toArray();
 
-      // 將待寫入事件與臨時 ID 組成時間序排序清單，供交易內再次防呆驗證
-      const commitItems = previewResult.eventsToCommit.map((ev, idx) => ({
-        tempId: previewResult.commitTempIds?.[idx] ?? -(idx + 1),
-        event: { ...ev, accountId },
-      }));
-      const sortedCommitItems = sortCommitEntriesDeterministically(commitItems);
-
-      const simulatedEvents: InvestmentEvent[] = sortedCommitItems.map((item) => ({
+      const simulatedEvents: InvestmentEvent[] = itemsWithDailyLink.map((item) => ({
         ...item.event,
         id: item.tempId,
       }));
@@ -427,7 +587,7 @@ export async function commitBrokerImport(
 
       const tempToRealIdMap = new Map<number, number>();
 
-      for (const item of sortedCommitItems) {
+      for (const item of itemsWithDailyLink) {
         const eventWithLatestAlloc: Omit<InvestmentEvent, 'id'> =
           item.event.type === 'sell'
             ? {
@@ -459,6 +619,15 @@ export async function commitBrokerImport(
       errors: [],
     };
   } catch (err) {
+    // 4. 失敗補償清理：逐筆刪除已建立的日常帳本紀錄，確保零孤兒紀錄
+    for (const rec of createdDailyRecords) {
+      try {
+        await deleteSyncedDailyRecord(rec.type, rec.id, dailyDb);
+      } catch {
+        // 單筆補償失敗不中斷其餘已建紀錄清理
+      }
+    }
+
     return {
       success: false,
       importedCount: 0,

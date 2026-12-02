@@ -15,6 +15,7 @@ import type {
   BrokerImportPlugin,
   BrokerPluginParseResult,
   ImportRawInput,
+  ImportRowDailySyncMeta,
   ParsedCandidateEvent,
   ParsedImportRow,
 } from '../types';
@@ -52,6 +53,11 @@ export const STANDARD_CSV_HEADERS = [
   'actionKind',
   'ratioNumerator',
   'ratioDenominator',
+  'dailySyncType',
+  'dailyCategory',
+  'dailyPaymentMethod',
+  'dailyIncomeSource',
+  'dailyMerchant',
   'note',
 ] as const;
 
@@ -171,9 +177,37 @@ const HEADER_ALIAS_MAP: Record<string, StandardHeaderKey> = {
   比例分子: 'ratioNumerator',
   ratiodenominator: 'ratioDenominator',
   比例分母: 'ratioDenominator',
+  dailysynctype: 'dailySyncType',
+  日常同步類型: 'dailySyncType',
+  同步日常類型: 'dailySyncType',
+  同步類型: 'dailySyncType',
+  dailycategory: 'dailyCategory',
+  日常分類: 'dailyCategory',
+  dailypaymentmethod: 'dailyPaymentMethod',
+  日常支付方式: 'dailyPaymentMethod',
+  支付方式: 'dailyPaymentMethod',
+  dailyincomesource: 'dailyIncomeSource',
+  日常收入來源: 'dailyIncomeSource',
+  收入來源: 'dailyIncomeSource',
+  dailymerchant: 'dailyMerchant',
+  日常店家: 'dailyMerchant',
+  消費店家: 'dailyMerchant',
   note: 'note',
   備註: 'note',
 };
+
+/** 支援之日常同步類型別名映射表 */
+const DAILY_SYNC_TYPE_ALIAS_MAP: Record<string, 'expense' | 'income'> = {
+  expense: 'expense',
+  支出: 'expense',
+  消費: 'expense',
+  消費支出: 'expense',
+  income: 'income',
+  收入: 'income',
+};
+
+/** 支援跨帳本同步之投資事件類型集合 */
+const SYNCABLE_EVENT_TYPES = new Set<InvestmentEventType>(['withdraw', 'deposit', 'dividend']);
 
 /**
  * 依標準鍵名稱讀取對應欄位之修剪後字串
@@ -302,6 +336,37 @@ function parseSingleRow(
   const feeCurrency = readCell(rawRow, columnIndexMap, 'feeCurrency').toUpperCase() || undefined;
   const rawActionKind = readCell(rawRow, columnIndexMap, 'actionKind').toLowerCase();
   const note = readCell(rawRow, columnIndexMap, 'note') || undefined;
+
+  // 解析跨帳本日常同步選填欄位（不於此階段阻擋 withdraw 留空分類／支付方式，待預覽管線搭配批次預設值驗證）
+  const rawDailySyncTypeCell = readCell(rawRow, columnIndexMap, 'dailySyncType');
+  const normalizedDailySyncToken = rawDailySyncTypeCell.replace(/\s+/g, '').toLowerCase();
+  const dailyCategory = readCell(rawRow, columnIndexMap, 'dailyCategory') || undefined;
+  const dailyPaymentMethod = readCell(rawRow, columnIndexMap, 'dailyPaymentMethod') || undefined;
+  const dailyIncomeSource = readCell(rawRow, columnIndexMap, 'dailyIncomeSource') || undefined;
+  const dailyMerchant = readCell(rawRow, columnIndexMap, 'dailyMerchant') || undefined;
+
+  let dailySyncMeta: ImportRowDailySyncMeta | undefined;
+  if (normalizedDailySyncToken) {
+    const resolvedDailySyncType = DAILY_SYNC_TYPE_ALIAS_MAP[normalizedDailySyncToken];
+    if (!resolvedDailySyncType) {
+      errors.push(`無效的 dailySyncType「${rawDailySyncTypeCell}」，僅支援 expense 或 income`);
+    } else if (isValidType && !SYNCABLE_EVENT_TYPES.has(type)) {
+      errors.push(`事件類型「${rawTypeCell}」不支援設定 dailySyncType「${rawDailySyncTypeCell}」`);
+    } else if (isValidType && type === 'deposit' && resolvedDailySyncType !== 'expense') {
+      errors.push('入金事件僅支援同步為日常支出 (expense)');
+    } else if (isValidType && type === 'dividend' && resolvedDailySyncType !== 'income') {
+      errors.push('配息事件僅支援同步為日常收入 (income)');
+    } else {
+      dailySyncMeta = {
+        targetDailyType: resolvedDailySyncType,
+        dailySyncType: resolvedDailySyncType,
+        ...(dailyCategory !== undefined ? { category: dailyCategory } : {}),
+        ...(dailyPaymentMethod !== undefined ? { paymentMethod: dailyPaymentMethod } : {}),
+        ...(dailyIncomeSource !== undefined ? { incomeSource: dailyIncomeSource } : {}),
+        ...(dailyMerchant !== undefined ? { merchant: dailyMerchant } : {}),
+      };
+    }
+  }
 
   if (fee < 0) errors.push('手續費不可為負數');
   if (tax < 0) errors.push('交易稅不可為負數');
@@ -435,6 +500,7 @@ function parseSingleRow(
     lineNumber,
     rawRow,
     event,
+    ...(dailySyncMeta !== undefined ? { dailySyncMeta } : {}),
     errors: [],
   };
 }

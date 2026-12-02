@@ -527,6 +527,215 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       const delMissing = await deleteSyncedDailyRecord('income', recordId, isolatedDailyDb);
       expect(delMissing).toMatchObject({ deleted: false });
     });
+
+    it('出金同步為日常消費支出 (targetDailyType: "expense") 應寫入 dailyDb.expenses，不寫入 incomes，並套用分類、支付方式與自訂店家', async () => {
+      const withdrawEvent: InvestmentEvent = {
+        id: 9,
+        accountId: 1,
+        date: '2026-03-15',
+        type: 'withdraw',
+        currency: 'TWD',
+        amount: 1200,
+        note: '測試消費出金',
+        createdAt: 1008,
+        updatedAt: 1008,
+      };
+
+      const res = await syncInvestmentEventToDaily(
+        withdrawEvent,
+        {
+          enabled: true,
+          targetDailyType: 'expense',
+          category: '餐飲',
+          paymentMethod: '數位帳戶',
+          merchant: '行動支付消費',
+          accountName: '測試證券帳戶',
+        } as Parameters<typeof syncInvestmentEventToDaily>[1],
+        isolatedDailyDb,
+      );
+
+      expect(res).toBeDefined();
+      expect(res?.syncedDailyType).toBe('expense');
+      expect(typeof res?.syncedDailyRecordId).toBe('number');
+      expect(res!.syncedDailyRecordId).toBeGreaterThan(0);
+
+      const expenses = await isolatedDailyDb.expenses.toArray();
+      const incomes = await isolatedDailyDb.incomes.toArray();
+      expect(incomes).toHaveLength(0);
+      expect(expenses).toHaveLength(1);
+      expect(expenses[0].id).toBe(res!.syncedDailyRecordId);
+      expect(expenses[0].totalAmount).toBe(1200);
+      expect(expenses[0].items[0].category).toBe('餐飲');
+      expect(expenses[0].paymentMethod).toBe('數位帳戶');
+      expect(expenses[0].merchant).toBe('行動支付消費');
+    });
+
+    it('外幣出金同步日常消費支出時，應以 twdEquivalent 作為 totalAmount 並保留外幣消費欄位', async () => {
+      const usdWithdraw: InvestmentEvent = {
+        id: 10,
+        accountId: 1,
+        date: '2026-03-16',
+        type: 'withdraw',
+        currency: 'USD',
+        amount: 100,
+        twdEquivalent: 3200,
+        createdAt: 1009,
+        updatedAt: 1009,
+      };
+
+      const res = await syncInvestmentEventToDaily(
+        usdWithdraw,
+        {
+          enabled: true,
+          targetDailyType: 'expense',
+          category: '餐飲',
+          paymentMethod: '數位帳戶',
+          merchant: '行動支付消費',
+        } as Parameters<typeof syncInvestmentEventToDaily>[1],
+        isolatedDailyDb,
+      );
+
+      expect(res?.syncedDailyType).toBe('expense');
+      const expenses = await isolatedDailyDb.expenses.toArray();
+      expect(expenses).toHaveLength(1);
+      expect(expenses[0].totalAmount).toBe(3200);
+      expect(expenses[0].isForeign).toBe(true);
+      expect(expenses[0].currency).toBe('USD');
+      expect(expenses[0].foreignAmount).toBe(100);
+    });
+
+    it('同步至日常支出時應對備註進行隱私清洗，剝除或遮罩疑似完整銀行帳號與委託書號片段', async () => {
+      const sensitiveWithdraw: InvestmentEvent = {
+        id: 11,
+        accountId: 1,
+        date: '2026-03-17',
+        type: 'withdraw',
+        currency: 'TWD',
+        amount: 850,
+        note: '測試消費扣款 轉出帳號 0130000123456789 委託書號: X1234',
+        createdAt: 1010,
+        updatedAt: 1010,
+      };
+
+      const res = await syncInvestmentEventToDaily(
+        sensitiveWithdraw,
+        {
+          enabled: true,
+          targetDailyType: 'expense',
+          category: '餐飲',
+          paymentMethod: '數位帳戶',
+          merchant: '測試消費',
+        } as Parameters<typeof syncInvestmentEventToDaily>[1],
+        isolatedDailyDb,
+      );
+
+      expect(res?.syncedDailyType).toBe('expense');
+      const expense = await isolatedDailyDb.expenses.get(res!.syncedDailyRecordId);
+      expect(expense).toBeDefined();
+      const sanitizedNote = expense?.note ?? '';
+      expect(sanitizedNote).not.toContain('0130000123456789');
+      expect(sanitizedNote).not.toContain('X1234');
+      expect(sanitizedNote).toContain('測試消費扣款');
+    });
+
+    it('同毫秒連續呼叫 syncInvestmentEventToDaily 建立多筆消費支出時，各筆 items[0].id 必須唯一不撞碼', async () => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1700000000000);
+      try {
+        for (let i = 1; i <= 3; i += 1) {
+          const ev: InvestmentEvent = {
+            id: 100 + i,
+            accountId: 1,
+            date: '2026-03-18',
+            type: 'withdraw',
+            currency: 'TWD',
+            amount: 100 * i,
+            createdAt: 1700000000000,
+            updatedAt: 1700000000000,
+          };
+          await syncInvestmentEventToDaily(
+            ev,
+            {
+              enabled: true,
+              targetDailyType: 'expense',
+              category: '餐飲',
+              paymentMethod: '數位帳戶',
+              merchant: `測試消費${i}`,
+            } as Parameters<typeof syncInvestmentEventToDaily>[1],
+            isolatedDailyDb,
+          );
+        }
+
+        const expenses = await isolatedDailyDb.expenses.toArray();
+        expect(expenses).toHaveLength(3);
+        const itemIds = expenses.map((e) => e.items[0].id);
+        expect(new Set(itemIds).size).toBe(3);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it('updateSyncedDailyRecord("expense", ...) 傳入 merchant 時應正確保留或更新自訂店家，不被 accountName 覆寫', async () => {
+      const withdrawEvent: InvestmentEvent = {
+        id: 12,
+        accountId: 1,
+        date: '2026-03-19',
+        type: 'withdraw',
+        currency: 'TWD',
+        amount: 2000,
+        createdAt: 1012,
+        updatedAt: 1012,
+      };
+
+      const synced = await syncInvestmentEventToDaily(
+        withdrawEvent,
+        {
+          enabled: true,
+          targetDailyType: 'expense',
+          category: '餐飲',
+          paymentMethod: '數位帳戶',
+          merchant: '行動支付消費',
+          accountName: '測試證券帳戶',
+        } as Parameters<typeof syncInvestmentEventToDaily>[1],
+        isolatedDailyDb,
+      );
+      const recordId = synced!.syncedDailyRecordId;
+
+      // 同時傳入 accountName 與自訂 merchant：merchant 必須保留，不可被 accountName 覆寫
+      await updateSyncedDailyRecord(
+        'expense',
+        recordId,
+        {
+          date: '2026-03-20',
+          amount: 2500,
+          category: '餐飲',
+          paymentMethod: '數位帳戶',
+          accountName: '測試證券帳戶',
+          merchant: '行動支付消費',
+        } as Parameters<typeof updateSyncedDailyRecord>[2],
+        isolatedDailyDb,
+      );
+
+      let updatedExp = await isolatedDailyDb.expenses.get(recordId);
+      expect(updatedExp?.totalAmount).toBe(2500);
+      expect(updatedExp?.date).toBe('2026-03-20');
+      expect(updatedExp?.merchant).toBe('行動支付消費');
+
+      // 更改 merchant 為新自訂店家時，應正確更新而不被 accountName 覆寫
+      await updateSyncedDailyRecord(
+        'expense',
+        recordId,
+        {
+          amount: 2800,
+          accountName: '測試證券帳戶',
+          merchant: '測試消費門市',
+        } as Parameters<typeof updateSyncedDailyRecord>[2],
+        isolatedDailyDb,
+      );
+
+      updatedExp = await isolatedDailyDb.expenses.get(recordId);
+      expect(updatedExp?.totalAmount).toBe(2800);
+      expect(updatedExp?.merchant).toBe('測試消費門市');
+    });
   });
 
   // ==========================================================================
@@ -1773,6 +1982,242 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         const replay = replayLedger(accounts, allEvents);
         expect(replay.valid).toBe(true);
         expect(replay.accountStates[accountId].cashPools.USD.balance).toBeCloseTo(-10, 6);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('出金開啟日常同步時支援切換「日常收入 / 日常支出（消費）」，切為日常支出後載入支出選項、不殘留收入分類、支援選填店家並成功雙寫', async () => {
+      await seedDailySettings();
+      await db.paymentMethods.add({ name: '數位帳戶', isDefault: false, isPreferred: false });
+      const accountId = await seedAccount('測試證券帳戶', 50000, '2026-01-01');
+
+      const { container, cleanup } = mountComponent(InvestmentCashForm, {
+        initialAccountId: accountId,
+      });
+
+      try {
+        await flushAsync(80);
+
+        const withdrawBtn = findButtonByText(container, /^出金$/);
+        expect(withdrawBtn).not.toBeNull();
+        withdrawBtn!.click();
+        await flushAsync(40);
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /日期|date/i, 'input')!,
+          '2026-03-15',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /出金金額|金額|amount/i, 'input')!,
+          '1500',
+        );
+
+        // 開啟同步開關（預設應先載入日常收入）
+        const syncToggle = container.querySelector<HTMLInputElement>('input[type="checkbox"]');
+        expect(syncToggle).not.toBeNull();
+        await setCheckboxChecked(syncToggle!, true);
+        await flushAsync(80);
+
+        // 確認預設可切換「日常收入 / 日常支出（消費）」
+        const switchToExpenseBtn = findButtonByText(container, /日常支出|支出（消費）|消費支出/);
+        const switchToIncomeBtn = findButtonByText(container, /日常收入/);
+        const expenseRadio = Array.from(
+          container.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
+        ).find((el) => {
+          const text = el.closest('label')?.textContent ?? '';
+          return /日常支出|支出（消費）|消費支出/.test(text) || el.value === 'expense';
+        });
+
+        expect(
+          switchToExpenseBtn || expenseRadio,
+          '出金開啟日常同步時，應提供切換「日常支出（消費）」控制項',
+        ).not.toBeNull();
+        expect(
+          switchToIncomeBtn ||
+            Array.from(container.querySelectorAll<HTMLInputElement>('input[type="radio"]')).some(
+              (el) => /日常收入/.test(el.closest('label')?.textContent ?? '') || el.value === 'income',
+            ),
+          '出金開啟日常同步時，應提供「日常收入」切換選項',
+        ).toBe(true);
+
+        // 切換為「日常支出（消費）」
+        if (switchToExpenseBtn) {
+          switchToExpenseBtn.click();
+        } else if (expenseRadio) {
+          expenseRadio.click();
+        }
+        await flushAsync(80);
+
+        // 不可誤顯示「入金記為支出」
+        expect(container.textContent).not.toContain('入金記為支出');
+
+        // 應載入支出分類且不殘留原收入分類（例如「薪資」、「股利」）
+        const catSelect = findControlByLabel<HTMLSelectElement>(container, /分類|類別/i, 'select');
+        expect(catSelect, '切換為日常支出後應顯示支出分類選單').not.toBeNull();
+        const catOptions = Array.from(catSelect!.options).map((o) => o.textContent?.trim());
+        expect(catOptions).toContain('餐飲');
+        expect(catOptions).not.toContain('薪資');
+        expect(catOptions).not.toContain('股利');
+        expect(['薪資', '股利']).not.toContain(catSelect!.value);
+
+        // 應載入支付方式選單，且不應顯示收入來源選單
+        const paySelect = findControlByLabel<HTMLSelectElement>(container, /支付|付款/i, 'select');
+        expect(paySelect, '切換為日常支出後應顯示支付方式選單').not.toBeNull();
+        const payOptions = Array.from(paySelect!.options).map((o) => o.textContent?.trim());
+        expect(payOptions).toContain('數位帳戶');
+        expect(findControlByLabel<HTMLSelectElement>(container, /收入來源|來源/i, 'select')).toBeNull();
+
+        // 支援選填消費店家
+        const merchantInput = findControlByLabel<HTMLInputElement>(
+          container,
+          /消費店家|店家|商戶|merchant/i,
+          'input',
+        );
+        expect(merchantInput, '切換為日常支出後應支援選填消費店家輸入框').not.toBeNull();
+        await setInputValue(merchantInput!, '行動支付消費');
+
+        // 選取分類與支付方式後，不可洗掉 targetDailyType 與 merchant
+        await setSelectValue(catSelect!, '餐飲');
+        await setSelectValue(paySelect!, '數位帳戶');
+        await flushAsync(50);
+
+        expect(
+          findControlByLabel<HTMLSelectElement>(container, /支付|付款/i, 'select'),
+          '選取分類與支付方式後仍應維持日常支出模式',
+        ).not.toBeNull();
+        const merchantAfterSelect = findControlByLabel<HTMLInputElement>(
+          container,
+          /消費店家|店家|商戶|merchant/i,
+          'input',
+        );
+        expect(merchantAfterSelect?.value).toBe('行動支付消費');
+
+        // 送出表單
+        const submitBtn = findButtonByText(container, /儲存|送出|確認出金|新增/)!;
+        expect(submitBtn.disabled).toBe(false);
+        submitBtn.click();
+        await flushAsync(100);
+
+        const invEvents = (await getInvestmentEvents()) as SyncedInvestmentEvent[];
+        const dailyExpenses = await getExpenses();
+        const dailyIncomes = await getIncomes();
+
+        expect(dailyIncomes).toHaveLength(0);
+        expect(dailyExpenses).toHaveLength(1);
+        expect(invEvents).toHaveLength(1);
+        expect(invEvents[0].type).toBe('withdraw');
+        expect(invEvents[0].amount).toBe(1500);
+        expect(invEvents[0].syncedDailyType).toBe('expense');
+        expect(invEvents[0].syncedDailyRecordId).toBe(dailyExpenses[0].id);
+
+        expect(dailyExpenses[0].totalAmount).toBe(1500);
+        expect(dailyExpenses[0].items[0].category).toBe('餐飲');
+        expect(dailyExpenses[0].paymentMethod).toBe('數位帳戶');
+        expect(dailyExpenses[0].merchant).toBe('行動支付消費');
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('編輯既有已同步為日常支出之出金事件時，應還原日常支出模式與自訂店家並鎖定不可切換支出↔收入，儲存更新後保留自訂店家', async () => {
+      await seedDailySettings();
+      await db.paymentMethods.add({ name: '數位帳戶', isDefault: false, isPreferred: false });
+      const accountId = await seedAccount('測試證券帳戶', 50000, '2026-01-01');
+
+      const syncedExpenseId = await db.expenses.add({
+        date: '2026-03-10',
+        merchant: '行動支付消費',
+        paymentMethod: '數位帳戶',
+        totalAmount: 2000,
+        isForeign: false,
+        items: [
+          {
+            id: 'inv-sync-edit-test-1',
+            type: 'item',
+            name: '投資出金消費',
+            quantity: 1,
+            unitPrice: 2000,
+            subtotal: 2000,
+            category: '餐飲',
+          },
+        ],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+
+      const withdrawId = await seedEvent({
+        accountId,
+        date: '2026-03-10',
+        type: 'withdraw',
+        currency: 'TWD',
+        amount: 2000,
+        syncedDailyType: 'expense',
+        syncedDailyRecordId: syncedExpenseId,
+      });
+
+      const allEvents = await getInvestmentEvents();
+      const targetEvent = allEvents.find((e) => e.id === withdrawId)!;
+
+      const { container, cleanup } = mountComponent(InvestmentCashForm, {
+        editEvent: targetEvent,
+      });
+
+      try {
+        await flushAsync(100);
+
+        // 應還原為「日常支出」模式，並顯示原本分類、支付方式與自訂 merchant
+        const catSelect = findControlByLabel<HTMLSelectElement>(container, /分類|類別/i, 'select');
+        const paySelect = findControlByLabel<HTMLSelectElement>(container, /支付|付款/i, 'select');
+        const merchantInput = findControlByLabel<HTMLInputElement>(
+          container,
+          /消費店家|店家|商戶|merchant/i,
+          'input',
+        );
+
+        expect(catSelect?.value).toBe('餐飲');
+        expect(paySelect?.value).toBe('數位帳戶');
+        expect(merchantInput, '編輯已同步日常支出的出金事件應顯示並還原消費店家').not.toBeNull();
+        expect(merchantInput!.value).toBe('行動支付消費');
+
+        // 鎖定不可切換支出↔收入
+        const switchToIncomeBtn = findButtonByText(container, /日常收入/);
+        if (switchToIncomeBtn) {
+          expect(switchToIncomeBtn.disabled, '編輯模式應鎖定不可切換支出↔收入').toBe(true);
+        }
+        const incomeRadio = Array.from(
+          container.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
+        ).find((el) => /日常收入/.test(el.closest('label')?.textContent ?? '') || el.value === 'income');
+        if (incomeRadio) {
+          expect(incomeRadio.disabled, '編輯模式應鎖定不可切換支出↔收入').toBe(true);
+        }
+
+        // 修改金額與日期後儲存更新
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /日期|date/i, 'input')!,
+          '2026-03-12',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /出金金額|金額|amount/i, 'input')!,
+          '3500',
+        );
+        await flushAsync(40);
+
+        const saveBtn = findButtonByText(container, /儲存|更新|送出/)!;
+        expect(saveBtn.disabled).toBe(false);
+        saveBtn.click();
+        await flushAsync(100);
+
+        const updatedEvent = (await getInvestmentEvents()).find((e) => e.id === withdrawId) as SyncedInvestmentEvent;
+        expect(updatedEvent.amount).toBe(3500);
+        expect(updatedEvent.date).toBe('2026-03-12');
+        expect(updatedEvent.syncedDailyType).toBe('expense');
+
+        const updatedExpense = await db.expenses.get(syncedExpenseId);
+        expect(updatedExpense).toBeDefined();
+        expect(updatedExpense!.totalAmount).toBe(3500);
+        expect(updatedExpense!.date).toBe('2026-03-12');
+        expect(updatedExpense!.merchant).toBe('行動支付消費');
       } finally {
         cleanup();
       }
