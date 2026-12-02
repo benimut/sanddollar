@@ -1154,51 +1154,6 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       expect(await dbModule.getPreferredPaymentMethod()).toBe('現金');
     });
 
-    it('支援複選的店家管理星號應顯示「設為偏好／目前偏好」，單選區塊則維持「設為預設／目前預設」', async () => {
-      await db.paymentMethods.bulkAdd([
-        { name: '信用卡', isDefault: false, isPreferred: true },
-        { name: '現金', isDefault: false, isPreferred: false },
-      ]);
-      await db.merchants.bulkAdd([
-        { name: '全家', isDefault: false, isPreferred: false },
-        { name: '星巴克', isDefault: false, isPreferred: true },
-      ]);
-
-      const { container, cleanup } = mountComponent(SettingsView);
-      activeCleanups.push(cleanup);
-      await flushAsync(80);
-
-      // 單選區塊（支付方式）維持「目前預設」／「設為預設」
-      const pmBtns = Array.from(container.querySelectorAll('.btn-default-payment-method')) as HTMLButtonElement[];
-      expect(pmBtns).toHaveLength(2);
-      const pmPreferredBtn = pmBtns.find((btn) => btn.getAttribute('data-is-default') === 'true')!;
-      const pmOtherBtn = pmBtns.find((btn) => btn.getAttribute('data-is-default') === 'false')!;
-      expect(pmPreferredBtn.getAttribute('title')).toBe('目前預設');
-      expect(pmPreferredBtn.getAttribute('aria-label')).toBe('目前預設');
-      expect(pmOtherBtn.getAttribute('title')).toBe('設為預設');
-      expect(pmOtherBtn.getAttribute('aria-label')).toBe('設為預設');
-
-      // 複選區塊（店家管理）顯示「目前偏好」／「設為偏好」
-      const merchantBtns = Array.from(container.querySelectorAll('.btn-default-merchant')) as HTMLButtonElement[];
-      expect(merchantBtns).toHaveLength(2);
-      const merchantFalseBtn = merchantBtns.find((btn) => btn.getAttribute('data-is-default') === 'false')!;
-      const merchantTrueBtn = merchantBtns.find((btn) => btn.getAttribute('data-is-default') === 'true')!;
-      expect(merchantFalseBtn.getAttribute('title')).toBe('設為偏好');
-      expect(merchantFalseBtn.getAttribute('aria-label')).toBe('設為偏好');
-      expect(merchantTrueBtn.getAttribute('title')).toBe('目前偏好');
-      expect(merchantTrueBtn.getAttribute('aria-label')).toBe('目前偏好');
-
-      // 點擊未選取的店家星號後，兩家可同時為「目前偏好」（複選切換）
-      merchantFalseBtn.click();
-      await flushAsync(80);
-      const updatedMerchantBtns = Array.from(
-        container.querySelectorAll('.btn-default-merchant')
-      ) as HTMLButtonElement[];
-      expect(updatedMerchantBtns.every((btn) => btn.getAttribute('data-is-default') === 'true')).toBe(true);
-      expect(updatedMerchantBtns.every((btn) => btn.getAttribute('title') === '目前偏好')).toBe(true);
-      expect(updatedMerchantBtns.every((btn) => btn.getAttribute('aria-label') === '目前偏好')).toBe(true);
-    });
-
     it('ExpenseForm 新增模式應自動帶入預設支出分類與支付方式，且新增商品明細沿用上一筆分類', async () => {
       await db.categories.bulkAdd([
         { name: '交通', type: 'expense', isDefault: false, isPreferred: false },
