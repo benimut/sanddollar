@@ -194,10 +194,14 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
 
     expect(btn0050).not.toBeNull();
     expect(btnVoo).not.toBeNull();
+    // 驗證星號樣式對齊日常設定：純星號、不含 Prefer 英文字
+    expect(btn0050.textContent?.trim()).toBe('☆');
+    expect(settingsContainer.textContent).not.toContain('Prefer');
 
     btn0050.click();
     btnVoo.click();
     await flushUi(2);
+    expect(btn0050.textContent?.trim()).toBe('★');
 
     const stored = JSON.parse(
       window.localStorage.getItem(INVESTMENT_PREFERRED_SYMBOLS_STORAGE_KEY) || '[]',
@@ -206,13 +210,50 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     expect(useInvestmentPreferences().preferredSymbols.value).toEqual(['0050', 'VOO']);
     cleanupSettings();
 
-    // 開啟 MarketPriceExplorer 切換多標的比較並套用 Prefer
+    // 開啟 MarketPriceExplorer 驗證單標的檢索與多標的僅顯示常用＋搜尋加入
     const { container: explorerContainer, cleanup: cleanupExplorer } =
       mountComponent(MarketPriceExplorer);
     await flushUi();
 
+    expect(explorerContainer.textContent).not.toContain('Prefer');
+
+    // 單一標的搜尋框檢索「0050」應僅保留符合項目
+    const singleSearch = explorerContainer.querySelector(
+      '[data-testid="input-single-market-search"]',
+    ) as HTMLInputElement;
+    expect(singleSearch).not.toBeNull();
+    singleSearch.value = '0050';
+    singleSearch.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    const singleSelect = explorerContainer.querySelector(
+      '[data-testid="select-single-market-target"]',
+    ) as HTMLSelectElement;
+    const singleOptTexts = Array.from(singleSelect.options).map((o) => o.textContent || '');
+    expect(singleOptTexts.some((t) => t.includes('0050'))).toBe(true);
+    expect(singleOptTexts.some((t) => t.includes('VOO'))).toBe(false);
+
+    // 切換至多標的比較：預設標籤列應只顯示常用標的（0050、VOO），不直接顯示非偏好之 FX:USD/TWD
     (explorerContainer.querySelector('[data-testid="market-mode-multi"]') as HTMLButtonElement).click();
     await flushUi();
+
+    expect(explorerContainer.querySelector('[data-testid="multi-target-chip-0050"]')).not.toBeNull();
+    expect(explorerContainer.querySelector('[data-testid="multi-target-chip-VOO"]')).not.toBeNull();
+    expect(explorerContainer.querySelector('[data-testid="multi-target-chip-FX:USD/TWD"]')).toBeNull();
+
+    // 透過搜尋框搜尋「USD」並點擊加入比較
+    const multiSearch = explorerContainer.querySelector(
+      '[data-testid="input-multi-market-search"]',
+    ) as HTMLInputElement;
+    multiSearch.value = 'USD';
+    multiSearch.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    const usdSearchItem = explorerContainer.querySelector(
+      '[data-testid="multi-search-item-FX:USD/TWD"]',
+    ) as HTMLButtonElement;
+    expect(usdSearchItem).not.toBeNull();
+    usdSearchItem.click();
+    await flushUi();
+    expect(explorerContainer.querySelector('[data-testid="multi-target-chip-FX:USD/TWD"]')).not.toBeNull();
 
     const applyBtn = explorerContainer.querySelector(
       '[data-testid="btn-apply-preferred-targets"]',
@@ -244,6 +285,48 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     chartBtn.click();
 
     expect(emitted).toEqual([{ symbol: '0050' }]);
+    cleanup();
+  });
+
+  it('InvestmentHoldingsView 應顯示本機最新資料時間，且遠端無更新時不重複同步並提示「已同步最新資料」', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/market/sync-status')) {
+        return new Response(
+          JSON.stringify({
+            trackedUpdatedAt: '2026-11-10T22:30:00Z',
+            pricesUpdatedAt: '2026-11-10T22:30:00Z',
+            fxUpdatedAt: '2026-11-10T22:30:00Z',
+            trackedCount: 2,
+            pricesCount: 4,
+            fxCount: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      throw new Error(`不應在無更新狀態下呼叫 ${url}`);
+    });
+
+    const { container, cleanup } = mountComponent(InvestmentHoldingsView);
+    await flushUi();
+
+    // 按鈕旁應顯示最新資料時間（2026/11/10），而非按下當下時間
+    const syncBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('同步最新報價'),
+    ) as HTMLButtonElement;
+    expect(syncBtn).toBeDefined();
+    expect(syncBtn.textContent).toContain('2026/11/10');
+
+    syncBtn.click();
+    await flushUi(5);
+
+    // 確認僅呼叫 sync-status，未呼叫 /api/market/quotes 或 /api/market/backup
+    const calledUrls = fetchSpy.mock.calls.map((c) => String(c[0]));
+    expect(calledUrls.some((u) => u.includes('/api/market/sync-status'))).toBe(true);
+    expect(calledUrls.some((u) => u.includes('/api/market/quotes'))).toBe(false);
+    expect(calledUrls.some((u) => u.includes('/api/market/backup'))).toBe(false);
+    expect(container.textContent).toContain('已同步最新資料');
+
     cleanup();
   });
 });

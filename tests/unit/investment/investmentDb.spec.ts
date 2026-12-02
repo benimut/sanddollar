@@ -26,6 +26,11 @@ import {
   upsertFxSnapshot,
   getLatestFxSnapshots,
   getFxSnapshotsByRange,
+  getInvestmentSymbols,
+  addInvestmentSymbol,
+  upsertInvestmentSymbol,
+  updateInvestmentSymbol,
+  deleteInvestmentSymbol,
   clearAllInvestmentData,
 } from '@/db/investmentDb';
 import type {
@@ -419,6 +424,52 @@ describe('SandDollarInvestmentDB 獨立投資資料庫服務 (investmentDb)', ()
         await dailyDb.expenses.clear();
         await dailyDb.incomes.clear();
       }
+    });
+  });
+
+  describe('投資標的字典 CRUD（比照日常設定規則）', () => {
+    it('應支援新增與 upsert 標的代號與選填名稱，且修改時同步批次更新歷史事件、刪除時不影響歷史事件', async () => {
+      const now = Date.now();
+      const accId = await addInvestmentAccount(
+        { name: '台股帳戶', initialCapitalTwd: 100000, initialCapitalDate: '2026-01-01', createdAt: now, updatedAt: now },
+        testDb,
+      );
+      const buyId = await addInvestmentEvent(
+        {
+          accountId: accId,
+          date: '2026-02-01',
+          type: 'buy',
+          symbol: '0050',
+          assetName: '舊台灣50',
+          assetType: 'tw_etf',
+          currency: 'TWD',
+          quantity: 1000,
+          unitPrice: 50,
+          createdAt: now,
+          updatedAt: now,
+        },
+        testDb,
+      );
+
+      const symId = await addInvestmentSymbol({ symbol: '0050', assetName: '舊台灣50' }, testDb);
+      await upsertInvestmentSymbol({ symbol: '2330', assetName: '台積電' }, testDb);
+      await upsertInvestmentSymbol({ symbol: '2330' }, testDb); // 不應覆蓋已有名稱
+
+      const list = await getInvestmentSymbols(testDb);
+      expect(list.map((s) => s.symbol)).toEqual(['0050', '2330']);
+      expect(list.find((s) => s.symbol === '2330')?.assetName).toBe('台積電');
+
+      // 修改 0050 名稱應同步批次更新既有歷史事件
+      await updateInvestmentSymbol(symId, { symbol: '0050', assetName: '元大台灣50' }, testDb);
+      const updatedEvent = (await getInvestmentEvents(testDb)).find((e) => e.id === buyId);
+      expect(updatedEvent?.assetName).toBe('元大台灣50');
+
+      // 刪除 0050 不應影響既有歷史事件
+      await deleteInvestmentSymbol(symId, testDb);
+      expect((await getInvestmentSymbols(testDb)).some((s) => s.symbol === '0050')).toBe(false);
+      const eventAfterDelete = (await getInvestmentEvents(testDb)).find((e) => e.id === buyId);
+      expect(eventAfterDelete?.symbol).toBe('0050');
+      expect(eventAfterDelete?.assetName).toBe('元大台灣50');
     });
   });
 });

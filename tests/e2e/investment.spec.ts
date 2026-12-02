@@ -360,16 +360,20 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
     const syncCheckbox = page.getByLabel(/同步寫入日常支出帳本/);
     await syncCheckbox.check();
 
-    // 驗證嚴格不預設分類：初始必為空字串，顯示必填提示，送出按鈕被鎖定
+    // 驗證比照日常自動帶入預設分類與支付方式，且切至新增未確認時送出按鈕被鎖定
     const dailyCategorySelect = page.locator('select[name="dailyCategory"]');
-    await expect(dailyCategorySelect).toHaveValue('');
-    await expect(page.getByText(/請選擇日常分類/)).toBeVisible();
+    const dailyPaymentSelect = page.locator('select[name="dailyPaymentMethod"]');
     const submitBtn = page.getByRole('button', { name: /確認儲存/ });
+    await expect(dailyCategorySelect).not.toHaveValue('');
+    await expect(dailyPaymentSelect).not.toHaveValue('');
+
+    await dailyCategorySelect.selectOption('__add_new__');
+    await expect(page.getByText(/請選擇或新增日常分類/)).toBeVisible();
     await expect(submitBtn).toBeDisabled();
 
-    // 手動選取分類「投資理財」與支付方式「銀行轉帳」後送出
+    // 選取分類「投資理財」與支付方式「銀行轉帳」後送出
     await dailyCategorySelect.selectOption('投資理財');
-    await page.locator('select[name="dailyPaymentMethod"]').selectOption('銀行轉帳');
+    await dailyPaymentSelect.selectOption('銀行轉帳');
     await expect(submitBtn).toBeEnabled();
     await submitBtn.click();
 
@@ -631,7 +635,7 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
     // 驗證總覽與 XIRR 卡片可見
     const overviewCard = page.getByTestId('inv-overview-card');
     await expect(overviewCard).toBeVisible();
-    await expect(overviewCard).toContainText('期末總資產');
+    await expect(overviewCard).toContainText('當前總資產');
     await expect(overviewCard).toContainText('累積淨投入');
     await expect(overviewCard).toContainText('年化報酬率 (XIRR)');
 

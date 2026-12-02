@@ -304,7 +304,9 @@ function normalizeForeignCurrencies(raw: string[]): string[] {
 /**
  * 自本機帳務重放自動提取目前仍持有之標的清單（排除已清倉標的）與非 TWD 外幣清單
  */
-async function extractHeldAssetsAndCurrencies(dbInstance: InvestmentDatabase): Promise<{
+export async function extractHeldAssetsAndCurrencies(
+  dbInstance: InvestmentDatabase = investmentDb,
+): Promise<{
   assets: MarketQuoteAssetInput[];
   currencies: string[];
 }> {

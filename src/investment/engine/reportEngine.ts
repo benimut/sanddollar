@@ -449,8 +449,8 @@ export function calculateXirr(cashFlows: XirrCashFlow[]): number | null {
   const t0 = parsed[0].ms;
   const maxMs = parsed[parsed.length - 1].ms;
 
-  // 全部現金流在同一天（0 天）無法年化計算
-  if (maxMs - t0 <= 0) {
+  // 依 GIPS 規範，投資期間未滿 1 年（< 365 天）不進行年化外推
+  if (maxMs - t0 < DAYS_PER_YEAR * MS_PER_DAY) {
     return null;
   }
 

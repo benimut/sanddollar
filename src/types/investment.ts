@@ -672,3 +672,18 @@ export interface InvestmentReportPreset {
   symbol?: string;
 }
 
+/**
+ * 投資標的字典紀錄（供交易／配息表單挑選與設定頁管理）
+ */
+export interface InvestmentSymbolRecord {
+  /** 主鍵 ID（自動遞增） */
+  id?: number;
+  /** 標的代號（唯一，例如 0050、2330、AAPL） */
+  symbol: string;
+  /** 標的名稱（選填，例如 元大台灣50、台積電） */
+  assetName?: string;
+  /** 最後更新時間戳（毫秒） */
+  updatedAt: number;
+}
+
+

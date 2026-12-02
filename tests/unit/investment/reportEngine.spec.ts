@@ -452,14 +452,17 @@ describe('投資報表計算引擎 (reportEngine)', () => {
       expect(overview.totalReturnTwd).toBe(29866);
       expect(overview.totalReturnRate).toBeCloseTo(29866 / 300000, 6);
 
-      // 外部現金流：2026-01-01 -200,000；2026-01-10 -100,000；2026-06-30 +329,866
-      const expectedXirr = calculateXirr([
+      // 未滿 1 年（180 天）依 GIPS 規範不予年化外推，XIRR 必為 null
+      expect(overview.xirr).toBeNull();
+
+      // 確認跨越滿 1 年（>= 365 天）時 calculateXirr 可正常收斂回傳年化報酬率
+      const fullYearXirr = calculateXirr([
         { date: '2026-01-01', amount: -200000 },
         { date: '2026-01-10', amount: -100000 },
-        { date: '2026-06-30', amount: 329866 },
+        { date: '2027-01-01', amount: 329866 },
       ]);
-      expect(overview.xirr).not.toBeNull();
-      expect(overview.xirr!).toBeCloseTo(expectedXirr!, 6);
+      expect(fullYearXirr).not.toBeNull();
+      expect(fullYearXirr!).toBeGreaterThan(0.09);
     });
 
     it('指定單一帳戶 (accountId: 1) 時，應僅統計該帳戶之資產、現金與區間損益', () => {
@@ -1064,26 +1067,29 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
       expect(startInput).not.toBeNull();
       expect(endInput).not.toBeNull();
 
-      // 1. 本月 (2026-06-01 ~ 2026-06-15 或 2026-06-30)
-      const thisMonthBtn = findButton('本月');
+      // 1. 近 1 月 (2026-05-15 ~ 2026-06-15)
+      const thisMonthBtn = findButton('近1月') ?? findButton('近 1 月');
       expect(thisMonthBtn).toBeDefined();
       thisMonthBtn!.click();
       await flushAsyncWork();
-      expect(startInput!.value).toBe('2026-06-01');
+      expect(startInput!.value).toBe('2026-05-15');
 
-      // 2. 近3月 (2026-04-01 起)
+      // 2. 近 3 月 (2026-03-15 起)
       const threeMonthBtn = findButton('近3月') ?? findButton('近 3 月');
       expect(threeMonthBtn).toBeDefined();
       threeMonthBtn!.click();
       await flushAsyncWork();
-      expect(startInput!.value).toBe('2026-04-01');
+      expect(startInput!.value).toBe('2026-03-15');
 
-      // 3. YTD (2026-01-01 起)
-      const ytdBtn = findButton('YTD');
+      // 3. 今年 (2026-01-01 起)
+      const ytdBtn = findButton('今年');
       expect(ytdBtn).toBeDefined();
       ytdBtn!.click();
       await flushAsyncWork();
       expect(startInput!.value).toBe('2026-01-01');
+      const overviewText = container.querySelector('[data-testid="inv-overview-card"]')?.textContent ?? '';
+      expect(overviewText).toContain('當前總資產');
+      expect(overviewText).toContain('N/A');
 
       // 4. 全部
       const allBtn = findButton('全部');
@@ -1243,9 +1249,9 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
 
       const spans = Array.from(overviewCard!.querySelectorAll('span'));
       const positiveEl = spans.find((el) => el.textContent?.includes('+29,866'));
-      const negativeEl = spans.find((el) => el.textContent?.includes('-2,094'));
+      const negativeEl = spans.find((el) => el.textContent?.includes('-1,694'));
       expect(positiveEl, '總覽卡片應顯示正數總報酬 +29,866').toBeDefined();
-      expect(negativeEl, '總覽卡片應顯示負數已實現價差 -2,094').toBeDefined();
+      expect(negativeEl, '總覽卡片應顯示負數已實現損益 -1,694').toBeDefined();
 
       return {
         positiveEl: positiveEl!,
@@ -1348,12 +1354,12 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
       expect(sixMonthBtn, '畫面上應存在「近 6 月」快選按鈕').toBeDefined();
       expect(oneYearBtn, '畫面上應存在「近 1 年」快選按鈕').toBeDefined();
 
-      // 先切換至「本月」（2026-06 無配息），確保後續快選確實觸發數據重算
-      const thisMonthBtn = findButtonByNormalizedText('本月');
+      // 先切換至「近 1 月」（2026-05-30 ~ 2026-06-30 無配息），確保後續快選確實觸發數據重算
+      const thisMonthBtn = findButtonByNormalizedText('近1月');
       expect(thisMonthBtn).toBeDefined();
       thisMonthBtn!.click();
       await flushAsyncWork();
-      expect(startInput!.value).toBe('2026-06-01');
+      expect(startInput!.value).toBe('2026-05-30');
       expect((container.textContent ?? '').replace(/,/g, '')).not.toContain('+3100');
 
       // 1. 點擊「近 6 月」：日期應涵蓋約半年（2025-12-30 ~ 2026-01-01 起至 2026-06-30），含 2026 年配息 3,100（不含 2025-10-15）

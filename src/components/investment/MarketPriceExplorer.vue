@@ -84,6 +84,10 @@ const endDate = ref<string>('');
 const singleSelectedKey = ref<string>('');
 const multiSelectedKeys = ref<string[]>([]);
 
+/** 單一標的與多標的即時檢索關鍵字 */
+const singleSearchQuery = ref<string>('');
+const multiSearchQuery = ref<string>('');
+
 /** 本機資料庫載入狀態 */
 const isLoading = ref(true);
 const trackedAssets = ref<TrackedAssetCacheRecord[]>([]);
@@ -108,7 +112,7 @@ const MULTI_COLORS = [
   '#4f46e5',
 ];
 
-/** 可選市場標的清單（Prefer 標的置頂） */
+/** 可選市場標的清單（常用標的置頂） */
 const selectableTargets = computed<SelectableMarketTarget[]>(() => {
   return buildSelectableMarketTargets(
     trackedAssets.value,
@@ -126,7 +130,37 @@ const targetMap = computed(() => {
   return map;
 });
 
-/** 本機實際存在於可選清單中的 Prefer 標的 */
+/** 單一標的檢索過濾後清單（保留已選項目以免下拉值消失） */
+const filteredSingleTargets = computed<SelectableMarketTarget[]>(() => {
+  const q = singleSearchQuery.value.trim().toLowerCase();
+  if (!q) return selectableTargets.value;
+  return selectableTargets.value.filter(
+    (t) =>
+      t.key === singleSelectedKey.value ||
+      t.symbol.toLowerCase().includes(q) ||
+      (t.name ?? '').toLowerCase().includes(q),
+  );
+});
+
+/** 多標的標籤列預設只顯示常用偏好標的與目前已選入比較之標的 */
+const visibleMultiChipTargets = computed<SelectableMarketTarget[]>(() => {
+  return selectableTargets.value.filter(
+    (t) => t.isPreferred || multiSelectedKeys.value.includes(t.key),
+  );
+});
+
+/** 多標的搜尋輸入框即時符合之候選清單（供搜尋加入非偏好標的） */
+const multiSearchMatches = computed<SelectableMarketTarget[]>(() => {
+  const q = multiSearchQuery.value.trim().toLowerCase();
+  if (!q) return [];
+  return selectableTargets.value.filter(
+    (t) =>
+      t.symbol.toLowerCase().includes(q) ||
+      (t.name ?? '').toLowerCase().includes(q),
+  );
+});
+
+/** 本機實際存在於可選清單中的常用標的 */
 const availablePreferredKeys = computed<string[]>(() => {
   return selectableTargets.value.filter((t) => t.isPreferred).map((t) => t.key);
 });
@@ -651,10 +685,18 @@ onUnmounted(() => {
     <!-- 模式 A：單一標的走勢 -->
     <template v-else-if="activeMode === 'single'">
       <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-        <div>
-          <label for="single-target-select" class="block text-xs font-bold text-slate-700 mb-1.5">
-            選擇追蹤標的（★ 為 Prefer 標的）
+        <div class="space-y-2">
+          <label for="single-target-select" class="block text-xs font-bold text-slate-700">
+            選擇追蹤標的（★ 為常用標的）
           </label>
+          <input
+            v-model="singleSearchQuery"
+            type="search"
+            data-testid="input-single-market-search"
+            placeholder="檢索標的代號或名稱..."
+            aria-label="檢索追蹤標的"
+            class="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-800 focus:border-cyan-700 focus:bg-white focus:outline-none"
+          />
           <select
             id="single-target-select"
             v-model="singleSelectedKey"
@@ -663,7 +705,7 @@ onUnmounted(() => {
           >
             <option value="">-- 請選擇標的 --</option>
             <option
-              v-for="t in selectableTargets"
+              v-for="t in filteredSingleTargets"
               :key="t.key"
               :value="t.key"
             >
@@ -830,7 +872,7 @@ onUnmounted(() => {
               class="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100"
               @click="applyPreferredToMulti"
             >
-              ★ 套用 Prefer（{{ availablePreferredKeys.length }}）
+              ★ 套用常用（{{ availablePreferredKeys.length }}）
             </button>
             <button
               v-if="multiSelectedKeys.length > 0"
@@ -843,10 +885,51 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- 複選標籤列（Prefer 置頂） -->
+        <!-- 多標的搜尋加入框（可檢索並加入非偏好標的） -->
+        <div class="space-y-1.5">
+          <input
+            v-model="multiSearchQuery"
+            type="search"
+            data-testid="input-multi-market-search"
+            placeholder="搜尋標的代號或名稱以加入比較..."
+            aria-label="搜尋加入比較標的"
+            class="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-800 focus:border-cyan-700 focus:bg-white focus:outline-none"
+          />
+          <div
+            v-if="multiSearchQuery.trim()"
+            data-testid="multi-search-results"
+            class="rounded-xl border border-slate-200 bg-slate-50 p-2 space-y-1 max-h-40 overflow-y-auto"
+          >
+            <div v-if="multiSearchMatches.length === 0" class="text-center py-2 text-[11px] text-slate-400">
+              查無符合「{{ multiSearchQuery.trim() }}」的追蹤標的
+            </div>
+            <button
+              v-for="t in multiSearchMatches"
+              :key="`search-${t.key}`"
+              type="button"
+              :data-testid="`multi-search-item-${t.key}`"
+              class="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors"
+              :class="
+                multiSelectedKeys.includes(t.key)
+                  ? 'bg-cyan-50 text-cyan-900 font-bold'
+                  : 'bg-white text-slate-700 hover:bg-slate-100'
+              "
+              @click="toggleMultiTarget(t.key)"
+            >
+              <span class="truncate">
+                {{ t.isPreferred ? '★ ' : '' }}{{ t.symbol }}{{ t.name ? ` · ${t.name}` : '' }}
+              </span>
+              <span class="text-[11px] shrink-0 ml-2">
+                {{ multiSelectedKeys.includes(t.key) ? '✓ 已選' : '+ 加入' }}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 複選標籤列（僅顯示常用偏好標的＋目前已選標的） -->
         <div class="flex flex-wrap gap-1.5" data-testid="multi-target-selector">
           <button
-            v-for="t in selectableTargets"
+            v-for="t in visibleMultiChipTargets"
             :key="t.key"
             type="button"
             :data-testid="`multi-target-chip-${t.key}`"
@@ -861,6 +944,12 @@ onUnmounted(() => {
           >
             {{ t.isPreferred ? '★ ' : '' }}{{ t.symbol }}
           </button>
+          <span
+            v-if="visibleMultiChipTargets.length === 0"
+            class="text-[11px] text-slate-400"
+          >
+            尚未設定常用標的，請透過上方搜尋框檢索並加入比較標的。
+          </span>
         </div>
 
         <div
@@ -868,7 +957,7 @@ onUnmounted(() => {
           data-testid="multi-empty-prompt"
           class="rounded-xl bg-slate-50 p-6 text-center text-xs text-slate-500"
         >
-          請點擊上方標的標籤進行複選比較（或點擊「套用 Prefer」一鍵帶入常用追蹤標的）。
+          請點擊上方常用標的標籤或透過搜尋框加入標的進行比較。
         </div>
 
         <template v-else-if="multiResult">

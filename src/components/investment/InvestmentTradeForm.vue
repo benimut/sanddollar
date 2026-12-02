@@ -14,6 +14,8 @@ import { ref, computed, watch, onMounted, useId } from 'vue';
 import {
   getInvestmentAccounts,
   getInvestmentEvents,
+  getInvestmentSymbols,
+  upsertInvestmentSymbol,
   addInvestmentEvent,
   updateInvestmentEvent,
 } from '@/db/investmentDb';
@@ -33,10 +35,12 @@ import {
   type InvestmentAssetType,
   type InvestmentEvent,
   type InvestmentFormPreset,
+  type InvestmentSymbolRecord,
   type LotAllocationItem,
   type LotAllocationMode,
   type OpenLot,
 } from '@/types/investment';
+import SelectModal, { type SelectItem } from '@/components/SelectModal.vue';
 import LotAllocationPicker from './LotAllocationPicker.vue';
 
 const props = withDefaults(
@@ -64,9 +68,11 @@ const uid = useId();
 /** 是否處於編輯模式 */
 const isEditMode = computed(() => Boolean(props.editEvent?.id));
 
-/** 資料庫中所有投資帳戶與事件 */
+/** 資料庫中所有投資帳戶、事件與已管理標的字典 */
 const accounts = ref<InvestmentAccount[]>([]);
 const allEvents = ref<InvestmentEvent[]>([]);
+const managedSymbols = ref<InvestmentSymbolRecord[]>([]);
+const isSymbolModalOpen = ref(false);
 const isLoading = ref(false);
 const isSubmitting = ref(false);
 const submitError = ref('');
@@ -90,6 +96,52 @@ const note = ref<string>('');
 /** 賣出批次配對狀態 */
 const allocationMode = ref<LotAllocationMode>('fifo');
 const lotAllocations = ref<LotAllocationItem[]>([]);
+
+/** SelectModal 標的清單選項（整合資料庫標的字典與歷史事件既有標的） */
+const symbolModalItems = computed<SelectItem<InvestmentSymbolRecord>[]>(() => {
+  const map = new Map<string, InvestmentSymbolRecord>();
+  for (const rec of managedSymbols.value) {
+    map.set(rec.symbol, rec);
+  }
+  for (const ev of allEvents.value) {
+    const sym = ev.symbol?.trim();
+    if (!sym) continue;
+    const existing = map.get(sym);
+    if (!existing) {
+      map.set(sym, { symbol: sym, assetName: ev.assetName?.trim() || undefined, updatedAt: ev.updatedAt });
+    } else if (!existing.assetName && ev.assetName?.trim()) {
+      map.set(sym, { ...existing, assetName: ev.assetName.trim() });
+    }
+  }
+  return Array.from(map.values()).map((rec) => ({
+    name: rec.symbol,
+    detail: rec.assetName,
+    raw: rec,
+  }));
+});
+
+/** 開啟全螢幕標的挑選彈窗 */
+function openSymbolModal(): void {
+  isSymbolModalOpen.value = true;
+}
+
+/** 處理全螢幕彈窗選定標的（同步帶入代號與對應名稱） */
+function handleSelectSymbolItem(item: SelectItem<InvestmentSymbolRecord>): void {
+  symbol.value = item.raw?.symbol ?? item.name;
+  if (item.raw?.assetName) {
+    assetName.value = item.raw.assetName;
+  }
+  isSymbolModalOpen.value = false;
+}
+
+/** 點擊快捷持倉代號時同步嘗試帶入資料庫標的名稱 */
+function applyQuickSymbol(sym: string): void {
+  symbol.value = sym;
+  const matched = symbolModalItems.value.find((it) => it.name === sym);
+  if (matched?.detail && !assetName.value.trim()) {
+    assetName.value = matched.detail;
+  }
+}
 
 /** 依據既有事件或預設參數初始化表單欄位 */
 function initFromProps(): void {
@@ -142,16 +194,18 @@ function initFromProps(): void {
   lotAllocations.value = [];
 }
 
-/** 載入投資帳戶與所有投資事件 */
+/** 載入投資帳戶、所有投資事件與已管理標的字典 */
 async function loadLedgerData(): Promise<void> {
   isLoading.value = true;
   try {
-    const [accList, evList] = await Promise.all([
+    const [accList, evList, symList] = await Promise.all([
       getInvestmentAccounts(),
       getInvestmentEvents(),
+      getInvestmentSymbols(),
     ]);
     accounts.value = accList;
     allEvents.value = evList;
+    managedSymbols.value = symList;
 
     if (accountId.value === '' && accList.length > 0 && accList[0].id !== undefined) {
       accountId.value = accList[0].id;
@@ -462,6 +516,13 @@ async function handleSubmit(): Promise<void> {
       savedId = await addInvestmentEvent(payload);
     }
 
+    if (candidate.symbol) {
+      await upsertInvestmentSymbol({
+        symbol: candidate.symbol,
+        assetName: candidate.assetName,
+      });
+    }
+
     const savedEvent: InvestmentEvent = { ...candidate, id: savedId };
     await loadLedgerData();
     emit('saved', savedEvent);
@@ -585,22 +646,32 @@ async function handleSubmit(): Promise<void> {
         <label :for="`trade-symbol-${uid}`" class="block text-xs font-semibold text-slate-700">
           標的代號
         </label>
-        <input
-          :id="`trade-symbol-${uid}`"
-          v-model="symbol"
-          type="text"
-          name="symbol"
-          required
-          placeholder="例如：2330、0050、AAPL"
-          class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
-        />
+        <div class="flex gap-1.5">
+          <input
+            :id="`trade-symbol-${uid}`"
+            v-model="symbol"
+            type="text"
+            name="symbol"
+            required
+            placeholder="例如：2330、0050、AAPL"
+            class="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
+          />
+          <button
+            type="button"
+            data-testid="btn-open-trade-symbol-modal"
+            class="shrink-0 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-100 transition-colors"
+            @click="openSymbolModal"
+          >
+            選擇
+          </button>
+        </div>
         <div v-if="holdingSymbolsHint.length > 0" class="flex flex-wrap gap-1 pt-0.5">
           <button
             v-for="sym in holdingSymbolsHint"
             :key="sym"
             type="button"
             class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-teal-100 hover:text-teal-800"
-            @click="symbol = sym"
+            @click="applyQuickSymbol(sym)"
           >
             {{ sym }}
           </button>
@@ -621,6 +692,15 @@ async function handleSubmit(): Promise<void> {
         />
       </div>
     </div>
+
+    <SelectModal
+      :is-open="isSymbolModalOpen"
+      title="選擇投資標的"
+      placeholder="搜尋標的代號或名稱..."
+      :items="symbolModalItems"
+      @select="handleSelectSymbolItem"
+      @close="isSymbolModalOpen = false"
+    />
 
     <!-- 數量（含張／股切換）與成交單價 -->
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">

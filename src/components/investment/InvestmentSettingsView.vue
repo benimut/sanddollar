@@ -14,14 +14,18 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import {
   addInvestmentAccount,
+  addInvestmentSymbol,
   clearAllInvestmentData,
   deleteInvestmentAccount,
+  deleteInvestmentSymbol,
   getAllTrackedAssetsCache,
   getInvestmentAccounts,
   getInvestmentEvents,
+  getInvestmentSymbols,
   getMarketSyncMetadata,
   investmentDb,
   updateInvestmentAccount,
+  updateInvestmentSymbol,
 } from '@/db/investmentDb';
 import { replayLedger, validateLedgerMutation } from '@/investment/engine/ledgerEngine';
 import {
@@ -35,6 +39,7 @@ import {
 import type {
   InvestmentAccount,
   InvestmentAssetType,
+  InvestmentSymbolRecord,
   MarketSyncMetadata,
 } from '@/types/investment';
 import {
@@ -60,6 +65,16 @@ const {
 
 /** 投資帳戶清單 */
 const accounts = ref<InvestmentAccount[]>([]);
+/** 已管理之投資標的清單 */
+const managedSymbols = ref<InvestmentSymbolRecord[]>([]);
+/** 投資標的管理表單與回饋狀態 */
+const newSymbolInput = ref('');
+const newAssetNameInput = ref('');
+const editingSymbolId = ref<number | null>(null);
+const editSymbolInput = ref('');
+const editAssetNameInput = ref('');
+const symbolFeedback = ref<{ type: 'success' | 'error'; message: string } | null>(null);
+
 /** 投資事件總筆數摘要 */
 const eventCount = ref(0);
 /** 行情與匯率快取總筆數摘要 */
@@ -139,19 +154,102 @@ function triggerTextDownload(content: string, filename: string, mimeType: string
   URL.revokeObjectURL(url);
 }
 
-/** 載入帳戶、事件統計與行情快取統計 */
+/** 載入帳戶、標的字典、事件統計與行情快取統計 */
 async function loadInvestmentOverview() {
-  const [loadedAccounts, loadedEvents, priceCnt, fxCnt, meta] = await Promise.all([
+  const [loadedAccounts, loadedEvents, priceCnt, fxCnt, meta, loadedSymbols] = await Promise.all([
     getInvestmentAccounts(investmentDb),
     getInvestmentEvents(investmentDb),
     investmentDb.priceSnapshots.count(),
     investmentDb.fxSnapshots.count(),
     getMarketSyncMetadata(investmentDb),
+    getInvestmentSymbols(investmentDb),
   ]);
   accounts.value = loadedAccounts;
   eventCount.value = loadedEvents.length;
   snapshotCount.value = priceCnt + fxCnt;
   syncMeta.value = meta;
+  managedSymbols.value = loadedSymbols;
+}
+
+/** 新增投資標的至字典資料庫 */
+async function handleAddManagedSymbol(): Promise<void> {
+  symbolFeedback.value = null;
+  try {
+    await addInvestmentSymbol(
+      {
+        symbol: newSymbolInput.value,
+        assetName: newAssetNameInput.value,
+      },
+      investmentDb,
+    );
+    newSymbolInput.value = '';
+    newAssetNameInput.value = '';
+    await loadInvestmentOverview();
+    symbolFeedback.value = { type: 'success', message: '已新增投資標的' };
+  } catch (err) {
+    symbolFeedback.value = {
+      type: 'error',
+      message: err instanceof Error ? err.message : '新增投資標的失敗',
+    };
+  }
+}
+
+/** 進入編輯指定投資標的模式 */
+function startEditManagedSymbol(item: InvestmentSymbolRecord): void {
+  if (item.id === undefined) return;
+  editingSymbolId.value = item.id;
+  editSymbolInput.value = item.symbol;
+  editAssetNameInput.value = item.assetName ?? '';
+  symbolFeedback.value = null;
+}
+
+/** 取消編輯投資標的 */
+function cancelEditManagedSymbol(): void {
+  editingSymbolId.value = null;
+  editSymbolInput.value = '';
+  editAssetNameInput.value = '';
+}
+
+/** 儲存投資標的修改並同步更新歷史交易事件 */
+async function handleSaveManagedSymbol(id: number): Promise<void> {
+  symbolFeedback.value = null;
+  try {
+    await updateInvestmentSymbol(
+      id,
+      {
+        symbol: editSymbolInput.value,
+        assetName: editAssetNameInput.value,
+      },
+      investmentDb,
+    );
+    editingSymbolId.value = null;
+    await loadInvestmentOverview();
+    symbolFeedback.value = { type: 'success', message: '已更新投資標的並同步歷史紀錄' };
+  } catch (err) {
+    symbolFeedback.value = {
+      type: 'error',
+      message: err instanceof Error ? err.message : '更新投資標的失敗',
+    };
+  }
+}
+
+/** 刪除指定投資標的（保留既有歷史交易事件） */
+async function handleDeleteManagedSymbol(item: InvestmentSymbolRecord): Promise<void> {
+  if (item.id === undefined) return;
+  symbolFeedback.value = null;
+  try {
+    await deleteInvestmentSymbol(item.id, investmentDb);
+    if (editingSymbolId.value === item.id) {
+      cancelEditManagedSymbol();
+    }
+    await loadInvestmentOverview();
+    symbolFeedback.value = { type: 'success', message: `已移除標的「${item.symbol}」` };
+  } catch (err) {
+    symbolFeedback.value = {
+      type: 'error',
+      message: err instanceof Error ? err.message : '刪除投資標的失敗',
+    };
+  }
 }
 
 /**
@@ -867,6 +965,139 @@ onMounted(async () => {
       </ul>
     </section>
 
+    <!-- 1.5 投資標的管理（代號與選填名稱，修改同步歷史事件、刪除不影響歷史） -->
+    <section
+      data-testid="investment-symbols-section"
+      class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3"
+    >
+      <div>
+        <h2 class="text-sm font-bold text-slate-800">投資標的管理</h2>
+        <p class="text-[11px] text-slate-500">
+          統一管理標的代號與標的名稱（選填）；修改標的將同步更新歷史交易紀錄，刪除不影響既有紀錄
+        </p>
+      </div>
+
+      <div
+        v-if="symbolFeedback"
+        role="alert"
+        class="rounded-xl border p-2.5 text-xs font-medium"
+        :class="
+          symbolFeedback.type === 'error'
+            ? 'border-rose-200 bg-rose-50 text-rose-700'
+            : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+        "
+      >
+        {{ symbolFeedback.message }}
+      </div>
+
+      <!-- 新增標的輸入列 -->
+      <div class="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2">
+        <input
+          v-model="newSymbolInput"
+          type="text"
+          data-testid="input-new-symbol-code"
+          placeholder="標的代號（如 0050、2330）"
+          class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800"
+          @keyup.enter="handleAddManagedSymbol"
+        />
+        <input
+          v-model="newAssetNameInput"
+          type="text"
+          data-testid="input-new-symbol-name"
+          placeholder="標的名稱（選填，如 元大台灣50）"
+          class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800"
+          @keyup.enter="handleAddManagedSymbol"
+        />
+        <button
+          type="button"
+          data-testid="btn-add-managed-symbol"
+          class="rounded-lg bg-teal-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-teal-700 shrink-0"
+          @click="handleAddManagedSymbol"
+        >
+          新增
+        </button>
+      </div>
+
+      <div
+        v-if="managedSymbols.length === 0"
+        class="rounded-xl bg-slate-50 p-4 text-center text-xs text-slate-500"
+      >
+        尚無已管理的投資標的（記帳時也會自動記錄）。
+      </div>
+
+      <ul v-else class="divide-y divide-slate-100 rounded-xl border border-slate-200 max-h-60 overflow-y-auto">
+        <li
+          v-for="sym in managedSymbols"
+          :key="sym.id ?? sym.symbol"
+          :data-testid="`managed-symbol-${sym.symbol}`"
+          class="p-2.5"
+        >
+          <div v-if="editingSymbolId === sym.id" class="space-y-2">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                v-model="editSymbolInput"
+                type="text"
+                data-testid="input-edit-symbol-code"
+                placeholder="標的代號"
+                class="rounded-lg border border-teal-500 bg-white px-2.5 py-1 text-xs text-slate-800"
+                @keyup.enter="handleSaveManagedSymbol(sym.id!)"
+              />
+              <input
+                v-model="editAssetNameInput"
+                type="text"
+                data-testid="input-edit-symbol-name"
+                placeholder="標的名稱（選填）"
+                class="rounded-lg border border-teal-500 bg-white px-2.5 py-1 text-xs text-slate-800"
+                @keyup.enter="handleSaveManagedSymbol(sym.id!)"
+              />
+            </div>
+            <div class="flex justify-end gap-1.5">
+              <button
+                type="button"
+                class="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600"
+                @click="cancelEditManagedSymbol"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                data-testid="btn-save-managed-symbol"
+                class="rounded-lg bg-teal-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-teal-700"
+                @click="handleSaveManagedSymbol(sym.id!)"
+              >
+                儲存
+              </button>
+            </div>
+          </div>
+
+          <div v-else class="flex items-center justify-between gap-2 text-xs">
+            <div class="min-w-0 flex items-center gap-2">
+              <span class="font-bold text-slate-900">{{ sym.symbol }}</span>
+              <span v-if="sym.assetName" class="text-slate-500 truncate">{{ sym.assetName }}</span>
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                :data-testid="`btn-edit-symbol-${sym.symbol}`"
+                class="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-teal-50 hover:text-teal-700"
+                @click="startEditManagedSymbol(sym)"
+              >
+                編輯
+              </button>
+              <button
+                type="button"
+                :data-testid="`btn-delete-symbol-${sym.symbol}`"
+                class="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                @click="handleDeleteManagedSymbol(sym)"
+              >
+                刪除
+              </button>
+            </div>
+          </div>
+        </li>
+      </ul>
+    </section>
+
     <!-- 2. 盈虧配色偏好設定 -->
     <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-2.5">
       <div>
@@ -994,7 +1225,7 @@ onMounted(async () => {
         <div>
           <h2 class="text-sm font-bold text-slate-800">公開行情追蹤清單（Supabase 排程用）</h2>
           <p class="text-[11px] text-slate-500">
-            支援複選 Prefer 追蹤標的（已選 {{ preferredSymbols.length }} 檔）及調整排程開關
+            支援複選常用追蹤標的（已選 {{ preferredSymbols.length }} 檔）及調整排程開關
           </p>
         </div>
         <button
@@ -1040,6 +1271,22 @@ onMounted(async () => {
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0 space-y-0.5">
               <div class="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  :data-testid="`btn-prefer-tracked-${item.symbol}`"
+                  :aria-pressed="isPreferredSymbol(item.symbol)"
+                  :title="isPreferredSymbol(item.symbol) ? '目前常用' : '設為常用'"
+                  :aria-label="isPreferredSymbol(item.symbol) ? '目前常用' : '設為常用'"
+                  class="px-1.5 py-1 rounded-lg transition-colors text-sm leading-none"
+                  :class="
+                    isPreferredSymbol(item.symbol)
+                      ? 'text-amber-500 bg-amber-50/70'
+                      : 'text-slate-300 hover:text-amber-500 hover:bg-amber-50'
+                  "
+                  @click="togglePreferredSymbol(item.symbol)"
+                >
+                  {{ isPreferredSymbol(item.symbol) ? '★' : '☆' }}
+                </button>
                 <span class="text-xs font-extrabold text-slate-900">{{ item.symbol }}</span>
                 <span v-if="item.assetName" class="text-xs font-medium text-slate-600 truncate">
                   {{ item.assetName }}
@@ -1078,21 +1325,6 @@ onMounted(async () => {
           </div>
 
           <div class="flex flex-wrap justify-end gap-1.5 pt-1">
-            <button
-              type="button"
-              :data-testid="`btn-prefer-tracked-${item.symbol}`"
-              :aria-pressed="isPreferredSymbol(item.symbol)"
-              class="rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors"
-              :class="
-                isPreferredSymbol(item.symbol)
-                  ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
-                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-              "
-              @click="togglePreferredSymbol(item.symbol)"
-            >
-              {{ isPreferredSymbol(item.symbol) ? '★ Prefer' : '☆ 設為 Prefer' }}
-            </button>
-
             <button
               type="button"
               :disabled="trackedUpdatingSymbol === item.symbol"

@@ -6,9 +6,11 @@
  */
 
 import Dexie, { type Table } from 'dexie';
+import { naturalCompare } from '@/utils/sort';
 import type {
   InvestmentAccount,
   InvestmentEvent,
+  InvestmentSymbolRecord,
   MarketPriceSnapshot,
   MarketFxSnapshot,
   TrackedAssetCacheRecord,
@@ -17,7 +19,7 @@ import type {
 
 /**
  * 投資模組獨立本機 IndexedDB 資料庫類別
- * 繼承自 Dexie，管理 accounts、events、priceSnapshots、fxSnapshots、trackedAssets 與 syncMetadata 六張資料表
+ * 繼承自 Dexie，管理 accounts、events、priceSnapshots、fxSnapshots、trackedAssets、syncMetadata 與 symbols 七張資料表
  */
 export class InvestmentDatabase extends Dexie {
   /** 投資帳戶資料表 */
@@ -32,6 +34,8 @@ export class InvestmentDatabase extends Dexie {
   trackedAssets!: Table<TrackedAssetCacheRecord, string>;
   /** 遠端行情同步中繼資料表 */
   syncMetadata!: Table<MarketSyncMetadata, string>;
+  /** 投資標的代號與名稱字典資料表 */
+  symbols!: Table<InvestmentSymbolRecord, number>;
 
   /**
    * 初始化 InvestmentDatabase 資料庫結構與版本索引
@@ -58,10 +62,22 @@ export class InvestmentDatabase extends Dexie {
       syncMetadata: 'key',
     });
 
+    // 版本 3：新增投資標的代號與名稱字典資料表 (symbols)
+    this.version(3).stores({
+      accounts: '++id, name, initialCapitalDate',
+      events: '++id, accountId, date, type, symbol, currency, targetAccountId, [accountId+date]',
+      priceSnapshots: '++id, symbol, date, [symbol+date]',
+      fxSnapshots: '++id, baseCurrency, quoteCurrency, date, [baseCurrency+quoteCurrency+date]',
+      trackedAssets: 'symbol, assetType, isActive, updatedAt',
+      syncMetadata: 'key',
+      symbols: '++id, &symbol, updatedAt',
+    });
+
     this.setupAutoIncrementReset(this.accounts);
     this.setupAutoIncrementReset(this.events);
     this.setupAutoIncrementReset(this.priceSnapshots);
     this.setupAutoIncrementReset(this.fxSnapshots);
+    this.setupAutoIncrementReset(this.symbols);
   }
 
   /**
@@ -624,11 +640,163 @@ export async function applyMarketIncrementalBackup(
 }
 
 // ============================================================================
+// 投資標的代號與名稱字典 CRUD（比照日常設定項目規則）
+// ============================================================================
+
+/**
+ * 取得所有已管理之投資標的清單（依代號自然排序）
+ *
+ * @param dbInstance - 選填之資料庫實例，預設使用 investmentDb
+ * @returns 投資標的字典紀錄陣列
+ */
+export async function getInvestmentSymbols(
+  dbInstance: InvestmentDatabase = investmentDb,
+): Promise<InvestmentSymbolRecord[]> {
+  if (!dbInstance.symbols) return [];
+  const rows = await dbInstance.symbols.toArray();
+  return rows.sort((a, b) => naturalCompare(a.symbol, b.symbol));
+}
+
+/**
+ * 新增或更新單筆投資標的代號與選填名稱（供交易／配息儲存時自動記錄）
+ *
+ * @param input - 標的代號與選填名稱
+ * @param dbInstance - 選填之資料庫實例，預設使用 investmentDb
+ * @returns 標的紀錄 ID，若代號為空則回傳 null
+ */
+export async function upsertInvestmentSymbol(
+  input: { symbol: string; assetName?: string },
+  dbInstance: InvestmentDatabase = investmentDb,
+): Promise<number | null> {
+  if (!dbInstance.symbols) return null;
+  const cleanSymbol = (input.symbol ?? '').trim();
+  if (!cleanSymbol) return null;
+
+  const cleanName = (input.assetName ?? '').trim();
+  const now = Date.now();
+  const existing = await dbInstance.symbols.where('symbol').equals(cleanSymbol).first();
+
+  if (existing?.id !== undefined) {
+    if (cleanName && cleanName !== (existing.assetName ?? '')) {
+      await dbInstance.symbols.update(existing.id, {
+        assetName: cleanName,
+        updatedAt: now,
+      });
+    }
+    return existing.id;
+  }
+
+  const id = await dbInstance.symbols.add({
+    symbol: cleanSymbol,
+    ...(cleanName ? { assetName: cleanName } : {}),
+    updatedAt: now,
+  });
+  return id as number;
+}
+
+/**
+ * 新增投資標的紀錄（供設定頁手動新增；代號不可為空或重複）
+ *
+ * @param input - 標的代號與選填名稱
+ * @param dbInstance - 選填之資料庫實例，預設使用 investmentDb
+ * @returns 新增記錄之自動遞增 ID
+ */
+export async function addInvestmentSymbol(
+  input: { symbol: string; assetName?: string },
+  dbInstance: InvestmentDatabase = investmentDb,
+): Promise<number> {
+  const cleanSymbol = (input.symbol ?? '').trim();
+  if (!cleanSymbol) {
+    throw new Error('標的代號不可為空白');
+  }
+  const cleanName = (input.assetName ?? '').trim();
+  const existing = await dbInstance.symbols.where('symbol').equals(cleanSymbol).first();
+  if (existing) {
+    throw new Error(`標的代號「${cleanSymbol}」已存在`);
+  }
+  const id = await dbInstance.symbols.add({
+    symbol: cleanSymbol,
+    ...(cleanName ? { assetName: cleanName } : {}),
+    updatedAt: Date.now(),
+  });
+  return id as number;
+}
+
+/**
+ * 更新指定 ID 之投資標的代號與名稱，並比照日常設定規則同步批次更新既有歷史事件
+ *
+ * @param id - 標的 ID
+ * @param input - 新的標的代號與選填名稱
+ * @param dbInstance - 選填之資料庫實例，預設使用 investmentDb
+ * @returns 受影響之筆數（1 表示成功，0 表示查無記錄）
+ */
+export async function updateInvestmentSymbol(
+  id: number,
+  input: { symbol: string; assetName?: string },
+  dbInstance: InvestmentDatabase = investmentDb,
+): Promise<number> {
+  const cleanSymbol = (input.symbol ?? '').trim();
+  if (!cleanSymbol) {
+    throw new Error('標的代號不可為空白');
+  }
+  const cleanName = (input.assetName ?? '').trim();
+  const now = Date.now();
+
+  return await dbInstance.transaction(
+    'rw',
+    [dbInstance.symbols, dbInstance.events],
+    async () => {
+      const existing = await dbInstance.symbols.get(id);
+      if (!existing) return 0;
+
+      const duplicate = await dbInstance.symbols.where('symbol').equals(cleanSymbol).first();
+      if (duplicate && duplicate.id !== id) {
+        throw new Error(`標的代號「${cleanSymbol}」已存在`);
+      }
+
+      const oldSymbol = existing.symbol;
+      await dbInstance.symbols.update(id, {
+        symbol: cleanSymbol,
+        assetName: cleanName || undefined,
+        updatedAt: now,
+      });
+
+      // 比照日常設定規則：同步批次更新所有關聯歷史交易事件的標的代號與名稱
+      const relatedEvents = await dbInstance.events.where('symbol').equals(oldSymbol).toArray();
+      for (const ev of relatedEvents) {
+        if (ev.id === undefined) continue;
+        await dbInstance.events.update(ev.id, {
+          symbol: cleanSymbol,
+          assetName: cleanName || undefined,
+          updatedAt: now,
+        });
+      }
+
+      return 1;
+    },
+  );
+}
+
+/**
+ * 刪除指定 ID 之投資標的紀錄（比照日常設定規則，不影響既有歷史交易事件）
+ *
+ * @param id - 標的 ID
+ * @param dbInstance - 選填之資料庫實例，預設使用 investmentDb
+ */
+export async function deleteInvestmentSymbol(
+  id: number,
+  dbInstance: InvestmentDatabase = investmentDb,
+): Promise<void> {
+  if (!dbInstance.symbols) return;
+  await dbInstance.symbols.delete(id);
+}
+
+// ============================================================================
 // 清空投資資料庫
 // ============================================================================
 
 /**
- * 清空投資資料庫中的所有資料表（帳戶、事件、股價快照、匯率快照、追蹤清單與同步狀態）
+ * 清空投資資料庫中的所有資料表（帳戶、事件、股價快照、匯率快照、追蹤清單、同步狀態與標的字典）
  * 絕不觸及日常收支資料庫（MobileExpenseTrackerDB），並自動重設 autoIncrement 計數器
  *
  * @param dbInstance - 選填之資料庫實例，預設使用 investmentDb
@@ -643,6 +811,7 @@ export async function clearAllInvestmentData(
     dbInstance.fxSnapshots,
     dbInstance.trackedAssets,
     dbInstance.syncMetadata,
+    dbInstance.symbols,
   ].filter(Boolean);
 
   await dbInstance.transaction('rw', tables, async () => {
@@ -652,5 +821,6 @@ export async function clearAllInvestmentData(
     if (dbInstance.fxSnapshots) await dbInstance.fxSnapshots.clear();
     if (dbInstance.trackedAssets) await dbInstance.trackedAssets.clear();
     if (dbInstance.syncMetadata) await dbInstance.syncMetadata.clear();
+    if (dbInstance.symbols) await dbInstance.symbols.clear();
   });
 }
