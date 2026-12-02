@@ -870,7 +870,7 @@ onUnmounted(() => {
       <!-- 核心資產與報酬指標 -->
       <div class="grid grid-cols-2 gap-3">
         <div class="bg-teal-50/60 rounded-xl p-3 border border-teal-100">
-          <span class="block text-xs text-teal-700 font-medium mb-1">期末總資產</span>
+          <span class="block text-xs text-teal-700 font-medium mb-1">當前總資產</span>
           <span class="text-lg font-extrabold text-teal-900 tabular-nums">
             NT$ {{ formatTwd(report.overview.totalAssetsTwd) }}
           </span>
@@ -898,8 +898,9 @@ onUnmounted(() => {
           <span
             class="text-base font-extrabold tabular-nums"
             :class="report.overview.xirr !== null ? getPnlColorClass(report.overview.xirr) : 'text-slate-500'"
+            :title="report.overview.xirr === null ? '投資期間未滿 1 年，不予年化外推' : undefined"
           >
-            {{ formatPercent(report.overview.xirr) }}
+            {{ report.overview.xirr !== null ? formatPercent(report.overview.xirr) : 'N/A' }}
           </span>
           <span class="block text-[11px] text-slate-400 mt-0.5 tabular-nums">
             持倉市值 NT$ {{ formatTwd(report.overview.totalMarketValueTwd) }}
@@ -917,7 +918,8 @@ onUnmounted(() => {
         </div>
         <div class="p-2 rounded-lg bg-slate-50">
           <span class="block text-slate-500">
-            已實現損益<span class="text-[11px] text-slate-400">(匯兌損益/費用)</span>
+            已實現損益
+            <span class="block text-[11px] text-slate-400">(匯兌損益/費用)</span>
           </span>
           <span
             class="font-bold tabular-nums"

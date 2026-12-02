@@ -18,15 +18,18 @@ import type {
   InvestmentEvent,
   MarketFxSnapshot,
   MarketPriceSnapshot,
+  MarketSyncMetadata,
   HoldingSummary,
   OpenLot,
   LedgerReplayResult,
 } from '@/types/investment';
 import {
+  getAllTrackedAssetsCache,
   getInvestmentAccounts,
   getInvestmentEvents,
   getLatestPriceSnapshots,
   getLatestFxSnapshots,
+  getMarketSyncMetadata,
 } from '@/db/investmentDb';
 import { LEDGER_EPSILON, replayLedger } from '@/investment/engine/ledgerEngine';
 import {
@@ -38,7 +41,11 @@ import {
   getPnlTextClass,
 } from '@/investment/utils/pnlStyle';
 import { useInvestmentPreferences } from '@/investment/composables/useInvestmentPreferences';
-import { syncHeldMarketQuotes } from '@/investment/utils/marketApi';
+import {
+  checkAndSyncMarketBackup,
+  extractHeldAssetsAndCurrencies,
+  syncHeldMarketQuotes,
+} from '@/investment/utils/marketApi';
 import InvestmentAccountModal from '@/components/investment/InvestmentAccountModal.vue';
 import ManualPriceModal, {
   type ManualPriceModalTarget,
@@ -74,6 +81,7 @@ const accounts = ref<InvestmentAccount[]>([]);
 const events = ref<InvestmentEvent[]>([]);
 const priceSnapshots = ref<MarketPriceSnapshot[]>([]);
 const fxSnapshots = ref<MarketFxSnapshot[]>([]);
+const syncMeta = ref<MarketSyncMetadata | null>(null);
 const isLoading = ref(true);
 
 /** 畫面篩選與展開控制狀態 */
@@ -83,11 +91,39 @@ const sortOption = ref<HoldingSortOption>('value_desc');
 const isCashPoolExpanded = ref(false);
 const expandedLotKeys = ref<Record<string, boolean>>({});
 
-/** 行情重整非阻斷提示訊息、狀態等級與時間 */
+/** 行情重整非阻斷提示訊息與狀態等級 */
 const isSyncingQuotes = ref(false);
-const lastRefreshedLabel = ref('');
 const quoteNoticeMessage = ref('');
 const quoteNoticeKind = ref<'info' | 'warning' | 'error'>('info');
+
+/** 格式化本機行情最新資料時間（取遠端資料更新時間，無則退回本機快照最新日期） */
+const latestDataTimeLabel = computed<string>(() => {
+  const candidates: number[] = [];
+  for (const iso of [syncMeta.value?.pricesUpdatedAt, syncMeta.value?.fxUpdatedAt]) {
+    if (!iso) continue;
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms)) candidates.push(ms);
+  }
+  if (candidates.length > 0) {
+    const latestMs = Math.max(...candidates);
+    const d = new Date(latestMs);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const min = String(d.getMinutes()).padStart(2, '0');
+    return `${yyyy}/${mm}/${dd} ${hh}:${min}`;
+  }
+
+  let latestDate = '';
+  for (const snap of priceSnapshots.value) {
+    if (snap.date && snap.date > latestDate) latestDate = snap.date;
+  }
+  for (const snap of fxSnapshots.value) {
+    if (snap.date && snap.date > latestDate) latestDate = snap.date;
+  }
+  return latestDate;
+});
 
 /** 彈窗控制狀態 */
 const isAccountModalOpen = ref(false);
@@ -96,22 +132,24 @@ const isPriceModalOpen = ref(false);
 const priceModalTarget = ref<ManualPriceModalTarget | null>(null);
 
 /**
- * 自本機 IndexedDB 載入投資帳戶、事件與最新行情／匯率快照
+ * 自本機 IndexedDB 載入投資帳戶、事件、最新行情／匯率快照與同步中繼狀態
  */
 async function loadPortfolioData(): Promise<void> {
   isLoading.value = true;
   try {
-    const [loadedAccounts, loadedEvents, loadedPrices, loadedFx] = await Promise.all([
+    const [loadedAccounts, loadedEvents, loadedPrices, loadedFx, loadedSyncMeta] = await Promise.all([
       getInvestmentAccounts(),
       getInvestmentEvents(),
       getLatestPriceSnapshots(),
       getLatestFxSnapshots(),
+      getMarketSyncMetadata(),
     ]);
 
     accounts.value = loadedAccounts;
     events.value = loadedEvents;
     priceSnapshots.value = loadedPrices;
     fxSnapshots.value = loadedFx;
+    syncMeta.value = loadedSyncMeta;
 
     // 若選取中的帳戶已不存在，安全退回全部帳戶
     if (
@@ -465,44 +503,78 @@ async function handlePriceSaved(): Promise<void> {
 }
 
 /**
- * 同步公開市場最新行情與匯率至本機快照並重算持倉市值（離線或失敗時安全降級不阻斷）
+ * 同步公開市場最新行情與匯率至本機快照並重算持倉市值（共用開 App 之 sync-status 原則）：
+ * 1. 先呼叫 checkAndSyncMarketBackup() 比對遠端與本機資料狀態。
+ * 2. 若本機有尚未納入遠端追蹤清單之新持倉標的或尚無快照之外幣，僅針對該批新項目補抓並登記追蹤。
+ * 3. 若無新項目且遠端無更新（up_to_date），不重複抓取報價，直接顯示「已同步最新資料」。
  */
 async function handleRefreshQuotes(): Promise<void> {
   if (isSyncingQuotes.value) return;
   isSyncingQuotes.value = true;
   try {
-    const syncRes = await syncHeldMarketQuotes();
+    const backupRes = await checkAndSyncMarketBackup();
+    if (!backupRes.ok) {
+      await loadPortfolioData();
+      quoteNoticeKind.value = backupRes.statusKind === 'offline' ? 'warning' : 'error';
+      quoteNoticeMessage.value =
+        backupRes.message || '同步最新報價失敗，已退回顯示本機快取資料。';
+      return;
+    }
+
+    // 檢查是否有遠端尚未追蹤的新持倉標的或本機尚無快照之外幣
+    const [held, trackedCache, latestFx] = await Promise.all([
+      extractHeldAssetsAndCurrencies(),
+      getAllTrackedAssetsCache(),
+      getLatestFxSnapshots(),
+    ]);
+    const trackedSymbolSet = new Set(trackedCache.map((t) => t.symbol.trim().toUpperCase()));
+    const fxCurrencySet = new Set(latestFx.map((f) => f.baseCurrency.trim().toUpperCase()));
+
+    const untrackedAssets = held.assets.filter(
+      (a) => !trackedSymbolSet.has(a.symbol.trim().toUpperCase()),
+    );
+    const untrackedCurrencies = held.currencies.filter(
+      (c) => !fxCurrencySet.has(c.trim().toUpperCase()),
+    );
+
+    if (untrackedAssets.length > 0 || untrackedCurrencies.length > 0) {
+      const quoteRes = await syncHeldMarketQuotes({
+        assets: untrackedAssets,
+        currencies: untrackedCurrencies,
+      });
+      await loadPortfolioData();
+
+      if (!quoteRes.ok) {
+        quoteNoticeKind.value = quoteRes.statusKind === 'offline' ? 'warning' : 'error';
+        quoteNoticeMessage.value =
+          quoteRes.message || '補抓新持倉報價失敗，已退回顯示本機快取資料。';
+        return;
+      }
+
+      if (quoteRes.errors.length > 0) {
+        const errorDetail = quoteRes.errors
+          .map((e) => `${e.symbol || e.baseCurrency || '未知標的'}：${e.error}`)
+          .join('；');
+        quoteNoticeKind.value = 'warning';
+        quoteNoticeMessage.value = `已補抓新持倉行情（${quoteRes.prices.length} 檔報價、${quoteRes.fx.length} 筆匯率）；部分項目失敗：${errorDetail}`;
+        return;
+      }
+
+      quoteNoticeKind.value = 'info';
+      quoteNoticeMessage.value = `已同步 ${quoteRes.prices.length + backupRes.syncedPricesCount} 檔標的報價與 ${quoteRes.fx.length + backupRes.syncedFxCount} 筆外幣匯率，持倉市值已重算。`;
+      return;
+    }
+
     await loadPortfolioData();
 
-    const now = new Date();
-    const hh = String(now.getHours()).padStart(2, '0');
-    const mm = String(now.getMinutes()).padStart(2, '0');
-    lastRefreshedLabel.value = `${hh}:${mm}`;
-
-    if (!syncRes.ok) {
-      quoteNoticeKind.value = syncRes.statusKind === 'offline' ? 'warning' : 'error';
-      quoteNoticeMessage.value =
-        syncRes.message || '同步最新報價失敗，已退回顯示本機快取資料。';
-      return;
-    }
-
-    if (syncRes.errors.length > 0) {
-      const errorDetail = syncRes.errors
-        .map((e) => `${e.symbol || e.baseCurrency || '未知標的'}：${e.error}`)
-        .join('；');
-      quoteNoticeKind.value = 'warning';
-      quoteNoticeMessage.value = `已更新部分行情（${syncRes.prices.length} 檔報價、${syncRes.fx.length} 筆匯率）；部分項目失敗：${errorDetail}`;
-      return;
-    }
-
-    if (syncRes.prices.length === 0 && syncRes.fx.length === 0) {
+    if (backupRes.mode === 'up_to_date') {
       quoteNoticeKind.value = 'info';
-      quoteNoticeMessage.value = '目前無需同步的持有標的或外幣，已重新載入本機最新快照。';
+      quoteNoticeMessage.value = '已同步最新資料';
       return;
     }
 
     quoteNoticeKind.value = 'info';
-    quoteNoticeMessage.value = `已同步 ${syncRes.prices.length} 檔標的報價與 ${syncRes.fx.length} 筆外幣匯率，持倉市值已重算。`;
+    quoteNoticeMessage.value = `已同步 ${backupRes.syncedPricesCount} 檔標的報價與 ${backupRes.syncedFxCount} 筆外幣匯率，持倉市值已重算。`;
   } finally {
     isSyncingQuotes.value = false;
   }
@@ -636,7 +708,7 @@ onMounted(() => {
             class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
             @click="handleRefreshQuotes"
           >
-            {{ isSyncingQuotes ? '🔄 同步最新報價中...' : '🔄 同步最新報價' }}<span v-if="lastRefreshedLabel" class="ml-1 text-slate-400 tabular-nums">({{ lastRefreshedLabel }})</span>
+            {{ isSyncingQuotes ? '🔄 同步最新報價中...' : '🔄 同步最新報價' }}<span v-if="latestDataTimeLabel" class="ml-1 text-slate-400 tabular-nums">({{ latestDataTimeLabel }})</span>
           </button>
 
           <button

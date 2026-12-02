@@ -14,6 +14,7 @@ import { ensureUtf8Bom, formatCsvRow } from '@/investment/importers/utils';
 import type {
   InvestmentAccount,
   InvestmentEvent,
+  InvestmentSymbolRecord,
   MarketFxSnapshot,
   MarketPriceSnapshot,
   RealizedTrade,
@@ -30,17 +31,19 @@ export interface InvestmentBackupPayload {
     events: InvestmentEvent[];
     priceSnapshots: MarketPriceSnapshot[];
     fxSnapshots: MarketFxSnapshot[];
+    symbols?: InvestmentSymbolRecord[];
   };
 }
 
 /**
- * 四張投資資料表筆數統計
+ * 投資資料表筆數統計
  */
 export interface InvestmentBackupTableCounts {
   accounts: number;
   events: number;
   priceSnapshots: number;
   fxSnapshots: number;
+  symbols?: number;
 }
 
 /**
@@ -53,6 +56,7 @@ export interface InvestmentBackupPreviewData {
     events: Array<Omit<InvestmentEvent, 'id'>>;
     priceSnapshots: Array<Omit<MarketPriceSnapshot, 'id'>>;
     fxSnapshots: Array<Omit<MarketFxSnapshot, 'id'>>;
+    symbols?: Array<Omit<InvestmentSymbolRecord, 'id'>>;
   };
   toAddCount: InvestmentBackupTableCounts;
   skippedCount: InvestmentBackupTableCounts;
@@ -88,6 +92,7 @@ interface PlannedMergeContext {
   eventsToAdd: Array<{ tempId: number; record: Omit<InvestmentEvent, 'id'> }>;
   priceSnapshotsToAdd: Array<Omit<MarketPriceSnapshot, 'id'>>;
   fxSnapshotsToAdd: Array<Omit<MarketFxSnapshot, 'id'>>;
+  symbolsToAdd: Array<Omit<InvestmentSymbolRecord, 'id'>>;
   toAddCount: InvestmentBackupTableCounts;
   skippedCount: InvestmentBackupTableCounts;
 }
@@ -98,11 +103,18 @@ function createEmptyCounts(): InvestmentBackupTableCounts {
     events: 0,
     priceSnapshots: 0,
     fxSnapshots: 0,
+    symbols: 0,
   };
 }
 
 function sumCounts(counts: InvestmentBackupTableCounts): number {
-  return counts.accounts + counts.events + counts.priceSnapshots + counts.fxSnapshots;
+  return (
+    counts.accounts +
+    counts.events +
+    counts.priceSnapshots +
+    counts.fxSnapshots +
+    (counts.symbols ?? 0)
+  );
 }
 
 function normStr(value: unknown): string {
@@ -190,7 +202,7 @@ function parseAndValidateBackupJson(
     return { valid: false, error: '投資備份格式錯誤：缺少或無效的 data 結構' };
   }
 
-  const { accounts, events, priceSnapshots, fxSnapshots } = raw.data;
+  const { accounts, events, priceSnapshots, fxSnapshots, symbols } = raw.data;
   if (!Array.isArray(accounts)) {
     return { valid: false, error: '投資備份格式錯誤：accounts 必須為陣列' };
   }
@@ -202,6 +214,9 @@ function parseAndValidateBackupJson(
   }
   if (!Array.isArray(fxSnapshots)) {
     return { valid: false, error: '投資備份格式錯誤：fxSnapshots 必須為陣列' };
+  }
+  if (symbols !== undefined && !Array.isArray(symbols)) {
+    return { valid: false, error: '投資備份格式錯誤：symbols 必須為陣列' };
   }
 
   for (const acc of accounts) {
@@ -243,6 +258,7 @@ function parseAndValidateBackupJson(
         events,
         priceSnapshots,
         fxSnapshots,
+        ...(Array.isArray(symbols) ? { symbols } : {}),
       },
     },
   };
@@ -259,6 +275,7 @@ async function computeInvestmentMergePlan(
   const existingEvents = await targetDb.events.toArray();
   const existingPrices = await targetDb.priceSnapshots.toArray();
   const existingFx = await targetDb.fxSnapshots.toArray();
+  const existingSymbols = targetDb.symbols ? await targetDb.symbols.toArray() : [];
 
   const skippedCount = createEmptyCounts();
 
@@ -435,6 +452,27 @@ async function computeInvestmentMergePlan(
     }
   }
 
+  const existingSymbolKeys = new Set(existingSymbols.map((s) => s.symbol));
+  const symbolsToAdd: Array<Omit<InvestmentSymbolRecord, 'id'>> = [];
+  for (const symRec of payload.data.symbols ?? []) {
+    const cleanSym = normStr(symRec?.symbol);
+    if (!cleanSym) continue;
+    if (existingSymbolKeys.has(cleanSym)) {
+      skippedCount.symbols = (skippedCount.symbols ?? 0) + 1;
+    } else {
+      existingSymbolKeys.add(cleanSym);
+      const cleanName = normStr(symRec.assetName);
+      symbolsToAdd.push({
+        symbol: cleanSym,
+        ...(cleanName ? { assetName: cleanName } : {}),
+        updatedAt:
+          typeof symRec.updatedAt === 'number' && Number.isFinite(symRec.updatedAt)
+            ? symRec.updatedAt
+            : Date.now(),
+      });
+    }
+  }
+
   // 4. 合併既有資料與擬新增資料進行全時間序帳務重放防呆驗證
   const mergedAccounts: InvestmentAccount[] = [
     ...existingAccounts,
@@ -462,6 +500,7 @@ async function computeInvestmentMergePlan(
     events: eventsToAdd.length,
     priceSnapshots: priceSnapshotsToAdd.length,
     fxSnapshots: fxSnapshotsToAdd.length,
+    symbols: symbolsToAdd.length,
   };
 
   return {
@@ -472,6 +511,7 @@ async function computeInvestmentMergePlan(
       eventsToAdd,
       priceSnapshotsToAdd,
       fxSnapshotsToAdd,
+      symbolsToAdd,
       toAddCount,
       skippedCount,
     },
@@ -479,7 +519,7 @@ async function computeInvestmentMergePlan(
 }
 
 /**
- * 匯出投資資料庫（SandDollarInvestmentDB）四張資料表為格式化 JSON 字串
+ * 匯出投資資料庫（SandDollarInvestmentDB）核心資料表為格式化 JSON 字串
  *
  * @param dbInstance - 選填之投資資料庫實例，預設為全域 investmentDb
  * @returns 格式化後之 JSON 備份字串
@@ -487,11 +527,12 @@ async function computeInvestmentMergePlan(
 export async function exportInvestmentBackupData(
   dbInstance: InvestmentDatabase = investmentDb,
 ): Promise<string> {
-  const [accounts, events, priceSnapshots, fxSnapshots] = await Promise.all([
+  const [accounts, events, priceSnapshots, fxSnapshots, symbols] = await Promise.all([
     dbInstance.accounts.toArray(),
     dbInstance.events.toArray(),
     dbInstance.priceSnapshots.toArray(),
     dbInstance.fxSnapshots.toArray(),
+    dbInstance.symbols ? dbInstance.symbols.toArray() : Promise.resolve([]),
   ]);
 
   const payload: InvestmentBackupPayload = {
@@ -502,6 +543,7 @@ export async function exportInvestmentBackupData(
       events,
       priceSnapshots,
       fxSnapshots,
+      symbols,
     },
   };
 
@@ -541,6 +583,7 @@ export async function previewInvestmentBackupImport(
           events: plan.eventsToAdd.map((e) => e.record),
           priceSnapshots: plan.priceSnapshotsToAdd,
           fxSnapshots: plan.fxSnapshotsToAdd,
+          symbols: plan.symbolsToAdd,
         },
         toAddCount: plan.toAddCount,
         skippedCount: plan.skippedCount,
@@ -583,14 +626,17 @@ export async function importInvestmentBackupData(
     let importedCount = createEmptyCounts();
     let skippedCount = createEmptyCounts();
 
+    const txTables = [
+      dbInstance.accounts,
+      dbInstance.events,
+      dbInstance.priceSnapshots,
+      dbInstance.fxSnapshots,
+      ...(dbInstance.symbols ? [dbInstance.symbols] : []),
+    ];
+
     await dbInstance.transaction(
       'rw',
-      [
-        dbInstance.accounts,
-        dbInstance.events,
-        dbInstance.priceSnapshots,
-        dbInstance.fxSnapshots,
-      ],
+      txTables,
       async () => {
         const mergeRes = await computeInvestmentMergePlan(validated.payload, dbInstance);
         if (!mergeRes.valid) {
@@ -653,12 +699,15 @@ export async function importInvestmentBackupData(
           tempEventIdToReal.set(item.tempId, realEventId);
         }
 
-        // 3. 寫入市場股價與匯率快照
+        // 3. 寫入市場股價、匯率快照與標的字典
         if (plan.priceSnapshotsToAdd.length > 0) {
           await dbInstance.priceSnapshots.bulkAdd(plan.priceSnapshotsToAdd);
         }
         if (plan.fxSnapshotsToAdd.length > 0) {
           await dbInstance.fxSnapshots.bulkAdd(plan.fxSnapshotsToAdd);
+        }
+        if (dbInstance.symbols && plan.symbolsToAdd.length > 0) {
+          await dbInstance.symbols.bulkAdd(plan.symbolsToAdd);
         }
 
         importedCount = plan.toAddCount;

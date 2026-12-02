@@ -120,6 +120,9 @@ export async function syncInvestmentEventToDaily(
     const amount = event.amount ?? 0;
     const merchantName = syncOptions.accountName?.trim() || '投資帳戶';
     const paymentMethod = syncOptions.paymentMethod?.trim() || '';
+    if (!paymentMethod) {
+      throw new Error('啟用同步至日常支出帳本時，必須選擇支付方式');
+    }
 
     const expensePayload: ExpenseRecord = {
       date: event.date,
@@ -153,10 +156,10 @@ export async function syncInvestmentEventToDaily(
   if (event.type === 'withdraw') {
     const twdAmount = resolveWithdrawTwdAmount(event);
     const isForeign = event.currency !== 'TWD';
-    const source =
-      syncOptions.incomeSource?.trim() ||
-      syncOptions.accountName?.trim() ||
-      '投資出金';
+    const source = syncOptions.incomeSource?.trim() || '';
+    if (!source) {
+      throw new Error('啟用同步至日常收入帳本時，必須選擇收入來源');
+    }
 
     const incomePayload: IncomeRecord = {
       date: event.date,
@@ -186,8 +189,10 @@ export async function syncInvestmentEventToDaily(
   if (event.type === 'dividend') {
     const netAmount = resolveDividendNetAmount(event);
     const isForeign = event.currency !== 'TWD';
-    const defaultSource = event.symbol ? `${event.symbol} 配息` : '投資配息';
-    const source = syncOptions.incomeSource?.trim() || defaultSource;
+    const source = syncOptions.incomeSource?.trim() || '';
+    if (!source) {
+      throw new Error('啟用同步至日常收入帳本時，必須選擇收入來源');
+    }
 
     const incomePayload: IncomeRecord = {
       date: event.date,
@@ -248,11 +253,12 @@ export async function updateSyncedDailyRecord(
         })
       : [];
 
+    const cleanPayment = changes.paymentMethod?.trim();
     const updatePayload: Partial<ExpenseRecord> = {
       updatedAt: now,
       ...(changes.date !== undefined ? { date: changes.date } : {}),
       ...(changes.amount !== undefined ? { totalAmount: changes.amount } : {}),
-      ...(changes.paymentMethod !== undefined ? { paymentMethod: changes.paymentMethod } : {}),
+      ...(cleanPayment ? { paymentMethod: cleanPayment } : {}),
       ...(changes.accountName !== undefined ? { merchant: changes.accountName } : {}),
       ...(changes.note !== undefined ? { note: changes.note } : {}),
       ...(updatedItems.length > 0 ? { items: updatedItems } : {}),
@@ -267,6 +273,7 @@ export async function updateSyncedDailyRecord(
     return { status: 'missing' };
   }
 
+  const cleanSource = changes.incomeSource?.trim();
   const updatePayload: Partial<IncomeRecord> = {
     updatedAt: now,
     ...(changes.date !== undefined ? { date: changes.date } : {}),
@@ -274,7 +281,7 @@ export async function updateSyncedDailyRecord(
     ...(changes.category !== undefined && changes.category.trim()
       ? { category: changes.category.trim() }
       : {}),
-    ...(changes.incomeSource !== undefined ? { source: changes.incomeSource } : {}),
+    ...(cleanSource ? { source: cleanSource } : {}),
     ...(changes.note !== undefined ? { note: changes.note } : {}),
   };
 

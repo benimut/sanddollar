@@ -567,10 +567,10 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(optionTexts).toContain('投資');
         expect(optionTexts).toContain('其他');
 
-        // 最關鍵契約：分類初始值必為空字串 ''，即使 '餐飲' 標記為 isPreferred 也絕不可預選
-        expect(categorySelect!.value).toBe('');
+        // 開啟同步後比照日常表單：自動帶入預設分類「餐飲」與支付方式「銀行轉帳」
+        expect(categorySelect!.value).toBe('餐飲');
 
-        // 支付方式應載入日常 db 中的支付方式選項
+        // 支付方式應載入日常 db 中的支付方式選項並自動選中預設值
         const paymentSelect = findControlByLabel<HTMLSelectElement>(
           container,
           /支付|付款|payment/i,
@@ -581,12 +581,26 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
           o.textContent?.trim(),
         );
         expect(paymentOptionTexts).toContain('銀行轉帳');
+        expect(paymentOptionTexts).toContain('+ 新增支付方式...');
+        expect(paymentSelect!.value).toBe('銀行轉帳');
+
+        // 驗證可透過「+ 新增分類...」即時建立新分類並自動選中
+        await setSelectValue(categorySelect!, '__add_new__');
+        await flushAsync(40);
+        const newCatInput = container.querySelector<HTMLInputElement>(
+          '[data-testid="input-daily-sync-new-category"]',
+        );
+        expect(newCatInput).not.toBeNull();
+        await setInputValue(newCatInput!, '定投專戶');
+        container.querySelector<HTMLButtonElement>('[data-testid="btn-daily-sync-confirm-category"]')!.click();
+        await flushAsync(80);
+        expect(categorySelect!.value).toBe('定投專戶');
       } finally {
         cleanup();
       }
     });
 
-    it('收入同步模式開啟後應載入收入分類與收入來源，未選分類時不可通過驗證', async () => {
+    it('收入同步模式開啟後應自動帶入預設收入分類與來源，未完成新增必填時不可通過驗證', async () => {
       await seedDailySettings();
 
       const validStates: boolean[] = [];
@@ -616,13 +630,9 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
           'select',
         );
         expect(categorySelect).not.toBeNull();
-        expect(categorySelect!.value).toBe('');
+        expect(categorySelect!.value).toBe('薪資');
 
-        // 驗證未選分類時畫面顯示錯誤提示且 validationChange 為 false
-        expect(validStates[validStates.length - 1]).toBe(false);
-        expect(container.textContent).toMatch(/請選擇.*分類|分類.*必填/);
-
-        // 確認收入來源有載入
+        // 確認收入來源自動帶入並包含既有選項與 + 新增收入來源...
         const sourceSelect = findControlByLabel<HTMLSelectElement>(
           container,
           /來源|source/i,
@@ -631,8 +641,25 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(sourceSelect).not.toBeNull();
         const sourceOptions = Array.from(sourceSelect!.options).map((o) => o.textContent?.trim());
         expect(sourceOptions).toContain('券商出金');
+        expect(sourceOptions).toContain('+ 新增收入來源...');
+        expect(validStates[validStates.length - 1]).toBe(true);
 
-        // 選擇分類「股利」後驗證應通過
+        // 切換為 + 新增收入來源... 但尚未確認時，應視為未填並阻擋驗證
+        await setSelectValue(sourceSelect!, '__add_new__');
+        await flushAsync(40);
+        expect(validStates[validStates.length - 1]).toBe(false);
+        expect(container.textContent).toMatch(/收入來源為必填/);
+
+        // 輸入新收入來源並確認新增後，驗證應恢復通過
+        const newSrcInput = container.querySelector<HTMLInputElement>(
+          '[data-testid="input-daily-sync-new-source"]',
+        );
+        await setInputValue(newSrcInput!, '美股複委託出金');
+        container.querySelector<HTMLButtonElement>('[data-testid="btn-daily-sync-confirm-source"]')!.click();
+        await flushAsync(80);
+        expect(currentValue.incomeSource).toBe('美股複委託出金');
+
+        // 切換分類「股利」後驗證維持通過
         await setSelectValue(categorySelect!, '股利');
         await flushAsync(40);
         expect(currentValue.category).toBe('股利');
@@ -1085,9 +1112,9 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         await setCheckboxChecked(syncToggle!, true);
         await flushAsync(80);
 
-        // 分類預設必為空字串，選擇「投資」與支付方式「銀行轉帳」
+        // 自動帶入預設分類「餐飲」，改選「投資」與支付方式「銀行轉帳」
         const catSelect = findControlByLabel<HTMLSelectElement>(container, /分類|類別/i, 'select')!;
-        expect(catSelect.value).toBe('');
+        expect(catSelect.value).toBe('餐飲');
         await setSelectValue(catSelect, '投資');
 
         const paySelect = findControlByLabel<HTMLSelectElement>(container, /支付|付款/i, 'select')!;
@@ -1575,19 +1602,19 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         await flushAsync(80);
 
         const catSelect = findControlByLabel<HTMLSelectElement>(container, /分類|類別/i, 'select')!;
-        expect(catSelect.value).toBe('');
+        expect(catSelect.value).toBe('薪資');
 
-        // 未選分類不可送出
-        const submitBtn = findButtonByText(container, /儲存|送出|確認|新增/)!;
-        if (!submitBtn.disabled) {
-          submitBtn.click();
-          await flushAsync(50);
-        }
+        // 切換為新增分類但尚未確認時不可送出
+        await setSelectValue(catSelect, '__add_new__');
+        await flushAsync(40);
+        const submitBtn = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+        expect(submitBtn.disabled).toBe(true);
         expect(await getInvestmentEvents()).toHaveLength(0);
 
         await setSelectValue(catSelect, '股利');
         const sourceSelect = findControlByLabel<HTMLSelectElement>(container, /來源/i, 'select');
         if (sourceSelect) await setSelectValue(sourceSelect, '現金股利');
+        await flushAsync(40);
 
         submitBtn.click();
         await flushAsync(100);
@@ -1763,7 +1790,7 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         await flushAsync(80);
 
         const catSelect = findControlByLabel<HTMLSelectElement>(container, /分類|類別/i, 'select')!;
-        expect(catSelect.value).toBe('');
+        expect(catSelect.value).toBe('薪資');
         await setSelectValue(catSelect, '投資');
 
         const sourceSelect = findControlByLabel<HTMLSelectElement>(container, /來源/i, 'select')!;

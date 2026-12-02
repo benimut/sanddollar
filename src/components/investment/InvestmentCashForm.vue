@@ -429,7 +429,7 @@ const validationError = computed<string>(() => {
   }
 
   if ((mode.value === 'deposit' || mode.value === 'withdraw') && !isDailySyncValid.value) {
-    return '已開啟同步日常帳本，請先於上方選取目標分類';
+    return '已開啟同步日常帳本，請先完成日常分類與支付方式／收入來源必填項目';
   }
 
   return '';
