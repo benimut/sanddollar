@@ -6,7 +6,8 @@
  * 核心職責：
  * 1. 記錄特定標的或帳戶現金股利（支援原幣配息總額與預扣稅費／手續費扣除，計算實領淨額）。
  * 2. 整合 DailySyncSection，預設關閉，開啟後可將實領淨配息單向同步至日常收入帳本（分類初始為空）。
- * 3. 寫入前執行 validateLedgerMutation 檢核，編輯既有已同步事件時連動更新日常收入紀錄。
+ * 3. 外幣配息開啟同步或編輯既有已同步外幣配息時，強制填寫並驗證台幣等值（twdEquivalent），確保日常帳本寫入台幣等值。
+ * 4. 寫入前執行 validateLedgerMutation 檢核，編輯既有已同步事件時連動更新日常收入紀錄。
  */
 
 import { ref, computed, watch, onMounted, useId } from 'vue';
@@ -66,6 +67,7 @@ const symbol = ref<string>('');
 const assetName = ref<string>('');
 const grossAmount = ref<string>('');
 const fee = ref<string>('0');
+const twdEquivalent = ref<string>('');
 const note = ref<string>('');
 
 /** 跨帳本同步狀態 */
@@ -88,6 +90,7 @@ async function initFromProps(): Promise<void> {
     assetName.value = ev.assetName ?? '';
     grossAmount.value = ev.amount !== undefined ? String(ev.amount) : '';
     fee.value = ev.fee !== undefined ? String(ev.fee) : '0';
+    twdEquivalent.value = ev.twdEquivalent !== undefined ? String(ev.twdEquivalent) : '';
     note.value = ev.note ?? '';
 
     if (ev.syncedDailyType === 'income' && ev.syncedDailyRecordId) {
@@ -122,6 +125,7 @@ async function initFromProps(): Promise<void> {
   assetName.value = p?.assetName ?? '';
   grossAmount.value = '';
   fee.value = '0';
+  twdEquivalent.value = '';
   note.value = '';
   dailySyncState.value = {
     enabled: false,
@@ -180,12 +184,48 @@ const numericFee = computed(() => {
 /** 實領配息淨額 */
 const netDividendAmount = computed(() => Math.max(0, numericGrossAmount.value - numericFee.value));
 
+/** 是否為既有已同步之配息事件（即使日常端紀錄已被刪除仍允許檢視與編輯台幣等值） */
+const isSyncedEditEvent = computed(
+  () => isEditMode.value && Boolean(props.editEvent?.syncedDailyType && props.editEvent?.syncedDailyRecordId),
+);
+
+/** 外幣配息開啟同步或編輯既有已同步外幣配息時，強制填寫台幣等值 */
+const requiresTwdEquivalent = computed(
+  () => currency.value !== 'TWD' && (dailySyncState.value.enabled || isSyncedEditEvent.value),
+);
+
+const numericTwdEquivalent = computed(() => {
+  const raw = String(twdEquivalent.value ?? '').trim();
+  if (raw === '') return NaN;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : NaN;
+});
+
+const isTwdEquivalentValid = computed(() => {
+  if (!requiresTwdEquivalent.value) return true;
+  return Number.isFinite(numericTwdEquivalent.value) && numericTwdEquivalent.value > 0;
+});
+
+/** 表單即時檢核錯誤訊息 */
+const validationError = computed<string>(() => {
+  if (typeof accountId.value !== 'number' || !date.value) {
+    return '請確認投資帳戶與配息日期皆已填寫。';
+  }
+  if (numericGrossAmount.value <= 0) {
+    return '請輸入大於 0 的配息金額。';
+  }
+  if (!isDailySyncValid.value) {
+    return '已開啟同步日常帳本，請選擇日常分類。';
+  }
+  if (!isTwdEquivalentValid.value) {
+    return '外幣配息同步日常收入時，必須填寫大於 0 的台幣等值（TWD）。';
+  }
+  return '';
+});
+
 const canSubmit = computed(() => {
   if (isLoading.value || isSubmitting.value) return false;
-  if (typeof accountId.value !== 'number' || !date.value) return false;
-  if (numericGrossAmount.value <= 0) return false;
-  if (!isDailySyncValid.value) return false;
-  return true;
+  return validationError.value === '';
 });
 
 function formatMoney(val: number): string {
@@ -197,13 +237,15 @@ function formatMoney(val: number): string {
 async function handleSubmit(): Promise<void> {
   submitError.value = '';
   if (!canSubmit.value) {
-    submitError.value = !isDailySyncValid.value
-      ? '已開啟同步日常帳本，請選擇日常分類。'
-      : '請確認帳戶、日期與大於 0 的配息金額皆已填寫。';
+    submitError.value = validationError.value || '請確認所有必填欄位皆已正確填寫。';
     return;
   }
 
   const now = Date.now();
+  const resolvedTwdEquivalent = requiresTwdEquivalent.value
+    ? numericTwdEquivalent.value
+    : undefined;
+
   const candidate: InvestmentEvent = {
     ...(isEditMode.value && props.editEvent?.id !== undefined ? { id: props.editEvent.id } : {}),
     accountId: Number(accountId.value),
@@ -214,6 +256,11 @@ async function handleSubmit(): Promise<void> {
     assetName: assetName.value.trim() || undefined,
     amount: numericGrossAmount.value,
     fee: numericFee.value,
+    ...(resolvedTwdEquivalent !== undefined
+      ? { twdEquivalent: resolvedTwdEquivalent }
+      : isEditMode.value
+        ? { twdEquivalent: undefined }
+        : {}),
     note: note.value.trim() || undefined,
     syncedDailyType: props.editEvent?.syncedDailyType,
     syncedDailyRecordId: props.editEvent?.syncedDailyRecordId,
@@ -240,12 +287,17 @@ async function handleSubmit(): Promise<void> {
       await updateInvestmentEvent(id!, changes);
 
       if (props.editEvent.syncedDailyType && props.editEvent.syncedDailyRecordId) {
+        const syncedAmount =
+          candidate.currency !== 'TWD'
+            ? (candidate.twdEquivalent ?? netDividendAmount.value)
+            : netDividendAmount.value;
+
         await updateSyncedDailyRecord(
           props.editEvent.syncedDailyType,
           props.editEvent.syncedDailyRecordId,
           {
             date: candidate.date,
-            amount: netDividendAmount.value,
+            amount: syncedAmount,
             category: dailySyncState.value.category || undefined,
             incomeSource: dailySyncState.value.incomeSource || undefined,
             note: candidate.note,
@@ -417,6 +469,28 @@ async function handleSubmit(): Promise<void> {
       @validation-change="isDailySyncValid = $event"
     />
 
+    <!-- 外幣配息同步日常收入時填寫台幣等值 -->
+    <div v-if="requiresTwdEquivalent" class="space-y-1">
+      <label :for="`div-twd-eq-${uid}`" class="block text-xs font-semibold text-slate-700">
+        台幣等值（TWD） <span class="text-rose-600" aria-hidden="true">*</span>
+      </label>
+      <input
+        :id="`div-twd-eq-${uid}`"
+        v-model="twdEquivalent"
+        type="number"
+        step="any"
+        min="0"
+        name="twdEquivalent"
+        required
+        placeholder="輸入實際入帳折算新台幣金額"
+        class="w-full rounded-lg border bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
+        :class="!isTwdEquivalentValid ? 'border-rose-400' : 'border-slate-300'"
+      />
+      <p v-if="!isTwdEquivalentValid" class="text-xs font-medium text-rose-600">
+        請填寫大於 0 的台幣等值金額（將以此金額同步寫入日常收入帳本）
+      </p>
+    </div>
+
     <div class="space-y-1">
       <label :for="`div-note-${uid}`" class="block text-xs font-semibold text-slate-700">
         備註（選填）
@@ -432,11 +506,11 @@ async function handleSubmit(): Promise<void> {
     </div>
 
     <p
-      v-if="submitError"
+      v-if="submitError || (requiresTwdEquivalent && !isTwdEquivalentValid)"
       role="alert"
       class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700"
     >
-      {{ submitError }}
+      {{ submitError || validationError }}
     </p>
 
     <div class="flex gap-2 pt-1">

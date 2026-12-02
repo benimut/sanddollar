@@ -1390,6 +1390,155 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         cleanup();
       }
     });
+
+    it('外幣出金情境 A：TWD 餘額為 0、USD 餘額為 1000 時，切換出金改選 USD 不應誤報手續費 TWD 不足，並應允許送出寫入 feeCurrency: "USD"', async () => {
+      const accountId = await seedAccount('純美金出金帳戶', 32000, '2026-01-01');
+      // 將 32,000 TWD 全數換為 1,000 USD，使 TWD 餘額為 0、USD 餘額為 1,000
+      await seedEvent({
+        accountId,
+        date: '2026-01-02',
+        type: 'fx_exchange',
+        currency: 'USD',
+        fromCurrency: 'TWD',
+        fromAmount: 32000,
+        toCurrency: 'USD',
+        toAmount: 1000,
+      });
+
+      const { container, cleanup } = mountComponent(InvestmentCashForm, {
+        initialAccountId: accountId,
+      });
+
+      try {
+        await flushAsync(80);
+
+        const withdrawBtn = findButtonByText(container, /^出金$/);
+        expect(withdrawBtn).not.toBeNull();
+        withdrawBtn!.click();
+        await flushAsync(40);
+
+        const currencySelect = findControlByLabel<HTMLSelectElement>(
+          container,
+          /幣別|currency/i,
+          'select',
+        )!;
+        await setSelectValue(currencySelect, 'USD');
+        await flushAsync(30);
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /日期|date/i, 'input')!,
+          '2026-03-10',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /出金金額|金額|amount/i, 'input')!,
+          '500',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /手續費|fee/i, 'input')!,
+          '15',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(
+            container,
+            /台幣等值|等值台幣|twdEquivalent/i,
+            'input',
+          )!,
+          '16500',
+        );
+        await flushAsync(40);
+
+        // 不得誤報手續費幣別 TWD 可用餘額不足
+        expect(container.textContent).not.toMatch(/手續費.*TWD.*不足|TWD\s*可用餘額不足/);
+
+        const submitBtn = findButtonByText(container, /儲存|送出|確認出金|新增/)!;
+        expect(submitBtn.disabled).toBe(false);
+        submitBtn.click();
+        await flushAsync(80);
+
+        const withdrawEvents = (await getInvestmentEvents()).filter((e) => e.type === 'withdraw');
+        expect(withdrawEvents).toHaveLength(1);
+        expect(withdrawEvents[0].currency).toBe('USD');
+        expect(withdrawEvents[0].amount).toBe(500);
+        expect(withdrawEvents[0].fee).toBe(15);
+        expect(withdrawEvents[0].feeCurrency).toBe('USD');
+        expect(withdrawEvents[0].twdEquivalent).toBe(16500);
+        expect(await getIncomes()).toHaveLength(0);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('外幣出金情境 B：TWD 餘額充足（50000）但 USD 餘額僅 505 時，USD 出金 500 + 手續費 15 合計 515 必須阻擋送出且不寫入資料庫', async () => {
+      const accountId = await seedAccount('美金餘額不足帳戶', 66160, '2026-01-01');
+      // 換匯 16,160 TWD -> 505 USD，使 TWD 餘額為 50,000、USD 餘額為 505
+      await seedEvent({
+        accountId,
+        date: '2026-01-02',
+        type: 'fx_exchange',
+        currency: 'USD',
+        fromCurrency: 'TWD',
+        fromAmount: 16160,
+        toCurrency: 'USD',
+        toAmount: 505,
+      });
+
+      const { container, cleanup } = mountComponent(InvestmentCashForm, {
+        initialAccountId: accountId,
+      });
+
+      try {
+        await flushAsync(80);
+
+        const withdrawBtn = findButtonByText(container, /^出金$/);
+        expect(withdrawBtn).not.toBeNull();
+        withdrawBtn!.click();
+        await flushAsync(40);
+
+        const currencySelect = findControlByLabel<HTMLSelectElement>(
+          container,
+          /幣別|currency/i,
+          'select',
+        )!;
+        await setSelectValue(currencySelect, 'USD');
+        await flushAsync(30);
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /日期|date/i, 'input')!,
+          '2026-03-10',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /出金金額|金額|amount/i, 'input')!,
+          '500',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /手續費|fee/i, 'input')!,
+          '15',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(
+            container,
+            /台幣等值|等值台幣|twdEquivalent/i,
+            'input',
+          )!,
+          '16500',
+        );
+        await flushAsync(40);
+
+        // 即使 TWD 餘額有 50,000，因 USD 餘額 505 < 515，必須顯示 USD 餘額不足並阻擋送出
+        expect(container.textContent).toMatch(/USD.*不足|可用餘額不足/);
+
+        const submitBtn = findButtonByText(container, /儲存|送出|確認出金|新增/)!;
+        if (!submitBtn.disabled) {
+          submitBtn.click();
+          await flushAsync(60);
+        }
+
+        const withdrawEvents = (await getInvestmentEvents()).filter((e) => e.type === 'withdraw');
+        expect(withdrawEvents).toHaveLength(0);
+      } finally {
+        cleanup();
+      }
+    });
   });
 
   // ==========================================================================
@@ -1566,6 +1715,165 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(corpAction!.ratioNumerator).toBe(1);
         expect(corpAction!.ratioDenominator).toBe(10);
         expect(corpAction!.amount).toBe(500);
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('外幣配息開啟同步日常收入時必須提供並驗證台幣等值（twdEquivalent），寫入投資事件與 db.incomes 之金額必為台幣等值而非原幣', async () => {
+      await seedDailySettings();
+      const accountId = await seedAccount('美股配息帳戶', 100000, '2026-01-01');
+
+      const { container, cleanup } = mountComponent(InvestmentDividendForm, {
+        initialAccountId: accountId,
+      });
+
+      try {
+        await flushAsync(80);
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /日期|date/i, 'input')!,
+          '2026-03-25',
+        );
+        const currencySelect = findControlByLabel<HTMLSelectElement>(
+          container,
+          /配息幣別|幣別|currency/i,
+          'select',
+        )!;
+        await setSelectValue(currencySelect, 'USD');
+        await flushAsync(30);
+
+        const symbolEl = findControlByLabel<HTMLInputElement>(container, /代號|標的|symbol/i, 'input');
+        if (symbolEl) await setInputValue(symbolEl, 'AAPL');
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /配息金額|金額|總額|amount/i, 'input')!,
+          '100',
+        );
+        const feeEl = findControlByLabel<HTMLInputElement>(container, /預扣|稅費|手續費|fee/i, 'input')!;
+        await setInputValue(feeEl, '30');
+        await flushAsync(30);
+
+        // 實領淨額為 100 - 30 = 70
+        expect(container.textContent).toContain('70');
+
+        // 開啟同步新增一筆日常收入並手動選擇分類「投資」與收入來源「現金股利」
+        const syncToggle = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+        await setCheckboxChecked(syncToggle, true);
+        await flushAsync(80);
+
+        const catSelect = findControlByLabel<HTMLSelectElement>(container, /分類|類別/i, 'select')!;
+        expect(catSelect.value).toBe('');
+        await setSelectValue(catSelect, '投資');
+
+        const sourceSelect = findControlByLabel<HTMLSelectElement>(container, /來源/i, 'select')!;
+        await setSelectValue(sourceSelect, '現金股利');
+        await flushAsync(30);
+
+        // 外幣配息同步日常收入時必須提供台幣等值輸入欄位
+        const twdEqInput = findControlByLabel<HTMLInputElement>(
+          container,
+          /台幣等值|等值台幣|twdEquivalent/i,
+          'input',
+        );
+        expect(twdEqInput, '外幣配息同步日常收入時必須提供台幣等值輸入欄位').not.toBeNull();
+
+        // 未填寫台幣等值時必須阻擋送出且不寫入資料庫
+        await setInputValue(twdEqInput!, '');
+        const submitBtn = findButtonByText(container, /儲存|送出|確認|新增/)!;
+        if (!submitBtn.disabled) {
+          submitBtn.click();
+          await flushAsync(60);
+        }
+        expect(await getInvestmentEvents()).toHaveLength(0);
+        expect(await getIncomes()).toHaveLength(0);
+
+        // 填入台幣等值 2240 後送出
+        await setInputValue(twdEqInput!, '2240');
+        await flushAsync(30);
+
+        expect(submitBtn.disabled).toBe(false);
+        submitBtn.click();
+        await flushAsync(100);
+
+        const events = (await getInvestmentEvents()) as SyncedInvestmentEvent[];
+        const incomes = await getIncomes();
+
+        expect(events).toHaveLength(1);
+        expect(events[0].type).toBe('dividend');
+        expect(events[0].currency).toBe('USD');
+        expect(events[0].amount).toBe(100);
+        expect(events[0].fee).toBe(30);
+        expect(events[0].twdEquivalent).toBe(2240);
+        expect(events[0].syncedDailyType).toBe('income');
+        expect(events[0].syncedDailyRecordId).toBe(incomes[0].id);
+
+        // 日常收入金額必須為台幣等值 2240，絕不可誤寫為原幣淨額 70 或總額 100
+        expect(incomes).toHaveLength(1);
+        expect(incomes[0].amount).toBe(2240);
+        expect(incomes[0].category).toBe('投資');
+        expect(incomes[0].source).toBe('現金股利');
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('編輯既有已同步外幣配息事件並修改台幣等值（2240 → 2300）儲存後，日常 db.incomes 之 amount 必須同步更新為 2300', async () => {
+      await seedDailySettings();
+      const accountId = await seedAccount('複委託配息帳戶', 100000, '2026-01-01');
+
+      const syncedIncomeId = await db.incomes.add({
+        date: '2026-03-20',
+        source: '現金股利',
+        category: '投資',
+        amount: 2240,
+        isForeign: false,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      });
+
+      const dividendId = await seedEvent({
+        accountId,
+        date: '2026-03-20',
+        type: 'dividend',
+        currency: 'USD',
+        symbol: 'AAPL',
+        amount: 100,
+        fee: 30,
+        twdEquivalent: 2240,
+        syncedDailyType: 'income',
+        syncedDailyRecordId: syncedIncomeId,
+      });
+
+      const targetEvent = (await getInvestmentEvents()).find((e) => e.id === dividendId)!;
+
+      const { container, cleanup } = mountComponent(InvestmentDividendForm, {
+        editEvent: targetEvent,
+      });
+
+      try {
+        await flushAsync(80);
+
+        const twdEqInput = findControlByLabel<HTMLInputElement>(
+          container,
+          /台幣等值|等值台幣|twdEquivalent/i,
+          'input',
+        );
+        expect(twdEqInput, '編輯既有外幣配息時應顯示台幣等值輸入欄位').not.toBeNull();
+        expect(twdEqInput!.value).toBe('2240');
+
+        await setInputValue(twdEqInput!, '2300');
+        await flushAsync(30);
+
+        const submitBtn = findButtonByText(container, /儲存|更新|送出/)!;
+        submitBtn.click();
+        await flushAsync(100);
+
+        const updatedEvent = (await getInvestmentEvents()).find((e) => e.id === dividendId);
+        expect(updatedEvent?.twdEquivalent).toBe(2300);
+
+        const updatedIncome = await db.incomes.get(syncedIncomeId);
+        expect(updatedIncome?.amount).toBe(2300);
       } finally {
         cleanup();
       }

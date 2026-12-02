@@ -115,7 +115,9 @@ async function initFromProps(): Promise<void> {
     fromAmount.value = ev.fromAmount !== undefined ? String(ev.fromAmount) : '';
     toAmount.value = ev.toAmount !== undefined ? String(ev.toAmount) : '';
     fee.value = ev.fee !== undefined ? String(ev.fee) : '0';
-    feeCurrency.value = ev.feeCurrency ?? (ev.type === 'fx_exchange' ? (ev.fromCurrency ?? 'TWD') : ev.currency);
+    // 出金與跨帳戶轉帳手續費幣別一律對齊交易幣別，僅換匯保留獨立手續費幣別
+    feeCurrency.value =
+      ev.type === 'fx_exchange' ? (ev.feeCurrency ?? (ev.fromCurrency ?? 'TWD')) : currency.value;
     note.value = ev.note ?? '';
 
     // 若原本已同步至日常帳本，讀取既有關聯資料供編輯連動更新
@@ -256,6 +258,13 @@ watch(accountId, (newId) => {
   }
 });
 
+/** 切換交易幣別時，於入金、出金與轉帳模式下同步更新手續費幣別與交易幣別相同 */
+watch(currency, (next) => {
+  if (mode.value === 'deposit' || mode.value === 'withdraw' || mode.value === 'transfer') {
+    feeCurrency.value = next;
+  }
+});
+
 /** 切換換匯來源幣別時預設將手續費幣別對齊（使用者仍可手動修改） */
 watch(fromCurrency, (newCur) => {
   if (!isEditMode.value && mode.value === 'fx_exchange') {
@@ -375,22 +384,11 @@ const validationError = computed<string>(() => {
         return '外幣出金必須填寫大於 0 的台幣等值金額';
       }
     }
-    const effectiveFeeCur = feeCurrency.value || currency.value;
-    if (effectiveFeeCur === currency.value) {
-      const need = numericAmount.value + numericFee.value;
-      const avail = getPoolBalance(currency.value);
-      if (need - avail > LEDGER_EPSILON) {
-        return `${currency.value} 可用餘額不足（需 ${need}、可用 ${avail}，缺口 ${need - avail}）`;
-      }
-    } else {
-      const availMain = getPoolBalance(currency.value);
-      if (numericAmount.value - availMain > LEDGER_EPSILON) {
-        return `${currency.value} 可用餘額不足（缺口 ${numericAmount.value - availMain}）`;
-      }
-      const availFee = getPoolBalance(effectiveFeeCur);
-      if (numericFee.value > 0 && numericFee.value - availFee > LEDGER_EPSILON) {
-        return `手續費幣別 ${effectiveFeeCur} 可用餘額不足`;
-      }
+    // 出金模式手續費幣別一律與交易幣別相同，統一檢核該幣別餘額（絕不殘留檢查 TWD）
+    const need = numericAmount.value + numericFee.value;
+    const avail = getPoolBalance(currency.value);
+    if (need - avail > LEDGER_EPSILON) {
+      return `${currency.value} 可用餘額不足（需 ${need}、可用 ${avail}，缺口 ${need - avail}）`;
     }
   } else if (mode.value === 'fx_exchange') {
     if (fromCurrency.value === toCurrency.value) {
