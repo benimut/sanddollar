@@ -262,3 +262,18 @@ export function parseImportNumber(raw: string | undefined): number | undefined {
   const num = Number(cleaned);
   return Number.isFinite(num) ? num : Number.NaN;
 }
+
+/**
+ * 將標的名稱正規化為查找鍵值（用於券商股名比對）
+ * 規則：NFKC 全半形統一 -> 去除半形／全形空白 -> 「臺」轉「台」 -> 轉大寫
+ *
+ * @param name - 原始標的名稱
+ * @returns 正規化後之查找鍵值字串
+ */
+export function normalizeAssetNameForLookup(name: string): string {
+  return (name ?? '')
+    .normalize('NFKC')
+    .replace(/[\s\u3000]+/g, '')
+    .replace(/臺/g, '台')
+    .toUpperCase();
+}

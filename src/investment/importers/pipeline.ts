@@ -83,6 +83,7 @@ function buildImportDuplicateFingerprint(
     | 'actionKind'
     | 'ratioNumerator'
     | 'ratioDenominator'
+    | 'externalRefHash'
   >,
 ): string {
   const defaultFeeCurrency =
@@ -113,6 +114,7 @@ function buildImportDuplicateFingerprint(
     actionKind: event.actionKind ?? '',
     ratioNumerator: normNum(event.ratioNumerator),
     ratioDenominator: normNum(event.ratioDenominator),
+    externalRefHash: (event.externalRefHash ?? '').trim().toLowerCase(),
   });
 }
 
@@ -133,6 +135,36 @@ function sortCommitEntriesDeterministically<T extends { event: Omit<InvestmentEv
     // 臨時 ID 為遞減負數（-1, -2, ...），反向比較可保持原 CSV 列順序
     return b.tempId - a.tempId;
   });
+}
+
+/**
+ * 彙整待寫入事件與外部傳入標的字典清單，去重並補齊缺漏名稱
+ */
+function mergeSymbolsToUpsert(
+  events: Array<Pick<InvestmentEvent, 'symbol' | 'assetName'>>,
+  explicitItems: Array<{ symbol: string; assetName?: string }> = [],
+): Array<{ symbol: string; assetName?: string }> {
+  const symbolUpsertMap = new Map<string, string | undefined>();
+  for (const ev of events) {
+    const cleanSym = ev.symbol?.trim();
+    if (!cleanSym) continue;
+    const cleanName = ev.assetName?.trim() || undefined;
+    if (!symbolUpsertMap.has(cleanSym) || (!symbolUpsertMap.get(cleanSym) && cleanName)) {
+      symbolUpsertMap.set(cleanSym, cleanName);
+    }
+  }
+  for (const item of explicitItems) {
+    const cleanSym = item.symbol?.trim();
+    if (!cleanSym) continue;
+    const cleanName = item.assetName?.trim() || undefined;
+    if (!symbolUpsertMap.has(cleanSym) || cleanName) {
+      symbolUpsertMap.set(cleanSym, cleanName);
+    }
+  }
+  return Array.from(symbolUpsertMap.entries()).map(([symbol, assetName]) => ({
+    symbol,
+    ...(assetName ? { assetName } : {}),
+  }));
 }
 
 /**
@@ -193,6 +225,9 @@ export async function previewBrokerImport(
     existingEvents,
     forceIncludeDuplicateIndices = [],
     dailySyncDefaults,
+    symbolByNameMap,
+    extraEvents = [],
+    symbolsToUpsert: inputSymbolsToUpsert = [],
   } = options;
 
   const plugin = getBrokerImportPluginById(pluginId);
@@ -215,16 +250,22 @@ export async function previewBrokerImport(
     fileErrors.push(`找不到目標投資帳戶 (ID: ${accountId})`);
   }
 
-  const parseResult = plugin.parse(rawData);
+  const parseResult = await plugin.parse(rawData, { symbolByNameMap });
   fileErrors.push(...parseResult.errors);
 
-  // 建立既有事件重複指紋對照表（映射至既有事件 ID）
+  // 建立既有事件重複指紋對照表（映射至既有事件 ID）與同帳戶既有公司行動去重鍵
   const existingFingerprintMap = new Map<string, number>();
+  const existingCorpActionKeys = new Set<string>();
   for (const ev of existingEvents) {
     if (ev.accountId !== accountId) continue;
     const fp = buildImportDuplicateFingerprint(ev);
     if (!existingFingerprintMap.has(fp) && ev.id !== undefined) {
       existingFingerprintMap.set(fp, ev.id);
+    }
+    if (ev.type === 'corporate_action' && ev.symbol) {
+      existingCorpActionKeys.add(
+        `${ev.date.trim()}__${normUpper(ev.symbol)}__${ev.actionKind ?? ''}`,
+      );
     }
   }
 
@@ -313,6 +354,48 @@ export async function previewBrokerImport(
     }
   }
 
+  // 合併額外附加事件（例如市場建議股票分割事件），檢查指紋與同日公司行動去重後參與重放與寫入
+  const seenExtraFingerprints = new Set<string>();
+  const seenCorpActionKeys = new Set<string>(existingCorpActionKeys);
+  for (const entry of candidateEntries) {
+    if (entry.event.type === 'corporate_action' && entry.event.symbol) {
+      seenCorpActionKeys.add(
+        `${entry.event.date.trim()}__${normUpper(entry.event.symbol)}__${entry.event.actionKind ?? ''}`,
+      );
+    }
+  }
+
+  for (let i = 0; i < extraEvents.length; i += 1) {
+    const rawExtra = extraEvents[i];
+    const extraEvent: Omit<InvestmentEvent, 'id'> = {
+      ...rawExtra,
+      accountId,
+      createdAt: rawExtra.createdAt ?? now + parseResult.rows.length + i,
+      updatedAt: rawExtra.updatedAt ?? now + parseResult.rows.length + i,
+    };
+
+    const extraFp = buildImportDuplicateFingerprint(extraEvent);
+    if (existingFingerprintMap.has(extraFp) || seenExtraFingerprints.has(extraFp)) {
+      continue;
+    }
+
+    if (extraEvent.type === 'corporate_action' && extraEvent.symbol) {
+      const corpKey = `${extraEvent.date.trim()}__${normUpper(extraEvent.symbol)}__${extraEvent.actionKind ?? ''}`;
+      if (seenCorpActionKeys.has(corpKey)) {
+        continue;
+      }
+      seenCorpActionKeys.add(corpKey);
+    }
+
+    seenExtraFingerprints.add(extraFp);
+    const tempId = -(candidateEntries.length + 1);
+    candidateEntries.push({
+      rowIndex: -(i + 1),
+      tempId,
+      event: extraEvent,
+    });
+  }
+
   // 依確定性順序排列待寫入事件並以臨時負數 ID 執行全時間序帳務重放
   const sortedEntries = sortCommitEntriesDeterministically(candidateEntries);
   const simulatedIncomingEvents: InvestmentEvent[] = sortedEntries.map((entry) => ({
@@ -374,11 +457,24 @@ export async function previewBrokerImport(
     !hasRowErrors &&
     replayResult.valid;
 
+  // 彙整並去重隨本次匯入需同步 upsert 至本機標的字典之項目
+  const symbolsToUpsert = mergeSymbolsToUpsert(
+    orderedEntriesByCommitOrder.map((entry) => entry.event),
+    inputSymbolsToUpsert,
+  );
+
   return {
     valid,
     pluginId,
     accountId,
     fileErrors,
+    ...(parseResult.warnings && parseResult.warnings.length > 0
+      ? { warnings: parseResult.warnings }
+      : {}),
+    ...(parseResult.unresolvedSymbols && parseResult.unresolvedSymbols.length > 0
+      ? { unresolvedSymbols: parseResult.unresolvedSymbols }
+      : {}),
+    ...(symbolsToUpsert.length > 0 ? { symbolsToUpsert } : {}),
     rows: previewRows,
     duplicateCount,
     eventsToCommit: orderedEntriesByCommitOrder.map((entry) => entry.event),
@@ -555,8 +651,20 @@ export async function commitBrokerImport(
 
     let importedCount = 0;
 
-    // 3. 進入單一投資資料庫原子交易寫入投資事件
-    await dbInstance.transaction('rw', [dbInstance.accounts, dbInstance.events], async () => {
+    // 彙整本次交易結束前需同步 upsert 至本機標的字典之資料
+    const symbolsToUpsertList = mergeSymbolsToUpsert(
+      itemsWithDailyLink.map((item) => item.event),
+      previewResult.symbolsToUpsert,
+    );
+
+    const txTables = [
+      dbInstance.accounts,
+      dbInstance.events,
+      ...(dbInstance.symbols ? [dbInstance.symbols] : []),
+    ];
+
+    // 3. 進入單一投資資料庫原子交易寫入投資事件並安全 upsert 標的字典
+    await dbInstance.transaction('rw', txTables, async () => {
       const currentAccounts = await dbInstance.accounts.toArray();
       const currentEvents = await dbInstance.events.toArray();
 
@@ -610,6 +718,26 @@ export async function commitBrokerImport(
         const realId = (await dbInstance.events.add(persistable)) as number;
         tempToRealIdMap.set(item.tempId, realId);
         importedCount += 1;
+      }
+
+      // 單一原子交易內安全 upsert 標的字典（不存在才新增；已存在但無名稱時補寫名稱）
+      if (dbInstance.symbols && symbolsToUpsertList.length > 0) {
+        const upsertNow = Date.now();
+        for (const { symbol, assetName } of symbolsToUpsertList) {
+          const existingSym = await dbInstance.symbols.where('symbol').equals(symbol).first();
+          if (!existingSym) {
+            await dbInstance.symbols.add({
+              symbol,
+              ...(assetName ? { assetName } : {}),
+              updatedAt: upsertNow,
+            });
+          } else if (existingSym.id !== undefined && !existingSym.assetName?.trim() && assetName) {
+            await dbInstance.symbols.update(existingSym.id, {
+              assetName,
+              updatedAt: upsertNow,
+            });
+          }
+        }
       }
     });
 

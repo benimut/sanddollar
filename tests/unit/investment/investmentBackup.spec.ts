@@ -1024,6 +1024,204 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       expect(rows[2][incomeCategoryIdx]).toBe('securities_lending');
       expect(rows[3][incomeCategoryIdx]).toBe('interest');
     });
+
+    it('備份合併去重指紋應區分不同 externalRefHash（不互相去重），同 externalRefHash 則正確識別為重複並略過', async () => {
+      const sameTs = 1700000000000;
+      const sharedAccount = {
+        name: '合成券商帳戶',
+        initialCapitalTwd: 300000,
+        initialCapitalDate: '2026-01-01',
+        createdAt: sameTs,
+        updatedAt: sameTs,
+      };
+
+      // 目標庫已有 1 筆帶 externalRefHash = 'aaaa1111bbbb2222' 之買入事件
+      const targetAccId = await addInvestmentAccount(sharedAccount, targetDb);
+      await addInvestmentEvent(
+        {
+          accountId: targetAccId,
+          date: '2026-04-10',
+          type: 'buy',
+          tradeKind: 'market',
+          currency: 'TWD',
+          symbol: '9901',
+          assetName: '範例電子',
+          assetType: 'tw_stock',
+          quantity: 100,
+          unitPrice: 50,
+          fee: 7,
+          tax: 0,
+          externalRefHash: 'aaaa1111bbbb2222',
+          createdAt: sameTs,
+          updatedAt: sameTs,
+        } as Omit<InvestmentEvent, 'id'>,
+        targetDb,
+      );
+
+      // 情境 A：來源庫有 2 筆完全同日同帳戶同標的同股數同單價同手續費，但其中 1 筆同 externalRefHash、另 1 筆不同 externalRefHash
+      const srcAccId = await addInvestmentAccount(sharedAccount, sourceDb);
+      await addInvestmentEvent(
+        {
+          accountId: srcAccId,
+          date: '2026-04-10',
+          type: 'buy',
+          tradeKind: 'market',
+          currency: 'TWD',
+          symbol: '9901',
+          assetName: '範例電子',
+          assetType: 'tw_stock',
+          quantity: 100,
+          unitPrice: 50,
+          fee: 7,
+          tax: 0,
+          externalRefHash: 'aaaa1111bbbb2222',
+          createdAt: sameTs,
+          updatedAt: sameTs,
+        } as Omit<InvestmentEvent, 'id'>,
+        sourceDb,
+      );
+      await addInvestmentEvent(
+        {
+          accountId: srcAccId,
+          date: '2026-04-10',
+          type: 'buy',
+          tradeKind: 'market',
+          currency: 'TWD',
+          symbol: '9901',
+          assetName: '範例電子',
+          assetType: 'tw_stock',
+          quantity: 100,
+          unitPrice: 50,
+          fee: 7,
+          tax: 0,
+          externalRefHash: 'cccc3333dddd4444',
+          createdAt: sameTs,
+          updatedAt: sameTs,
+        } as Omit<InvestmentEvent, 'id'>,
+        sourceDb,
+      );
+
+      const backupJsonA = await exportInvestmentBackupData(sourceDb);
+      const previewA = await previewInvestmentBackupImport(backupJsonA, targetDb);
+      expect(previewA.success).toBe(true);
+      expect(previewA.preview?.toAddCount.events).toBe(1);
+      expect(previewA.preview?.skippedCount.events).toBe(1);
+
+      const importResA = await importInvestmentBackupData(backupJsonA, targetDb);
+      expect(importResA.success).toBe(true);
+      expect(importResA.importedCount.events).toBe(1);
+      expect(importResA.skippedCount.events).toBe(1);
+
+      const mergedAfterA = (await getInvestmentEvents(targetDb)) as Array<
+        InvestmentEvent & { externalRefHash?: string }
+      >;
+      expect(mergedAfterA).toHaveLength(2);
+      expect(mergedAfterA.map((e) => e.externalRefHash).sort()).toEqual([
+        'aaaa1111bbbb2222',
+        'cccc3333dddd4444',
+      ]);
+
+      // 情境 B：空白目標庫匯入同時包含兩筆不同 externalRefHash 的同日同股數同價量事件 -> 兩筆皆判定為新增（不互相去重）
+      const freshTargetDb = new InvestmentDatabase(`TestInvBackupFreshTarget_${Date.now()}`);
+      try {
+        await clearAllInvestmentData(freshTargetDb);
+        const previewB = await previewInvestmentBackupImport(backupJsonA, freshTargetDb);
+        expect(previewB.success).toBe(true);
+        expect(previewB.preview?.toAddCount.events).toBe(2);
+        expect(previewB.preview?.skippedCount.events).toBe(0);
+
+        const importResB = await importInvestmentBackupData(backupJsonA, freshTargetDb);
+        expect(importResB.success).toBe(true);
+        expect(importResB.importedCount.events).toBe(2);
+        expect(await getInvestmentEvents(freshTargetDb)).toHaveLength(2);
+      } finally {
+        await freshTargetDb.delete();
+      }
+    });
+
+    it('exportInvestmentEventsCsv 應保留既有欄位順序不變，並在 CSV 最末欄正確輸出 externalRefHash', () => {
+      const accounts = [
+        {
+          id: 1,
+          name: '合成券商帳戶',
+          initialCapitalTwd: 200000,
+          initialCapitalDate: '2026-01-01',
+          createdAt: 1700000000000,
+          updatedAt: 1700000000000,
+        },
+      ];
+      const events = [
+        {
+          id: 1,
+          accountId: 1,
+          date: '2026-04-10',
+          type: 'buy' as const,
+          tradeKind: 'market',
+          currency: 'TWD',
+          symbol: '9901',
+          assetName: '範例電子',
+          assetType: 'tw_stock',
+          quantity: 100,
+          unitPrice: 50,
+          fee: 7,
+          tax: 0,
+          externalRefHash: 'aaaa1111bbbb2222',
+          createdAt: 1700000010000,
+          updatedAt: 1700000010000,
+        },
+        {
+          id: 2,
+          accountId: 1,
+          date: '2026-04-11',
+          type: 'deposit' as const,
+          currency: 'TWD',
+          amount: 10000,
+          fee: 0,
+          createdAt: 1700000020000,
+          updatedAt: 1700000020000,
+        },
+      ] as InvestmentEvent[];
+
+      const csv = exportInvestmentEventsCsv(events, accounts);
+      expect(csv.startsWith('\uFEFF')).toBe(true);
+
+      const rows = parseCsvRows(csv.replace(/^\uFEFF/, ''));
+      expect(rows).toHaveLength(3);
+
+      const header = rows[0];
+      // 保留既有前 26 欄順序不變，且最末欄為 externalRefHash
+      expect(header.slice(0, 26)).toEqual([
+        '日期',
+        '帳戶名稱',
+        '事件類型',
+        '交易種類(tradeKind)',
+        '收益分類(incomeCategory)',
+        '幣別',
+        '標的代號',
+        '標的名稱',
+        '資產類型',
+        '股數',
+        '單價',
+        '金額',
+        '手續費',
+        '手續費幣別',
+        '交易稅',
+        '台幣約當金額',
+        '目標帳戶',
+        '換匯來源幣別',
+        '換匯來源金額',
+        '換匯目標幣別',
+        '換匯目標金額',
+        '沖銷模式',
+        '公司行動種類',
+        '比例分子',
+        '比例分母',
+        '備註',
+      ]);
+      expect(header[header.length - 1]).toBe('externalRefHash');
+      expect(rows[1][header.length - 1]).toBe('aaaa1111bbbb2222');
+      expect(rows[2][header.length - 1]).toBe('');
+    });
   });
 
   // ============================================================================
