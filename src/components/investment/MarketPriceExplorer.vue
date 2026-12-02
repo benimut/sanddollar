@@ -45,7 +45,12 @@ import type {
   MarketSyncMetadata,
   TrackedAssetCacheRecord,
 } from '@/types/investment';
-import { getTodayDateString } from '@/utils/date';
+import {
+  getTodayDateString,
+  shiftDateByMonths,
+  shiftDateByYears,
+  formatTradingViewDateTick,
+} from '@/utils/date';
 
 Chart.register(
   LineController,
@@ -139,26 +144,24 @@ const effectiveDateRange = computed<{ start?: string; end?: string }>(() => {
   }
 
   const todayStr = getTodayDateString();
-  const [y, m, d] = todayStr.split('-').map(Number);
-  const baseDate = new Date(Date.UTC(y, m - 1, d));
 
   if (quickRange.value === 'ytd') {
-    return { start: `${y}-01-01`, end: todayStr };
+    return { start: `${todayStr.slice(0, 4)}-01-01`, end: todayStr };
   }
   if (quickRange.value === '1m') {
-    baseDate.setUTCMonth(baseDate.getUTCMonth() - 1);
-  } else if (quickRange.value === '3m') {
-    baseDate.setUTCMonth(baseDate.getUTCMonth() - 3);
-  } else if (quickRange.value === '6m') {
-    baseDate.setUTCMonth(baseDate.getUTCMonth() - 6);
-  } else if (quickRange.value === '1y') {
-    baseDate.setUTCFullYear(baseDate.getUTCFullYear() - 1);
+    return { start: shiftDateByMonths(todayStr, -1), end: todayStr };
+  }
+  if (quickRange.value === '3m') {
+    return { start: shiftDateByMonths(todayStr, -3), end: todayStr };
+  }
+  if (quickRange.value === '6m') {
+    return { start: shiftDateByMonths(todayStr, -6), end: todayStr };
+  }
+  if (quickRange.value === '1y') {
+    return { start: shiftDateByYears(todayStr, -1), end: todayStr };
   }
 
-  return {
-    start: baseDate.toISOString().slice(0, 10),
-    end: todayStr,
-  };
+  return { start: todayStr, end: todayStr };
 });
 
 /** 單一標的運算結果 */
@@ -397,7 +400,18 @@ function renderChart() {
         },
         scales: {
           x: {
-            ticks: { maxTicksLimit: 6, font: { size: 10 } },
+            ticks: {
+              maxTicksLimit: 6,
+              font: { size: 10 },
+              minRotation: 0,
+              maxRotation: 0,
+              autoSkip: true,
+              autoSkipPadding: 16,
+              callback(val, tickIndex, ticks) {
+                const labelIdx = typeof val === 'number' ? val : Number(val);
+                return formatTradingViewDateTick(labels, labelIdx, tickIndex, ticks);
+              },
+            },
             grid: { display: false },
           },
           y: {
@@ -458,7 +472,18 @@ function renderChart() {
       },
       scales: {
         x: {
-          ticks: { maxTicksLimit: 6, font: { size: 10 } },
+          ticks: {
+            maxTicksLimit: 6,
+            font: { size: 10 },
+            minRotation: 0,
+            maxRotation: 0,
+            autoSkip: true,
+            autoSkipPadding: 16,
+            callback(val, tickIndex, ticks) {
+              const labelIdx = typeof val === 'number' ? val : Number(val);
+              return formatTradingViewDateTick(mRes.dates, labelIdx, tickIndex, ticks);
+            },
+          },
           grid: { display: false },
         },
         y: {
@@ -580,7 +605,7 @@ onUnmounted(() => {
             { id: '1m', label: '近1月' },
             { id: '3m', label: '近3月' },
             { id: '6m', label: '近6月' },
-            { id: 'ytd', label: 'YTD' },
+            { id: 'ytd', label: '今年' },
             { id: '1y', label: '近1年' },
             { id: 'all', label: '全部' },
             { id: 'custom', label: '自訂' },

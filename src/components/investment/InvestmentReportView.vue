@@ -40,7 +40,12 @@ import {
   type ReportPeriodBucket,
   type SymbolRankingRow,
 } from '@/investment/engine/reportEngine';
-import { getTodayDateString, shiftMonth } from '@/utils/date';
+import {
+  getTodayDateString,
+  shiftDateByMonths,
+  shiftDateByYears,
+  formatTradingViewDateTick,
+} from '@/utils/date';
 import { isBrowserOffline } from '@/utils/cloudflareApi';
 import { fetchMarketHistory } from '@/investment/utils/marketApi';
 import MarketPriceExplorer from './MarketPriceExplorer.vue';
@@ -123,11 +128,11 @@ const startDate = ref<string>(`${todayStr().slice(0, 4)}-01-01`);
 const endDate = ref<string>(todayStr());
 type QuickRangeKey = 'month' | '3m' | '6m' | '1y' | 'ytd' | 'all';
 const QUICK_RANGE_OPTIONS: ReadonlyArray<{ key: QuickRangeKey; label: string }> = [
-  { key: 'month', label: '本月' },
+  { key: 'month', label: '近 1 月' },
   { key: '3m', label: '近 3 月' },
   { key: '6m', label: '近 6 月' },
   { key: '1y', label: '近 1 年' },
-  { key: 'ytd', label: 'YTD' },
+  { key: 'ytd', label: '今年' },
   { key: 'all', label: '全部' },
 ];
 const activeQuickRange = ref<QuickRangeKey | 'custom'>('all');
@@ -211,24 +216,23 @@ function resolveAllTimeBounds(): { minDate: string; maxDate: string } {
 }
 
 /**
- * 套用區間快選（本月 / 近 3 月 / 近 6 月 / 近 1 年 / YTD / 全部）
+ * 套用區間快選（近 1 月 / 近 3 月 / 近 6 月 / 近 1 年 / 今年 / 全部，皆對齊 TradingView 定義）
  */
 function applyQuickRange(range: QuickRangeKey): void {
   activeQuickRange.value = range;
   const today = todayStr();
-  const currentMonth = today.slice(0, 7);
 
   if (range === 'month') {
-    startDate.value = `${currentMonth}-01`;
+    startDate.value = shiftDateByMonths(today, -1);
     endDate.value = today;
   } else if (range === '3m') {
-    startDate.value = `${shiftMonth(currentMonth, -2)}-01`;
+    startDate.value = shiftDateByMonths(today, -3);
     endDate.value = today;
   } else if (range === '6m') {
-    startDate.value = `${shiftMonth(currentMonth, -5)}-01`;
+    startDate.value = shiftDateByMonths(today, -6);
     endDate.value = today;
   } else if (range === '1y') {
-    startDate.value = `${shiftMonth(currentMonth, -11)}-01`;
+    startDate.value = shiftDateByYears(today, -1);
     endDate.value = today;
   } else if (range === 'ytd') {
     startDate.value = `${today.slice(0, 4)}-01-01`;
@@ -342,7 +346,18 @@ function renderLineChart(): void {
       scales: {
         x: {
           grid: { display: false },
-          ticks: { maxTicksLimit: 6, font: { size: 10 } },
+          ticks: {
+            maxTicksLimit: 6,
+            font: { size: 10 },
+            minRotation: 0,
+            maxRotation: 0,
+            autoSkip: true,
+            autoSkipPadding: 16,
+            callback(val, tickIndex, ticks) {
+              const labelIdx = typeof val === 'number' ? val : Number(val);
+              return formatTradingViewDateTick(labels, labelIdx, tickIndex, ticks);
+            },
+          },
         },
         y: {
           ticks: {
@@ -893,7 +908,7 @@ onUnmounted(() => {
       </div>
 
       <!-- 區間損益與費用明細 -->
-      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-100 text-xs">
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-slate-100 text-xs">
         <div class="p-2 rounded-lg bg-slate-50">
           <span class="block text-slate-500">未實現損益</span>
           <span class="font-bold tabular-nums" :class="getPnlColorClass(report.overview.unrealizedPnlTwd)">
@@ -901,9 +916,17 @@ onUnmounted(() => {
           </span>
         </div>
         <div class="p-2 rounded-lg bg-slate-50">
-          <span class="block text-slate-500">已實現價差</span>
-          <span class="font-bold tabular-nums" :class="getPnlColorClass(report.overview.realizedTradingPnlTwd)">
-            NT$ {{ formatSignedTwd(report.overview.realizedTradingPnlTwd) }}
+          <span class="block text-slate-500">
+            已實現損益<span class="text-[11px] text-slate-400">(匯兌損益/費用)</span>
+          </span>
+          <span
+            class="font-bold tabular-nums"
+            :class="getPnlColorClass(report.overview.realizedTradingPnlTwd + report.overview.realizedFxPnlTwd)"
+          >
+            NT$ {{ formatSignedTwd(report.overview.realizedTradingPnlTwd + report.overview.realizedFxPnlTwd) }}
+          </span>
+          <span class="text-[11px] text-slate-500 tabular-nums">
+            (NT$ {{ formatSignedTwd(report.overview.realizedFxPnlTwd) }}/NT$ {{ formatTwd(report.overview.totalFeesTwd) }})
           </span>
         </div>
         <div class="p-2 rounded-lg bg-slate-50">
@@ -911,13 +934,6 @@ onUnmounted(() => {
           <span class="font-bold tabular-nums" :class="getPnlColorClass(report.overview.dividendTwd)">
             NT$ {{ formatSignedTwd(report.overview.dividendTwd) }}
           </span>
-        </div>
-        <div class="p-2 rounded-lg bg-slate-50">
-          <span class="block text-slate-500">已實現匯差 / 費用</span>
-          <span class="font-bold tabular-nums" :class="getPnlColorClass(report.overview.realizedFxPnlTwd)">
-            {{ formatSignedTwd(report.overview.realizedFxPnlTwd) }}
-          </span>
-          <span class="text-slate-400 tabular-nums"> / -{{ formatTwd(report.overview.totalFeesTwd) }}</span>
         </div>
       </div>
 
