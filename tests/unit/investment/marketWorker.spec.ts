@@ -1645,4 +1645,493 @@ describe('投資市場資料 Worker 後端模組 (PR 5a 行為驗證)', () => {
       expect(harness.dailyPrices.some((p) => p.symbol === '2330')).toBe(true);
     });
   });
+
+  describe('5. GET /api/market/tw-symbols（免 Supabase 之台股名稱對照表）', () => {
+    const TWSE_OPENAPI_URL = 'https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL';
+    const TPEX_OPENAPI_URL = 'https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes';
+
+    it('不依賴 Supabase Secrets（空 env），且非 GET 請求（如 POST）回傳 HTTP 405', async () => {
+      const fetcher = vi.fn(async () => new Response('Should not fetch', { status: 500 }));
+      const req = new Request('https://example.com/api/market/tw-symbols', { method: 'POST' });
+
+      const res = await handleMarketRequest(req, {}, new URL(req.url), { fetcher });
+
+      expect(res.status).toBe(405);
+      expect(res.headers.get('Cache-Control')).toBe('no-store');
+      expect(fetcher).not.toHaveBeenCalled();
+    });
+
+    it('並行抓取 TWSE 與 TPEx 並去重（TWSE 優先）、推斷 tw_etf／tw_stock、剝離多餘欄位且標頭含 Cache-Control: public, max-age=3600', async () => {
+      const requestedUrls: string[] = [];
+      const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+        const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        requestedUrls.push(urlStr);
+
+        if (urlStr === TWSE_OPENAPI_URL) {
+          return new Response(
+            JSON.stringify([
+              {
+                Code: '9901',
+                Name: '測試科技',
+                ClosingPrice: '520.00',
+                TradeVolume: '123456',
+                Date: '1151201',
+                ExtraUpstreamCol: 'twse-should-strip',
+              },
+              {
+                Code: '00998',
+                Name: '測試高息',
+                ClosingPrice: '25.50',
+                Date: '1151201',
+                ExtraField: 'keep-twse-priority',
+              },
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+
+        if (urlStr === TPEX_OPENAPI_URL) {
+          return new Response(
+            JSON.stringify([
+              {
+                SecuritiesCompanyCode: '00998',
+                CompanyName: '測試高息（重複上櫃版）',
+                Close: '25.40',
+                TradingShares: '8888',
+              },
+              {
+                SecuritiesCompanyCode: '00999B',
+                CompanyName: '測試債券',
+                Close: '31.20',
+                Date: '1151201',
+                ExtraTpexField: 'tpex-should-strip',
+              },
+              {
+                SecuritiesCompanyCode: '9902',
+                CompanyName: '測試電子',
+                Close: '188.00',
+                Date: '1151201',
+              },
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+
+        return new Response('Not found', { status: 404 });
+      });
+
+      const req = new Request('https://example.com/api/market/tw-symbols', { method: 'GET' });
+      const res = await handleMarketRequest(req, {}, new URL(req.url), { fetcher });
+
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Cache-Control')).toBe('public, max-age=3600');
+      expect(requestedUrls).toContain(TWSE_OPENAPI_URL);
+      expect(requestedUrls).toContain(TPEX_OPENAPI_URL);
+
+      const json = (await res.json()) as {
+        items: Array<Record<string, unknown>>;
+        errors?: unknown[];
+      };
+      expect(Array.isArray(json.items)).toBe(true);
+      expect(json.items).toHaveLength(4);
+      expect(json.errors ?? []).toEqual([]);
+
+      const bySymbol = new Map(json.items.map((item) => [String(item.symbol), item]));
+      expect(bySymbol.get('9901')).toEqual({
+        symbol: '9901',
+        name: '測試科技',
+        assetType: 'tw_stock',
+        market: 'TWSE',
+      });
+      // 重複代碼 00998 應優先保留 TWSE 資料
+      expect(bySymbol.get('00998')).toEqual({
+        symbol: '00998',
+        name: '測試高息',
+        assetType: 'tw_etf',
+        market: 'TWSE',
+      });
+      expect(bySymbol.get('00999B')).toEqual({
+        symbol: '00999B',
+        name: '測試債券',
+        assetType: 'tw_etf',
+        market: 'TPEx',
+      });
+      expect(bySymbol.get('9902')).toEqual({
+        symbol: '9902',
+        name: '測試電子',
+        assetType: 'tw_stock',
+        market: 'TPEx',
+      });
+
+      // 驗證已完全剝離多餘上游欄位，只保留 { symbol, name, assetType, market }
+      for (const item of json.items) {
+        expect(Object.keys(item).sort()).toEqual(['assetType', 'market', 'name', 'symbol']);
+      }
+    });
+
+    it('單邊失敗（TPEx 500、TWSE 成功）時優雅降級回傳 200 與成功市場資料及 errors，且 Cache-Control 必須為 no-store', async () => {
+      const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+        const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (urlStr === TWSE_OPENAPI_URL) {
+          return new Response(
+            JSON.stringify([
+              { Code: '9901', Name: '測試科技', ClosingPrice: '520.00' },
+              { Code: '00998', Name: '測試高息', ClosingPrice: '25.50' },
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response('TPEx Upstream Error', { status: 500 });
+      });
+
+      const req = new Request('https://example.com/api/market/tw-symbols', { method: 'GET' });
+      const res = await handleMarketRequest(req, {}, new URL(req.url), { fetcher });
+
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Cache-Control')).toBe('no-store');
+
+      const json = (await res.json()) as {
+        items: Array<{ symbol: string; market: string }>;
+        errors: unknown[];
+      };
+      expect(json.items).toHaveLength(2);
+      expect(json.items.map((i) => i.symbol)).toEqual(['9901', '00998']);
+      expect(Array.isArray(json.errors)).toBe(true);
+      expect(json.errors.length).toBeGreaterThanOrEqual(1);
+    });
+
+    it('雙邊皆失敗或結果為空時回傳 502 與 Cache-Control: no-store（絕不快取空資料）', async () => {
+      // 情境 A：雙邊皆回傳 HTTP 500
+      const failFetcher = vi.fn(async () => new Response('Upstream Error', { status: 500 }));
+      const failReq = new Request('https://example.com/api/market/tw-symbols', { method: 'GET' });
+      const failRes = await handleMarketRequest(failReq, {}, new URL(failReq.url), {
+        fetcher: failFetcher,
+      });
+
+      expect(failRes.status).toBe(502);
+      expect(failRes.headers.get('Cache-Control')).toBe('no-store');
+
+      // 情境 B：雙邊皆回傳空陣列 []
+      const emptyFetcher = vi.fn(
+        async () => new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      );
+      const emptyReq = new Request('https://example.com/api/market/tw-symbols', { method: 'GET' });
+      const emptyRes = await handleMarketRequest(emptyReq, {}, new URL(emptyReq.url), {
+        fetcher: emptyFetcher,
+      });
+
+      expect(emptyRes.status).toBe(502);
+      expect(emptyRes.headers.get('Cache-Control')).toBe('no-store');
+    });
+  });
+
+  describe('6. POST /api/market/splits（免 Supabase 之去識別化歷史股票分割查詢）', () => {
+    it('不依賴 Supabase Secrets（空 env），且非 POST 請求（如 GET）回傳 HTTP 405', async () => {
+      const fetcher = vi.fn();
+      const req = new Request('https://example.com/api/market/splits', { method: 'GET' });
+
+      const res = await handleMarketRequest(req, {}, new URL(req.url), { fetcher });
+
+      expect(res.status).toBe(405);
+      expect(res.headers.get('Cache-Control')).toBe('no-store');
+      expect(fetcher).not.toHaveBeenCalled();
+    });
+
+    it('輸入驗證與 SSRF 防護：超過 20 檔回傳 400、超過 16KB 回傳 413/400、非法 symbol 回傳 400 不發 fetch、且不印出請求 symbols 至 console', async () => {
+      const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const fetcher = vi.fn();
+
+      // 1. 超過 20 檔不重複標的（21 檔合成標的）
+      const tooManySymbols = Array.from({ length: 21 }, (_, idx) => ({
+        symbol: `99${String(idx + 1).padStart(2, '0')}`,
+        market: 'TWSE',
+      }));
+      const tooManyRes = await handleMarketRequest(
+        new Request('https://example.com/api/market/splits', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ symbols: tooManySymbols }),
+        }),
+        {},
+        new URL('https://example.com/api/market/splits'),
+        { fetcher }
+      );
+      expect(tooManyRes.status).toBe(400);
+      expect(fetcher).not.toHaveBeenCalled();
+
+      // 2. 請求體超過 16 KB（> 16384 bytes）
+      const oversizedPadding = 'X'.repeat(17000);
+      const oversizedRes = await handleMarketRequest(
+        new Request('https://example.com/api/market/splits', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            symbols: [{ symbol: '9901', market: 'TWSE' }],
+            extraPadding: oversizedPadding,
+          }),
+        }),
+        {},
+        new URL('https://example.com/api/market/splits'),
+        { fetcher }
+      );
+      expect([400, 413]).toContain(oversizedRes.status);
+      expect(fetcher).not.toHaveBeenCalled();
+
+      // 3. 非法 symbol 字元（SSRF / Path Traversal / Query / Hash 注入）
+      const invalidSymbols = ['../secret', '9901?foo=1', '9901#hash', 'bad/path'];
+      for (const badSymbol of invalidSymbols) {
+        const badRes = await handleMarketRequest(
+          new Request('https://example.com/api/market/splits', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ symbols: [{ symbol: badSymbol }] }),
+          }),
+          {},
+          new URL('https://example.com/api/market/splits'),
+          { fetcher }
+        );
+        expect(badRes.status).toBe(400);
+        expect(fetcher).not.toHaveBeenCalled();
+      }
+
+      // 4. 上游失敗時亦不可將請求 symbols 或請求本文印至 console
+      const failingFetcher = vi.fn(async () => {
+        throw new Error('Yahoo Finance upstream failure');
+      });
+      await handleMarketRequest(
+        new Request('https://example.com/api/market/splits', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            symbols: [{ symbol: '9901', market: 'TWSE' }],
+            privateMarker: 'PRIVATE_REQ_BODY_9901',
+          }),
+        }),
+        {},
+        new URL('https://example.com/api/market/splits'),
+        { fetcher: failingFetcher }
+      );
+
+      const allConsoleOutput = [
+        ...errSpy.mock.calls.flat(),
+        ...logSpy.mock.calls.flat(),
+        ...warnSpy.mock.calls.flat(),
+      ]
+        .map((v) => String(v))
+        .join('\n');
+
+      expect(allConsoleOutput).not.toContain('9901');
+      expect(allConsoleOutput).not.toContain('9921');
+      expect(allConsoleOutput).not.toContain('../secret');
+      expect(allConsoleOutput).not.toContain('9901?foo=1');
+      expect(allConsoleOutput).not.toContain('PRIVATE_REQ_BODY_9901');
+    });
+
+    it('隱私去識別化：無論請求是否附帶多餘欄位，Yahoo Finance Chart API URL 固定為 range=max&interval=1mo&events=split 且不含 period1/period2', async () => {
+      const calledUrls: string[] = [];
+      const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+        const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        calledUrls.push(urlStr);
+        return new Response(
+          JSON.stringify({
+            chart: {
+              result: [{ meta: { symbol: '9901.TW' }, events: { splits: {} } }],
+              error: null,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      });
+
+      const req = new Request('https://example.com/api/market/splits', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbols: [{ symbol: '9901', market: 'TWSE', buyDate: '2021-03-15', shares: 300 }],
+          startDate: '2021-03-15',
+          endDate: '2026-12-01',
+          period1: 1615766400,
+          period2: 1796083200,
+        }),
+      });
+
+      const res = await handleMarketRequest(req, {}, new URL(req.url), { fetcher });
+      expect(res.status).toBe(200);
+      expect(calledUrls).toEqual([
+        'https://query1.finance.yahoo.com/v8/finance/chart/9901.TW?range=max&interval=1mo&events=split',
+      ]);
+      for (const u of calledUrls) {
+        expect(u).not.toContain('period1');
+        expect(u).not.toContain('period2');
+        expect(u).toContain('interval=1mo');
+      }
+    });
+
+    it('market 提示優化與退回機制：TWSE 僅查 .TW、TPEx 僅查 .TWO、無 market 台股先 .TW 查無退回 .TWO、美股不加 .TW', async () => {
+      const calledUrls: string[] = [];
+      const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+        const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        calledUrls.push(urlStr);
+
+        // 9903.TW 模擬查無資料，觸發退回 9903.TWO
+        if (urlStr.includes('/9903.TW?')) {
+          return new Response(
+            JSON.stringify({ chart: { result: null, error: { description: 'Not found' } } }),
+            { status: 404, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+
+        return new Response(
+          JSON.stringify({
+            chart: {
+              result: [{ meta: { symbol: 'MOCK' }, events: { splits: {} } }],
+              error: null,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      });
+
+      const req = new Request('https://example.com/api/market/splits', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbols: [
+            { symbol: '9901', market: 'TWSE' },
+            { symbol: '9902', market: 'TPEx' },
+            { symbol: '9903' },
+            { symbol: 'TESTUS' },
+          ],
+        }),
+      });
+
+      const res = await handleMarketRequest(req, {}, new URL(req.url), { fetcher });
+      expect(res.status).toBe(200);
+
+      // 9901 指定 TWSE -> 僅查 9901.TW
+      expect(calledUrls).toContain(
+        'https://query1.finance.yahoo.com/v8/finance/chart/9901.TW?range=max&interval=1mo&events=split'
+      );
+      expect(calledUrls.some((u) => u.includes('/9901.TWO?'))).toBe(false);
+
+      // 9902 指定 TPEx -> 僅查 9902.TWO
+      expect(calledUrls).toContain(
+        'https://query1.finance.yahoo.com/v8/finance/chart/9902.TWO?range=max&interval=1mo&events=split'
+      );
+      expect(calledUrls.some((u) => u.includes('/9902.TW?'))).toBe(false);
+
+      // 9903 無 market -> 先試 9903.TW 再退回 9903.TWO
+      const idx9903Tw = calledUrls.indexOf(
+        'https://query1.finance.yahoo.com/v8/finance/chart/9903.TW?range=max&interval=1mo&events=split'
+      );
+      const idx9903Two = calledUrls.indexOf(
+        'https://query1.finance.yahoo.com/v8/finance/chart/9903.TWO?range=max&interval=1mo&events=split'
+      );
+      expect(idx9903Tw).toBeGreaterThanOrEqual(0);
+      expect(idx9903Two).toBeGreaterThan(idx9903Tw);
+
+      // TESTUS 美股 -> 直接查 TESTUS，不加 .TW / .TWO
+      expect(calledUrls).toContain(
+        'https://query1.finance.yahoo.com/v8/finance/chart/TESTUS?range=max&interval=1mo&events=split'
+      );
+      expect(calledUrls.some((u) => u.includes('TESTUS.TW'))).toBe(false);
+    });
+
+    it('正確解析 events.splits（split／reverse_split、台北時區 YYYY-MM-DD 與過濾 1:1 或 <= 0 無效事件）', async () => {
+      const fetcher = vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            chart: {
+              result: [
+                {
+                  meta: { symbol: '9901.TW' },
+                  events: {
+                    splits: {
+                      // 1693497600 = 2023-08-31T16:00:00Z = 2023-09-01 00:00:00 (Asia/Taipei)
+                      '1693497600': {
+                        date: 1693497600,
+                        numerator: 4,
+                        denominator: 1,
+                        splitRatio: '4:1',
+                      },
+                      // 1725120000 = 2024-08-31T16:00:00Z = 2024-09-01 00:00:00 (Asia/Taipei)
+                      '1725120000': {
+                        date: 1725120000,
+                        numerator: 1,
+                        denominator: 5,
+                        splitRatio: '1:5',
+                      },
+                      // 無效事件：1:1 (numerator === denominator)
+                      '1704067200': {
+                        date: 1704067200,
+                        numerator: 1,
+                        denominator: 1,
+                        splitRatio: '1:1',
+                      },
+                      // 無效事件：numerator <= 0
+                      '1706745600': {
+                        date: 1706745600,
+                        numerator: 0,
+                        denominator: 2,
+                      },
+                      // 無效事件：denominator <= 0
+                      '1709251200': {
+                        date: 1709251200,
+                        numerator: 2,
+                        denominator: -1,
+                      },
+                    },
+                  },
+                },
+              ],
+              error: null,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+
+      const req = new Request('https://example.com/api/market/splits', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbols: [{ symbol: '9901', market: 'TWSE' }],
+        }),
+      });
+
+      const res = await handleMarketRequest(req, {}, new URL(req.url), { fetcher });
+      expect(res.status).toBe(200);
+
+      const json = (await res.json()) as {
+        splits: Array<{
+          symbol: string;
+          date: string;
+          actionKind: string;
+          ratioNumerator: number;
+          ratioDenominator: number;
+        }>;
+      };
+
+      expect(Array.isArray(json.splits)).toBe(true);
+      expect(json.splits).toHaveLength(2);
+      expect(json.splits).toEqual([
+        {
+          symbol: '9901',
+          date: '2023-09-01',
+          actionKind: 'split',
+          ratioNumerator: 4,
+          ratioDenominator: 1,
+        },
+        {
+          symbol: '9901',
+          date: '2024-09-01',
+          actionKind: 'reverse_split',
+          ratioNumerator: 1,
+          ratioDenominator: 5,
+        },
+      ]);
+    });
+  });
 });

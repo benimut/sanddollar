@@ -6,7 +6,9 @@
  * 1. syncHeldMarketQuotes：自本機投資帳務提取目前持有標的與外幣，呼叫 POST /api/market/quotes 同步最新報價與匯率並寫入本機快照。
  * 2. fetchMarketHistory：呼叫 POST /api/market/history 補抓區間歷史收盤價與匯率並寫入本機快照。
  * 3. fetchTrackedAssets / updateTrackedAsset：查詢與調整 Cloudflare + Supabase 自動排程追蹤清單設定（僅支援 isActive 與 providerHint 切換）。
- * 4. 複用 cloudflareApi.ts 分級錯誤分類，於離線、未登入、HTTP 429 免費額度上限或伺服器異常時優雅降級，絕不拋出未捕捉例外阻斷主流程。
+ * 4. fetchTwSymbolDirectory / clearTwSymbolDirectoryCache：查詢與快取免 Supabase 之台股名稱對照表。
+ * 5. fetchMarketSplits：去識別化歷史股票分割查詢（自動分批每批最多 20 檔）。
+ * 6. 複用 cloudflareApi.ts 分級錯誤分類，於離線、未登入、HTTP 429 免費額度上限或伺服器異常時優雅降級，絕不拋出未捕捉例外阻斷主流程。
  */
 
 import {
@@ -816,6 +818,225 @@ export async function forceFullMarketBackup(
     syncedPricesCount: backupRes.data.prices?.length ?? 0,
     syncedFxCount: backupRes.data.fx?.length ?? 0,
     syncedTrackedCount: backupRes.data.trackedAssets?.length ?? 0,
+  };
+}
+
+/** 台股名稱對照表單一掛牌條目 */
+export interface TwSymbolDirectoryItem {
+  symbol: string;
+  name: string;
+  assetType: 'tw_stock' | 'tw_etf';
+  market: 'TWSE' | 'TPEx';
+}
+
+/** fetchTwSymbolDirectory 呼叫選項 */
+export interface FetchTwSymbolDirectoryOptions {
+  /** 是否強制略過 session 記憶體快取重新抓取 */
+  forceRefresh?: boolean;
+  /** 選填 fetch 實作（供測試注入） */
+  fetcher?: typeof fetch;
+}
+
+/** fetchTwSymbolDirectory 回傳結果 */
+export interface FetchTwSymbolDirectoryResult {
+  ok: boolean;
+  statusKind: MarketApiStatusKind;
+  message: string;
+  items: TwSymbolDirectoryItem[];
+  errors: string[];
+}
+
+/** 歷史股票分割查詢之去識別化標的輸入 */
+export interface SplitLookupAssetInput {
+  symbol: string;
+  market?: 'TWSE' | 'TPEx';
+  assetType?: InvestmentAssetType;
+}
+
+/** 單筆股票分割／反分割事件 DTO */
+export interface MarketSplitEventDto {
+  symbol: string;
+  date: string;
+  actionKind: 'split' | 'reverse_split';
+  ratioNumerator: number;
+  ratioDenominator: number;
+}
+
+/** fetchMarketSplits 呼叫選項 */
+export interface FetchMarketSplitsOptions {
+  /** 欲查詢之去識別化標的清單 */
+  symbols?: SplitLookupAssetInput[];
+  /** 欲查詢之去識別化標的清單（別名，與 symbols 合併去重） */
+  assets?: SplitLookupAssetInput[];
+  /** 選填 fetch 實作（供測試注入） */
+  fetcher?: typeof fetch;
+}
+
+/** fetchMarketSplits 回傳結果 */
+export interface FetchMarketSplitsResult {
+  ok: boolean;
+  statusKind: MarketApiStatusKind;
+  message: string;
+  splits: MarketSplitEventDto[];
+  errors: Array<{ symbol: string; error: string }>;
+}
+
+/** /api/market/splits 單批請求標的數量上限 */
+const MARKET_SPLITS_BATCH_SIZE = 20;
+
+/** 台股名稱對照表之 session 記憶體快取 */
+let twSymbolDirectorySessionCache: {
+  items: TwSymbolDirectoryItem[];
+  errors: string[];
+} | null = null;
+
+/**
+ * 清除台股名稱對照表之 session 記憶體快取（供手動重新整理或測試重置使用）
+ */
+export function clearTwSymbolDirectoryCache(): void {
+  twSymbolDirectorySessionCache = null;
+}
+
+/**
+ * 查詢免 Supabase 之台股名稱對照表（GET /api/market/tw-symbols），具備 session 記憶體快取與離線優雅降級。
+ */
+export async function fetchTwSymbolDirectory(
+  options: FetchTwSymbolDirectoryOptions = {},
+): Promise<FetchTwSymbolDirectoryResult> {
+  if (!options.forceRefresh && twSymbolDirectorySessionCache !== null) {
+    return {
+      ok: true,
+      statusKind: 'ok',
+      message: '',
+      items: twSymbolDirectorySessionCache.items,
+      errors: twSymbolDirectorySessionCache.errors,
+    };
+  }
+
+  const res = await requestMarketJson<{
+    items?: TwSymbolDirectoryItem[];
+    errors?: string[];
+  }>('/api/market/tw-symbols', {
+    method: 'GET',
+    fetcher: options.fetcher,
+  });
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      statusKind: res.statusKind,
+      message: res.message,
+      items: [],
+      errors: [],
+    };
+  }
+
+  const items = Array.isArray(res.data?.items)
+    ? res.data.items.filter(
+        (item): item is TwSymbolDirectoryItem =>
+          Boolean(item) &&
+          typeof item.symbol === 'string' &&
+          typeof item.name === 'string' &&
+          (item.assetType === 'tw_stock' || item.assetType === 'tw_etf') &&
+          (item.market === 'TWSE' || item.market === 'TPEx'),
+      )
+    : [];
+  const errors = Array.isArray(res.data?.errors)
+    ? res.data.errors.filter((e): e is string => typeof e === 'string')
+    : [];
+
+  if (items.length > 0 && errors.length === 0) {
+    twSymbolDirectorySessionCache = { items, errors };
+  }
+
+  return {
+    ok: true,
+    statusKind: 'ok',
+    message: '',
+    items,
+    errors,
+  };
+}
+
+/**
+ * 查詢去識別化歷史股票分割事件（POST /api/market/splits）：
+ * - 自動依 symbol 去重並僅送出白名單欄位（不含個人買賣日期或股數）。
+ * - 超過 20 檔時自動切分為每批最多 20 檔循序查詢並合併結果。
+ * - 離線、未授權或伺服器錯誤時安全降級而不拋出例外。
+ */
+export async function fetchMarketSplits(
+  options: FetchMarketSplitsOptions,
+): Promise<FetchMarketSplitsResult> {
+  const combinedInputs = [...(options.assets ?? []), ...(options.symbols ?? [])];
+  const dedupedMap = new Map<string, SplitLookupAssetInput>();
+
+  for (const item of combinedInputs) {
+    if (!item || typeof item.symbol !== 'string') continue;
+    const symbol = item.symbol.trim();
+    if (!symbol) continue;
+
+    const key = symbol.toUpperCase();
+    const existing = dedupedMap.get(key);
+    const market =
+      item.market === 'TWSE' || item.market === 'TPEx' ? item.market : existing?.market;
+    const assetType = item.assetType ?? existing?.assetType;
+
+    dedupedMap.set(key, {
+      symbol: existing?.symbol ?? symbol,
+      ...(market ? { market } : {}),
+      ...(assetType ? { assetType } : {}),
+    });
+  }
+
+  const dedupedAssets = Array.from(dedupedMap.values());
+  if (dedupedAssets.length === 0) {
+    return {
+      ok: true,
+      statusKind: 'ok',
+      message: '',
+      splits: [],
+      errors: [],
+    };
+  }
+
+  const allSplits: MarketSplitEventDto[] = [];
+  const allErrors: Array<{ symbol: string; error: string }> = [];
+
+  for (let i = 0; i < dedupedAssets.length; i += MARKET_SPLITS_BATCH_SIZE) {
+    const batch = dedupedAssets.slice(i, i + MARKET_SPLITS_BATCH_SIZE);
+    const res = await requestMarketJson<{
+      splits?: MarketSplitEventDto[];
+      errors?: Array<{ symbol: string; error: string }>;
+    }>('/api/market/splits', {
+      method: 'POST',
+      body: { symbols: batch },
+      fetcher: options.fetcher,
+    });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        statusKind: res.statusKind,
+        message: res.message,
+        splits: allSplits,
+        errors: allErrors,
+      };
+    }
+
+    if (Array.isArray(res.data?.splits)) {
+      allSplits.push(...res.data.splits);
+    }
+    if (Array.isArray(res.data?.errors)) {
+      allErrors.push(...res.data.errors);
+    }
+  }
+
+  return {
+    ok: true,
+    statusKind: 'ok',
+    message: '',
+    splits: allSplits,
+    errors: allErrors,
   };
 }
 

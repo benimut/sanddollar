@@ -7,6 +7,8 @@
  * 2. fetchMarketHistory：查詢歷史收盤價與匯率並寫入本機快照，離線／失敗時安全降級。
  * 3. fetchTrackedAssets：取得公開行情追蹤清單，未認證／限流／伺服器異常時優雅降級。
  * 4. updateTrackedAsset：更新單一標的追蹤開關與資料來源模式，並驗證錯誤降級行為。
+ * 5. fetchTwSymbolDirectory / clearTwSymbolDirectoryCache：台股名稱對照表查詢與 session 記憶體快取。
+ * 6. fetchMarketSplits：去識別化歷史股票分割查詢、自動分批（每批最多 20 檔）與優雅降級。
  */
 
 import 'fake-indexeddb/auto';
@@ -26,6 +28,9 @@ import {
   fetchMarketHistory,
   fetchTrackedAssets,
   updateTrackedAsset,
+  fetchTwSymbolDirectory,
+  clearTwSymbolDirectoryCache,
+  fetchMarketSplits,
 } from '@/investment/utils/marketApi';
 
 /** 建立 JSON 模擬回應 */
@@ -612,6 +617,223 @@ describe('公開行情與匯率用戶端服務 (marketApi)', () => {
       );
       expect(throwRes.ok).toBe(false);
       expect(throwRes.message).toBeTruthy();
+    });
+  });
+
+  describe('fetchTwSymbolDirectory & clearTwSymbolDirectoryCache 台股名稱對照表查詢', () => {
+    beforeEach(() => {
+      clearTwSymbolDirectoryCache();
+    });
+
+    afterEach(() => {
+      clearTwSymbolDirectoryCache();
+    });
+
+    it('呼叫 GET /api/market/tw-symbols 回傳標準結果，第二次命中快取，clearTwSymbolDirectoryCache 或 forceRefresh 後才重新請求', async () => {
+      const syntheticItems = [
+        { symbol: '9901', name: '測試科技', assetType: 'tw_stock', market: 'TWSE' },
+        { symbol: '00998', name: '測試高息', assetType: 'tw_etf', market: 'TWSE' },
+        { symbol: '00999B', name: '測試債券', assetType: 'tw_etf', market: 'TPEx' },
+        { symbol: '9902', name: '測試電子', assetType: 'tw_stock', market: 'TPEx' },
+      ];
+
+      const capturedRequests: Array<{ url: string; method: string }> = [];
+      const mockFetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        capturedRequests.push({
+          url: typeof input === 'string' ? input : input.toString(),
+          method: init?.method ?? 'GET',
+        });
+        return createJsonResponse({
+          items: syntheticItems,
+          errors: [],
+        });
+      });
+
+      // 首次查詢：應發出 GET /api/market/tw-symbols
+      const firstRes = await fetchTwSymbolDirectory({
+        fetcher: mockFetcher as unknown as typeof fetch,
+      });
+      expect(firstRes.ok).toBe(true);
+      expect(firstRes.statusKind).toBe('ok');
+      expect(firstRes.items).toEqual(syntheticItems);
+      expect(firstRes.errors).toEqual([]);
+      expect(mockFetcher).toHaveBeenCalledTimes(1);
+      expect(capturedRequests[0]).toEqual({ url: '/api/market/tw-symbols', method: 'GET' });
+
+      // 第二次查詢：應命中 session 記憶體快取，不重複 fetch
+      const cachedRes = await fetchTwSymbolDirectory({
+        fetcher: mockFetcher as unknown as typeof fetch,
+      });
+      expect(cachedRes.ok).toBe(true);
+      expect(cachedRes.statusKind).toBe('ok');
+      expect(cachedRes.items).toEqual(syntheticItems);
+      expect(mockFetcher).toHaveBeenCalledTimes(1);
+
+      // 清除快取後再查詢：應重新請求
+      clearTwSymbolDirectoryCache();
+      const afterClearRes = await fetchTwSymbolDirectory({
+        fetcher: mockFetcher as unknown as typeof fetch,
+      });
+      expect(afterClearRes.ok).toBe(true);
+      expect(mockFetcher).toHaveBeenCalledTimes(2);
+
+      // forceRefresh: true：應略過快取並重新請求
+      const forceRes = await fetchTwSymbolDirectory({
+        forceRefresh: true,
+        fetcher: mockFetcher as unknown as typeof fetch,
+      });
+      expect(forceRes.ok).toBe(true);
+      expect(mockFetcher).toHaveBeenCalledTimes(3);
+    });
+
+    it('離線（navigator.onLine = false）或 HTTP 401／500 時安全回傳 { ok: false, statusKind, items: [] } 不拋例外', async () => {
+      // 1. 離線狀態
+      vi.stubGlobal('navigator', { onLine: false });
+      const offlineFetcher = vi.fn();
+      const offlineRes = await fetchTwSymbolDirectory({
+        fetcher: offlineFetcher as unknown as typeof fetch,
+      });
+      expect(offlineRes.ok).toBe(false);
+      expect(offlineRes.statusKind).toBe('offline');
+      expect(offlineRes.items).toEqual([]);
+      expect(offlineFetcher).not.toHaveBeenCalled();
+
+      // 2. HTTP 401 未授權
+      vi.stubGlobal('navigator', { onLine: true });
+      const unauthFetcher = vi.fn(async () => createJsonResponse({ error: 'Unauthorized' }, 401));
+      const unauthRes = await fetchTwSymbolDirectory({
+        fetcher: unauthFetcher as unknown as typeof fetch,
+      });
+      expect(unauthRes.ok).toBe(false);
+      expect(unauthRes.statusKind).toBe('auth_required');
+      expect(unauthRes.items).toEqual([]);
+
+      // 3. HTTP 500 伺服器錯誤
+      const serverErrFetcher = vi.fn(async () => createJsonResponse({ error: 'Server Error' }, 500));
+      const serverErrRes = await fetchTwSymbolDirectory({
+        fetcher: serverErrFetcher as unknown as typeof fetch,
+      });
+      expect(serverErrRes.ok).toBe(false);
+      expect(serverErrRes.statusKind).toBe('server_error');
+      expect(serverErrRes.items).toEqual([]);
+    });
+  });
+
+  describe('fetchMarketSplits 去識別化歷史股票分割查詢', () => {
+    it('傳入超過 20 檔標的（25 檔去重後標的）時，應自動拆分成兩批（20 + 5）呼叫 POST /api/market/splits 並合併所有 splits', async () => {
+      // 建立 26 筆輸入（含 1 筆重複 9901），去重後共 25 檔合成標的
+      const symbolsInput = [
+        ...Array.from({ length: 25 }, (_, idx) => ({
+          symbol: `99${String(idx + 1).padStart(2, '0')}`,
+          market: idx % 2 === 0 ? ('TWSE' as const) : ('TPEx' as const),
+        })),
+        { symbol: '9901', market: 'TWSE' as const },
+      ];
+
+      const batchSizes: number[] = [];
+      const capturedUrls: string[] = [];
+      const capturedMethods: string[] = [];
+
+      const mockFetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        capturedUrls.push(typeof input === 'string' ? input : input.toString());
+        capturedMethods.push(init?.method ?? 'GET');
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          symbols: Array<{ symbol: string; market?: string }>;
+        };
+        batchSizes.push(body.symbols.length);
+
+        if (batchSizes.length === 1) {
+          return createJsonResponse({
+            splits: [
+              {
+                symbol: '9901',
+                date: '2023-09-01',
+                actionKind: 'split',
+                ratioNumerator: 4,
+                ratioDenominator: 1,
+              },
+            ],
+            errors: [],
+          });
+        }
+
+        return createJsonResponse({
+          splits: [
+            {
+              symbol: '9925',
+              date: '2024-09-01',
+              actionKind: 'reverse_split',
+              ratioNumerator: 1,
+              ratioDenominator: 5,
+            },
+          ],
+          errors: [],
+        });
+      });
+
+      const result = await fetchMarketSplits({
+        symbols: symbolsInput,
+        fetcher: mockFetcher as unknown as typeof fetch,
+      });
+
+      expect(mockFetcher).toHaveBeenCalledTimes(2);
+      expect(capturedUrls).toEqual(['/api/market/splits', '/api/market/splits']);
+      expect(capturedMethods).toEqual(['POST', 'POST']);
+      expect(batchSizes).toEqual([20, 5]);
+
+      expect(result.ok).toBe(true);
+      expect(result.statusKind).toBe('ok');
+      expect(result.splits).toEqual([
+        {
+          symbol: '9901',
+          date: '2023-09-01',
+          actionKind: 'split',
+          ratioNumerator: 4,
+          ratioDenominator: 1,
+        },
+        {
+          symbol: '9925',
+          date: '2024-09-01',
+          actionKind: 'reverse_split',
+          ratioNumerator: 1,
+          ratioDenominator: 5,
+        },
+      ]);
+    });
+
+    it('離線或遭遇 HTTP 401／429／500 時安全降級回傳 { ok: false, statusKind, splits: [] } 不拋例外', async () => {
+      const sampleSymbols = [{ symbol: '9901', market: 'TWSE' as const }];
+
+      // 1. 離線狀態
+      vi.stubGlobal('navigator', { onLine: false });
+      const offlineFetcher = vi.fn();
+      const offlineRes = await fetchMarketSplits({
+        symbols: sampleSymbols,
+        fetcher: offlineFetcher as unknown as typeof fetch,
+      });
+      expect(offlineRes.ok).toBe(false);
+      expect(offlineRes.statusKind).toBe('offline');
+      expect(offlineRes.splits).toEqual([]);
+      expect(offlineFetcher).not.toHaveBeenCalled();
+
+      // 2. HTTP 401 / 429 / 500
+      vi.stubGlobal('navigator', { onLine: true });
+      const errorCases: Array<{ status: number; expectedKind: 'auth_required' | 'rate_limited' | 'server_error' }> = [
+        { status: 401, expectedKind: 'auth_required' },
+        { status: 429, expectedKind: 'rate_limited' },
+        { status: 500, expectedKind: 'server_error' },
+      ];
+
+      for (const { status, expectedKind } of errorCases) {
+        const errFetcher = vi.fn(async () => createJsonResponse({ error: `HTTP ${status}` }, status));
+        const res = await fetchMarketSplits({
+          symbols: sampleSymbols,
+          fetcher: errFetcher as unknown as typeof fetch,
+        });
+        expect(res.ok).toBe(false);
+        expect(res.statusKind).toBe(expectedKind);
+        expect(res.splits).toEqual([]);
+      }
     });
   });
 });
