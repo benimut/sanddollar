@@ -7,7 +7,7 @@
  * 1. 投資帳戶管理：內建新增、編輯與刪除帳戶表單（受 ledgerEngine 全時間序與 ACCOUNT_IN_USE 保護）。
  * 2. 券商／標準 CSV 交易匯入：開啟 3 步驟匯入精靈視窗。
  * 3. 獨立投資 JSON 備份與合併預覽還原：僅支援安全合併確認視窗，不提供直接覆寫選項；另支援交易明細與已實現損益 CSV 匯出。
- * 4. 盈虧配色偏好：直接讀寫 localStorage（鍵：sanddollar_inv_pnl_scheme）切換紅漲綠跌／綠漲紅跌。
+ * 4. 盈虧配色偏好：直接讀寫 localStorage（鍵：sanddollar_inv_pnl_scheme）切換綠賺紅賠（預設 'green_up'）／紅賺綠賠（'red_up'），並相容舊值 'intl'／'tw'。
  * 5. 快取與危險操作區：清除本機行情快取（保留帳戶與事件）及二次防呆確認清空投資資料庫（絕不觸碰日常記帳庫）。
  */
 
@@ -35,7 +35,8 @@ import InvestmentImportWizardModal from './InvestmentImportWizardModal.vue';
 
 /** 盈虧色系偏好 localStorage 儲存鍵 */
 const PNL_SCHEME_STORAGE_KEY = 'sanddollar_inv_pnl_scheme';
-type PnlScheme = 'tw' | 'intl';
+/** 盈虧色系偏好型別（對齊 useInvestmentPreferences：'green_up' 綠賺紅賠 | 'red_up' 紅賺綠賠） */
+type PnlScheme = 'green_up' | 'red_up';
 
 /** 投資帳戶清單 */
 const accounts = ref<InvestmentAccount[]>([]);
@@ -79,8 +80,8 @@ const isBackupImporting = ref(false);
 const backupFeedback = ref<{ type: 'success' | 'error'; message: string } | null>(null);
 const backupFileInputRef = ref<HTMLInputElement | null>(null);
 
-/** 盈虧色系偏好：'tw' 紅漲綠跌 | 'intl' 綠漲紅跌 */
-const pnlScheme = ref<PnlScheme>('tw');
+/** 盈虧色系偏好：預設 'green_up' 綠賺紅賠 | 'red_up' 紅賺綠賠 */
+const pnlScheme = ref<PnlScheme>('green_up');
 
 /** 行情快取清除回饋 */
 const cacheFeedback = ref('');
@@ -126,13 +127,16 @@ async function loadInvestmentOverview() {
   snapshotCount.value = priceCnt + fxCnt;
 }
 
-/** 自 localStorage 讀取盈虧色系偏好 */
+/**
+ * 自 localStorage 讀取盈虧色系偏好
+ * 相容舊版鍵值：若讀取到 'tw' 或 'red_up' 視為紅賺綠賠（'red_up'），否則一律為綠賺紅賠（'green_up'）
+ */
 function loadPnlSchemePreference() {
   try {
     const saved = window.localStorage.getItem(PNL_SCHEME_STORAGE_KEY);
-    pnlScheme.value = saved === 'intl' ? 'intl' : 'tw';
+    pnlScheme.value = saved === 'tw' || saved === 'red_up' ? 'red_up' : 'green_up';
   } catch {
-    pnlScheme.value = 'tw';
+    pnlScheme.value = 'green_up';
   }
 }
 
@@ -744,29 +748,31 @@ onMounted(async () => {
       <div class="grid grid-cols-2 gap-2">
         <button
           type="button"
-          data-testid="pnl-scheme-tw"
+          data-testid="pnl-scheme-green-up"
+          :aria-pressed="pnlScheme === 'green_up'"
           class="rounded-xl border px-3 py-2.5 text-xs font-bold transition-colors"
           :class="
-            pnlScheme === 'tw'
+            pnlScheme === 'green_up'
               ? 'border-teal-600 bg-teal-50 text-teal-800'
               : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
           "
-          @click="setPnlScheme('tw')"
+          @click="setPnlScheme('green_up')"
         >
-          台股習慣（紅漲綠跌）
+          綠賺紅賠（國際習慣）
         </button>
         <button
           type="button"
-          data-testid="pnl-scheme-intl"
+          data-testid="pnl-scheme-red-up"
+          :aria-pressed="pnlScheme === 'red_up'"
           class="rounded-xl border px-3 py-2.5 text-xs font-bold transition-colors"
           :class="
-            pnlScheme === 'intl'
+            pnlScheme === 'red_up'
               ? 'border-teal-600 bg-teal-50 text-teal-800'
               : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
           "
-          @click="setPnlScheme('intl')"
+          @click="setPnlScheme('red_up')"
         >
-          國際習慣（綠漲紅跌）
+          紅賺綠賠（台股習慣）
         </button>
       </div>
     </section>

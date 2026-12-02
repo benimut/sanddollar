@@ -570,6 +570,13 @@ onMounted(async () => {
                         </template>
                       </div>
                       <div class="flex items-center gap-2 shrink-0">
+                        <!-- 賣出交易預設採先進先出（FIFO）批次成本配對 -->
+                        <span
+                          v-if="row.event?.type === 'sell'"
+                          class="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700"
+                        >
+                          FIFO 預設配對
+                        </span>
                         <span
                           v-if="row.errors.length > 0"
                           class="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700"

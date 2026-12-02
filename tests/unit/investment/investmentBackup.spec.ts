@@ -1059,49 +1059,130 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       );
     });
 
-    it('盈虧配色切換應更新 localStorage (sanddollar_inv_pnl_scheme) 並於重掛載後持久化', async () => {
+    it('空白初始狀態預設選取綠賺紅賠，切換紅賺綠賠／綠賺紅賠應更新 localStorage (sanddollar_inv_pnl_scheme) 並於重掛載後維持狀態', async () => {
+      /** 輔助：判斷選項控制項在 UI 上是否呈現選取狀態 */
+      const isSchemeSelected = (el: HTMLElement): boolean => {
+        if (el instanceof HTMLInputElement && (el.type === 'radio' || el.type === 'checkbox')) {
+          return el.checked;
+        }
+        if (el.getAttribute('aria-pressed') === 'true') return true;
+        if (el.getAttribute('aria-pressed') === 'false') return false;
+        if (el.getAttribute('aria-checked') === 'true') return true;
+        if (el.getAttribute('aria-checked') === 'false') return false;
+        if (el.getAttribute('data-selected') === 'true') return true;
+        const cls = el.className || '';
+        return (
+          cls.includes('border-teal-600') ||
+          cls.includes('bg-teal-50') ||
+          cls.includes('border-emerald-') ||
+          cls.includes('bg-emerald-') ||
+          cls.includes('border-rose-') ||
+          cls.includes('bg-rose-')
+        );
+      };
+
+      /** 輔助：尋找盈虧配色選項控制項 */
+      const findSchemeControl = (
+        container: HTMLElement,
+        selectors: string[],
+        textPatterns: RegExp[],
+      ): HTMLElement | undefined => {
+        for (const sel of selectors) {
+          const found = container.querySelector(sel) as HTMLElement | null;
+          if (found) return found;
+        }
+        return Array.from(container.querySelectorAll('button, label')).find((el) =>
+          textPatterns.some((pattern) => pattern.test(el.textContent ?? '')),
+        ) as HTMLElement | undefined;
+      };
+
+      const findGreenUpControl = (container: HTMLElement) =>
+        findSchemeControl(
+          container,
+          [
+            '[data-testid="pnl-scheme-green-up"]',
+            '[data-testid="pnl-scheme-intl"]',
+            'input[value="green_up"]',
+            'input[value="intl"]',
+            'input[value="global"]',
+          ],
+          [/綠賺紅賠/, /綠漲紅跌/],
+        );
+
+      const findRedUpControl = (container: HTMLElement) =>
+        findSchemeControl(
+          container,
+          [
+            '[data-testid="pnl-scheme-red-up"]',
+            '[data-testid="pnl-scheme-tw"]',
+            'input[value="red_up"]',
+            'input[value="tw"]',
+          ],
+          [/紅賺綠賠/, /紅漲綠跌/],
+        );
+
+      // 1. 空白初始狀態（未設定 localStorage）掛載元件：預設應選取「綠賺紅賠」，而非台股「紅漲綠跌」
+      window.localStorage.removeItem('sanddollar_inv_pnl_scheme');
       const mount1 = mountSettingsView();
       activeCleanups.push(mount1.cleanup);
       await flushAsync(60);
 
-      // 切換為國際「綠漲紅跌」
-      const intlBtnOrInput = (mount1.container.querySelector('[data-testid="pnl-scheme-intl"]') ||
-        mount1.container.querySelector('input[value="intl"]') ||
-        mount1.container.querySelector('input[value="global"]') ||
-        Array.from(mount1.container.querySelectorAll('button, label')).find((el) =>
-          el.textContent?.includes('綠漲紅跌'),
-        )) as HTMLElement | undefined;
+      const greenUpBtn1 = findGreenUpControl(mount1.container);
+      const redUpBtn1 = findRedUpControl(mount1.container);
+      expect(greenUpBtn1, '必須提供「綠賺紅賠」盈虧配色切換控制項').toBeDefined();
+      expect(redUpBtn1, '必須提供「紅賺綠賠」盈虧配色切換控制項').toBeDefined();
 
-      expect(intlBtnOrInput, '必須提供盈虧配色切換控制項（紅漲綠跌 / 綠漲紅跌）').toBeDefined();
-      intlBtnOrInput!.click();
+      expect(isSchemeSelected(greenUpBtn1!), '未設定 localStorage 時預設應選取「綠賺紅賠」').toBe(true);
+      expect(isSchemeSelected(redUpBtn1!), '未設定 localStorage 時不應預設選取「紅賺綠賠 / 紅漲綠跌」').toBe(false);
+
+      const initialStored = window.localStorage.getItem('sanddollar_inv_pnl_scheme');
+      if (initialStored !== null) {
+        expect(['green_up', 'intl']).toContain(initialStored);
+      }
+
+      // 2. 點擊切換為「紅賺綠賠」：應寫入 'red_up' 或 'tw'，且重掛載後維持選取「紅賺綠賠」
+      redUpBtn1!.click();
       await flushAsync(50);
 
-      const savedScheme = window.localStorage.getItem('sanddollar_inv_pnl_scheme');
-      expect(savedScheme).toBeTruthy();
-      expect(savedScheme).not.toBe('tw');
+      const redScheme = window.localStorage.getItem('sanddollar_inv_pnl_scheme');
+      expect(['red_up', 'tw']).toContain(redScheme);
+      expect(isSchemeSelected(redUpBtn1!)).toBe(true);
+      expect(isSchemeSelected(greenUpBtn1!)).toBe(false);
 
-      // 切回台股「紅漲綠跌」再切回國際，驗證可雙向切換
-      const twBtnOrInput = (mount1.container.querySelector('[data-testid="pnl-scheme-tw"]') ||
-        mount1.container.querySelector('input[value="tw"]') ||
-        Array.from(mount1.container.querySelectorAll('button, label')).find((el) =>
-          el.textContent?.includes('紅漲綠跌'),
-        )) as HTMLElement | undefined;
-      expect(twBtnOrInput).toBeDefined();
-      twBtnOrInput!.click();
-      await flushAsync(40);
-      const twScheme = window.localStorage.getItem('sanddollar_inv_pnl_scheme');
-      expect(twScheme).toBeTruthy();
-      expect(twScheme).not.toBe(savedScheme);
-
-      // 再次切為綠漲紅跌並重新掛載元件確認持久化讀取
-      intlBtnOrInput!.click();
-      await flushAsync(40);
       mount1.cleanup();
-
       const mount2 = mountSettingsView();
       activeCleanups.push(mount2.cleanup);
       await flushAsync(60);
-      expect(window.localStorage.getItem('sanddollar_inv_pnl_scheme')).toBe(savedScheme);
+
+      expect(window.localStorage.getItem('sanddollar_inv_pnl_scheme')).toBe(redScheme);
+      const greenUpBtn2 = findGreenUpControl(mount2.container);
+      const redUpBtn2 = findRedUpControl(mount2.container);
+      expect(greenUpBtn2).toBeDefined();
+      expect(redUpBtn2).toBeDefined();
+      expect(isSchemeSelected(redUpBtn2!), '重掛載後應維持「紅賺綠賠」選取狀態').toBe(true);
+      expect(isSchemeSelected(greenUpBtn2!)).toBe(false);
+
+      // 3. 再次點擊切換回「綠賺紅賠」：應更新 localStorage，且重掛載後維持選取「綠賺紅賠」
+      greenUpBtn2!.click();
+      await flushAsync(50);
+
+      const greenScheme = window.localStorage.getItem('sanddollar_inv_pnl_scheme');
+      expect(['green_up', 'intl']).toContain(greenScheme);
+      expect(isSchemeSelected(greenUpBtn2!)).toBe(true);
+      expect(isSchemeSelected(redUpBtn2!)).toBe(false);
+
+      mount2.cleanup();
+      const mount3 = mountSettingsView();
+      activeCleanups.push(mount3.cleanup);
+      await flushAsync(60);
+
+      expect(window.localStorage.getItem('sanddollar_inv_pnl_scheme')).toBe(greenScheme);
+      const greenUpBtn3 = findGreenUpControl(mount3.container);
+      const redUpBtn3 = findRedUpControl(mount3.container);
+      expect(greenUpBtn3).toBeDefined();
+      expect(redUpBtn3).toBeDefined();
+      expect(isSchemeSelected(greenUpBtn3!), '再次重掛載後應維持「綠賺紅賠」選取狀態').toBe(true);
+      expect(isSchemeSelected(redUpBtn3!)).toBe(false);
     });
 
     it('清除本機行情快取僅清空 priceSnapshots 與 fxSnapshots，保留帳戶與事件', async () => {

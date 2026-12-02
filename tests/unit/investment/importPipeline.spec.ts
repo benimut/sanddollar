@@ -752,5 +752,73 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       expect(container.textContent).toMatch(/成功|完成|已匯入/);
       expect(emitted.imported.length).toBeGreaterThanOrEqual(1);
     });
+
+    it('預覽步驟中包含賣出列時，預覽表格應於賣出列明確標註「FIFO 預設配對」提示文字或徽章', async () => {
+      const accountId = await addInvestmentAccount(
+        {
+          name: 'FIFO 預覽測試戶',
+          initialCapitalTwd: 500000,
+          initialCapitalDate: '2026-01-01',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        investmentDb,
+      );
+
+      // 預先建立買進持倉，讓賣出列可以合法通過帳務檢核
+      await addInvestmentEvent(
+        {
+          accountId,
+          date: '2026-01-05',
+          type: 'buy',
+          currency: 'TWD',
+          symbol: '2330',
+          assetName: '台積電',
+          assetType: 'tw_stock',
+          quantity: 100,
+          unitPrice: 900,
+          fee: 0,
+          tax: 0,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        investmentDb,
+      );
+
+      const accounts = await investmentDb.accounts.toArray();
+      const { container, cleanup } = mountWizardModal({ accounts });
+      activeCleanups.push(cleanup);
+      await flushAsync();
+
+      const fileInput = await advanceWizardToUploadStep(container, accountId);
+
+      // 上傳同時包含買進列與賣出列的 CSV
+      const csvText = [
+        'date,type,currency,symbol,assetName,assetType,quantity,unitPrice,fee,feeCurrency,tax,note',
+        '2026-02-01,buy,TWD,0050,元大台灣50,tw_etf,100,180,0,TWD,0,一般買進',
+        '2026-02-10,sell,TWD,2330,台積電,tw_stock,40,1000,0,TWD,0,賣出測試',
+      ].join('\n');
+      const file = new File([csvText], 'sell-preview.csv', { type: 'text/csv' });
+      dispatchFileUpload(fileInput, file);
+      await flushAsync(100);
+
+      // 預覽列表應呈現 2 筆交易列，且在賣出列明確標註「FIFO 預設配對」提示文字或徽章
+      const previewItems = Array.from(container.querySelectorAll('ul li'));
+      const buyRow = previewItems.find(
+        (li) => li.textContent?.includes('0050') && li.textContent?.includes('買進'),
+      );
+      const sellRow = previewItems.find(
+        (li) => li.textContent?.includes('2330') && li.textContent?.includes('賣出'),
+      );
+
+      expect(buyRow, '預覽表格應渲染買進列').toBeDefined();
+      expect(sellRow, '預覽表格應渲染賣出列').toBeDefined();
+      expect(sellRow!.textContent, '賣出列必須明確標註「FIFO 預設配對」提示文字或徽章').toContain(
+        'FIFO 預設配對',
+      );
+      expect(buyRow!.textContent, '非賣出列不應標註「FIFO 預設配對」').not.toContain(
+        'FIFO 預設配對',
+      );
+    });
   });
 });
