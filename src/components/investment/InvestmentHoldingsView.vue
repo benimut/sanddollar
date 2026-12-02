@@ -64,6 +64,7 @@ interface AggregatedCashPool {
 const emit = defineEmits<{
   (e: 'goToTrade', payload?: { mode: 'buy' | 'sell'; accountId?: number; symbol?: string }): void;
   (e: 'goToImport'): void;
+  (e: 'goToMarketChart', payload: { symbol: string }): void;
 }>();
 
 const { pnlScheme, togglePnlScheme } = useInvestmentPreferences();
@@ -972,15 +973,25 @@ onMounted(() => {
             </div>
           </div>
 
-          <!-- 卡片操作列：[✏️ 改價] 與 [批次 ▾] -->
+          <!-- 卡片操作列：[✏️ 改價]、[📈 走勢] 與 [批次 ▾] -->
           <div class="flex items-center justify-between gap-2 pt-0.5">
-            <button
-              type="button"
-              class="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              @click="openManualPriceModal(holding)"
-            >
-              ✏️ 改價
-            </button>
+            <div class="flex items-center gap-1.5">
+              <button
+                type="button"
+                class="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                @click="openManualPriceModal(holding)"
+              >
+                ✏️ 改價
+              </button>
+              <button
+                type="button"
+                :data-testid="`btn-holding-chart-${holding.symbol}`"
+                class="rounded-xl border border-teal-200 bg-teal-50/70 px-3 py-1.5 text-xs font-semibold text-teal-800 hover:bg-teal-100"
+                @click="emit('goToMarketChart', { symbol: holding.symbol })"
+              >
+                📈 走勢
+              </button>
+            </div>
 
             <button
               type="button"

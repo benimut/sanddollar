@@ -591,6 +591,103 @@ async function handleMarketTracked(
 }
 
 /**
+ * 處理 GET /api/market/sync-status：最小化查詢三張表之全域最新 updated_at 與總筆數，
+ * 供前端開 App 時比對是否需要增量／全量同步，同時維持 Supabase 免費版 7 天活躍條件。
+ */
+async function handleMarketSyncStatus(
+  request: Request,
+  client: ReturnType<typeof createSupabaseClient>
+): Promise<Response> {
+  if (request.method !== 'GET') {
+    return jsonResponse({ error: '僅支援 GET 請求' }, 405);
+  }
+
+  const [trackedMeta, pricesMeta, fxMeta] = await Promise.all([
+    client.getTableSyncMeta('market_tracked_assets'),
+    client.getTableSyncMeta('market_daily_prices'),
+    client.getTableSyncMeta('market_daily_fx'),
+  ]);
+
+  return jsonResponse(
+    {
+      trackedUpdatedAt: trackedMeta.updatedAt,
+      pricesUpdatedAt: pricesMeta.updatedAt,
+      fxUpdatedAt: fxMeta.updatedAt,
+      trackedCount: trackedMeta.count,
+      pricesCount: pricesMeta.count,
+      fxCount: fxMeta.count,
+    },
+    200
+  );
+}
+
+/**
+ * 驗證並正規化選填的 ISO 8601 時間戳記查詢參數
+ */
+function sanitizeSinceParam(raw: string | null): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const parsed = Date.parse(trimmed);
+  if (!Number.isFinite(parsed)) return undefined;
+  return trimmed;
+}
+
+/**
+ * 處理 GET /api/market/backup：支援全量備份與依 sinceTracked / sincePrices / sinceFx 增量拉取。
+ */
+async function handleMarketBackup(
+  request: Request,
+  url: URL,
+  client: ReturnType<typeof createSupabaseClient>
+): Promise<Response> {
+  if (request.method !== 'GET') {
+    return jsonResponse({ error: '僅支援 GET 請求' }, 405);
+  }
+
+  const sinceTracked = sanitizeSinceParam(url.searchParams.get('sinceTracked'));
+  const sincePrices = sanitizeSinceParam(url.searchParams.get('sincePrices'));
+  const sinceFx = sanitizeSinceParam(url.searchParams.get('sinceFx'));
+
+  // 若帶入 skipTracked=1 / skipPrices=1 / skipFx=1（表無變動），可完全跳過該表查詢
+  const skipTracked = url.searchParams.get('skipTracked') === '1';
+  const skipPrices = url.searchParams.get('skipPrices') === '1';
+  const skipFx = url.searchParams.get('skipFx') === '1';
+
+  const [trackedRows, priceRows, fxRows, trackedMeta, pricesMeta, fxMeta] = await Promise.all([
+    skipTracked ? Promise.resolve([]) : client.getAllTrackedAssetsSince(sinceTracked),
+    skipPrices ? Promise.resolve([]) : client.getAllDailyPricesPaged(sincePrices),
+    skipFx ? Promise.resolve([]) : client.getAllDailyFxPaged(sinceFx),
+    client.getTableSyncMeta('market_tracked_assets'),
+    client.getTableSyncMeta('market_daily_prices'),
+    client.getTableSyncMeta('market_daily_fx'),
+  ]);
+
+  return jsonResponse(
+    {
+      trackedAssets: trackedRows.map(toTrackedAssetDto),
+      prices: priceRows.map((row) => ({
+        ...toPriceDto(row),
+        updatedAt: row.updated_at,
+      })),
+      fx: fxRows.map((row) => ({
+        ...toFxDto(row),
+        updatedAt: row.updated_at,
+      })),
+      status: {
+        trackedUpdatedAt: trackedMeta.updatedAt,
+        pricesUpdatedAt: pricesMeta.updatedAt,
+        fxUpdatedAt: fxMeta.updatedAt,
+        trackedCount: trackedMeta.count,
+        pricesCount: pricesMeta.count,
+        fxCount: fxMeta.count,
+      },
+    },
+    200
+  );
+}
+
+/**
  * /api/market/* 路由總進入點。
  */
 export async function handleMarketRequest(
@@ -625,6 +722,14 @@ export async function handleMarketRequest(
 
     if (pathname === '/api/market/history') {
       return await handleMarketHistory(request, client);
+    }
+
+    if (pathname === '/api/market/sync-status') {
+      return await handleMarketSyncStatus(request, client);
+    }
+
+    if (pathname === '/api/market/backup') {
+      return await handleMarketBackup(request, url, client);
     }
 
     if (pathname === '/api/market/tracked' || pathname.startsWith('/api/market/tracked/')) {

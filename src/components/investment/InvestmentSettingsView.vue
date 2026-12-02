@@ -16,8 +16,10 @@ import {
   addInvestmentAccount,
   clearAllInvestmentData,
   deleteInvestmentAccount,
+  getAllTrackedAssetsCache,
   getInvestmentAccounts,
   getInvestmentEvents,
+  getMarketSyncMetadata,
   investmentDb,
   updateInvestmentAccount,
 } from '@/db/investmentDb';
@@ -30,20 +32,31 @@ import {
   previewInvestmentBackupImport,
   type InvestmentBackupPreviewData,
 } from '@/investment/utils/investmentBackup';
-import type { InvestmentAccount, InvestmentAssetType } from '@/types/investment';
+import type {
+  InvestmentAccount,
+  InvestmentAssetType,
+  MarketSyncMetadata,
+} from '@/types/investment';
 import {
   INVESTMENT_PNL_SCHEME_STORAGE_KEY,
   useInvestmentPreferences,
 } from '@/investment/composables/useInvestmentPreferences';
 import {
+  checkAndSyncMarketBackup,
   fetchTrackedAssets,
   updateTrackedAsset,
   type TrackedAssetItem,
 } from '@/investment/utils/marketApi';
 import InvestmentImportWizardModal from './InvestmentImportWizardModal.vue';
 
-/** 共用投資模組盈虧色系偏好（跨持倉、報表與管理頁即時同步） */
-const { pnlScheme, setPnlScheme } = useInvestmentPreferences();
+/** 共用投資模組盈虧色系與 Prefer 追蹤標的偏好 */
+const {
+  pnlScheme,
+  setPnlScheme,
+  preferredSymbols,
+  togglePreferredSymbol,
+  isPreferredSymbol,
+} = useInvestmentPreferences();
 
 /** 投資帳戶清單 */
 const accounts = ref<InvestmentAccount[]>([]);
@@ -87,8 +100,10 @@ const isBackupImporting = ref(false);
 const backupFeedback = ref<{ type: 'success' | 'error'; message: string } | null>(null);
 const backupFileInputRef = ref<HTMLInputElement | null>(null);
 
-/** 行情快取清除回饋 */
+/** 行情快取清除與手動同步回饋 */
 const cacheFeedback = ref('');
+const syncMeta = ref<MarketSyncMetadata | null>(null);
+const isSyncingBackup = ref(false);
 
 /** 公開行情追蹤清單（Supabase 排程用）狀態 */
 const trackedAssets = ref<TrackedAssetItem[]>([]);
@@ -126,15 +141,17 @@ function triggerTextDownload(content: string, filename: string, mimeType: string
 
 /** 載入帳戶、事件統計與行情快取統計 */
 async function loadInvestmentOverview() {
-  const [loadedAccounts, loadedEvents, priceCnt, fxCnt] = await Promise.all([
+  const [loadedAccounts, loadedEvents, priceCnt, fxCnt, meta] = await Promise.all([
     getInvestmentAccounts(investmentDb),
     getInvestmentEvents(investmentDb),
     investmentDb.priceSnapshots.count(),
     investmentDb.fxSnapshots.count(),
+    getMarketSyncMetadata(investmentDb),
   ]);
   accounts.value = loadedAccounts;
   eventCount.value = loadedEvents.length;
   snapshotCount.value = priceCnt + fxCnt;
+  syncMeta.value = meta;
 }
 
 /**
@@ -173,12 +190,23 @@ function getTrackedAssetTypeLabel(assetType: string): string {
   }
 }
 
-/** 載入 Cloudflare + Supabase 自動登記之公開行情追蹤清單（離線或未認證時優雅降級） */
-async function loadTrackedAssets(): Promise<void> {
+/**
+ * 載入公開行情追蹤清單：
+ * 預設優先從本機 IndexedDB 備份讀取（避免每次進入設定頁都打遠端 API）；
+ * 若本機尚未快取或使用者主動點擊「重新整理」時才呼叫遠端 API。
+ */
+async function loadTrackedAssets(forceRemote = false): Promise<void> {
   if (isLoadingTracked.value) return;
   isLoadingTracked.value = true;
   trackedErrorMessage.value = '';
   try {
+    if (!forceRemote) {
+      const localCached = await getAllTrackedAssetsCache(investmentDb);
+      if (localCached.length > 0) {
+        trackedAssets.value = localCached;
+        return;
+      }
+    }
     const res = await fetchTrackedAssets();
     if (!res.ok) {
       trackedErrorMessage.value = res.message || '暫時無法取得公開行情追蹤清單';
@@ -187,6 +215,28 @@ async function loadTrackedAssets(): Promise<void> {
     trackedAssets.value = res.items;
   } finally {
     isLoadingTracked.value = false;
+  }
+}
+
+/** 手動檢查並同步 Supabase 完整行情備份 */
+async function handleManualBackupSync(): Promise<void> {
+  if (isSyncingBackup.value) return;
+  isSyncingBackup.value = true;
+  cacheFeedback.value = '';
+  try {
+    const res = await checkAndSyncMarketBackup({ dbInstance: investmentDb });
+    if (!res.ok) {
+      cacheFeedback.value = res.message || '檢查 Supabase 備份狀態失敗';
+      return;
+    }
+    await Promise.all([loadInvestmentOverview(), loadTrackedAssets(false)]);
+    if (res.mode === 'up_to_date') {
+      cacheFeedback.value = '本機行情備份已是最新狀態（無須額外傳輸資料）';
+    } else {
+      cacheFeedback.value = `${res.message}（更新 ${res.syncedPricesCount} 筆股價、${res.syncedFxCount} 筆匯率）`;
+    }
+  } finally {
+    isSyncingBackup.value = false;
   }
 }
 
@@ -519,14 +569,19 @@ async function handleExportRealizedPnlCsv() {
 /** 清除本機行情與匯率快取（保留所有帳戶與交易事件） */
 async function handleClearMarketCache() {
   cacheFeedback.value = '';
-  await investmentDb.transaction(
-    'rw',
-    [investmentDb.priceSnapshots, investmentDb.fxSnapshots],
-    async () => {
-      await investmentDb.priceSnapshots.clear();
-      await investmentDb.fxSnapshots.clear();
-    },
-  );
+  const tables = [
+    investmentDb.priceSnapshots,
+    investmentDb.fxSnapshots,
+    investmentDb.trackedAssets,
+    investmentDb.syncMetadata,
+  ].filter(Boolean);
+  await investmentDb.transaction('rw', tables, async () => {
+    await investmentDb.priceSnapshots.clear();
+    await investmentDb.fxSnapshots.clear();
+    if (investmentDb.trackedAssets) await investmentDb.trackedAssets.clear();
+    if (investmentDb.syncMetadata) await investmentDb.syncMetadata.clear();
+  });
+  trackedAssets.value = [];
   cacheFeedback.value = '已清除本機股價與匯率快取（所有投資帳戶與交易紀錄已完整保留）';
   await loadInvestmentOverview();
 }
@@ -930,7 +985,7 @@ onMounted(async () => {
       </div>
     </section>
 
-    <!-- 4. 公開行情追蹤清單（Supabase 排程用，僅唯讀展示與切換開關，不提供手動新增入口） -->
+    <!-- 4. 公開行情追蹤清單（Supabase 排程用，支援設定 Prefer 複選與切換開關） -->
     <section
       data-testid="tracked-assets-section"
       class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3"
@@ -939,7 +994,7 @@ onMounted(async () => {
         <div>
           <h2 class="text-sm font-bold text-slate-800">公開行情追蹤清單（Supabase 排程用）</h2>
           <p class="text-[11px] text-slate-500">
-            由持倉同步時自動登記，僅供調整自動抓取開關與報價模式
+            支援複選 Prefer 追蹤標的（已選 {{ preferredSymbols.length }} 檔）及調整排程開關
           </p>
         </div>
         <button
@@ -947,7 +1002,7 @@ onMounted(async () => {
           data-testid="btn-refresh-tracked-assets"
           :disabled="isLoadingTracked"
           class="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-          @click="loadTrackedAssets"
+          @click="loadTrackedAssets(true)"
         >
           {{ isLoadingTracked ? '載入中...' : '重新整理' }}
         </button>
@@ -1025,6 +1080,21 @@ onMounted(async () => {
           <div class="flex flex-wrap justify-end gap-1.5 pt-1">
             <button
               type="button"
+              :data-testid="`btn-prefer-tracked-${item.symbol}`"
+              :aria-pressed="isPreferredSymbol(item.symbol)"
+              class="rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors"
+              :class="
+                isPreferredSymbol(item.symbol)
+                  ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              "
+              @click="togglePreferredSymbol(item.symbol)"
+            >
+              {{ isPreferredSymbol(item.symbol) ? '★ Prefer' : '☆ 設為 Prefer' }}
+            </button>
+
+            <button
+              type="button"
               :disabled="trackedUpdatingSymbol === item.symbol"
               class="rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors disabled:opacity-50"
               :class="
@@ -1055,7 +1125,20 @@ onMounted(async () => {
       <div>
         <h2 class="text-sm font-bold text-slate-800">本機快取與資料維護</h2>
         <p class="text-[11px] text-slate-500">目前本機暫存 {{ snapshotCount }} 筆市場股價與匯率快照</p>
+        <p v-if="syncMeta?.lastSyncedAt" class="text-[11px] text-slate-400">
+          最後雲端備份同步：{{ new Date(syncMeta.lastSyncedAt).toLocaleString('zh-TW') }}
+        </p>
       </div>
+
+      <button
+        type="button"
+        data-testid="btn-sync-market-backup"
+        :disabled="isSyncingBackup"
+        class="w-full rounded-xl border border-cyan-300 bg-cyan-50 px-3 py-2.5 text-xs font-bold text-cyan-900 hover:bg-cyan-100 disabled:opacity-50"
+        @click="handleManualBackupSync"
+      >
+        {{ isSyncingBackup ? '檢查與同步中...' : '立即檢查並同步 Supabase 行情備份' }}
+      </button>
 
       <button
         type="button"

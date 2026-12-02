@@ -43,9 +43,11 @@ import {
 import { getTodayDateString, shiftMonth } from '@/utils/date';
 import { isBrowserOffline } from '@/utils/cloudflareApi';
 import { fetchMarketHistory } from '@/investment/utils/marketApi';
+import MarketPriceExplorer from './MarketPriceExplorer.vue';
 import type {
   InvestmentAccount,
   InvestmentEvent,
+  InvestmentReportPreset,
   MarketFxSnapshot,
   MarketPriceSnapshot,
 } from '@/types/investment';
@@ -73,10 +75,33 @@ const props = withDefaults(
   defineProps<{
     /** 損益漲跌配色慣例：預設 'green_up'（綠賺紅賠），同時支援 'intl'、'red_up' 與 'tw' */
     pnlScheme?: PnlScheme;
+    /** 由持倉頁跳轉帶入之子頁籤與預設標的參數 */
+    preset?: InvestmentReportPreset;
   }>(),
   {
     pnlScheme: 'green_up',
+    preset: undefined,
   },
+);
+
+/** 報表頂部子頁籤：績效報表 | 市場行情與價格表 */
+const activeSubTab = ref<'performance' | 'market'>(
+  props.preset?.subTab === 'market' ? 'market' : 'performance',
+);
+const marketPresetSymbol = ref<string | undefined>(props.preset?.symbol);
+
+watch(
+  () => props.preset,
+  (nextPreset) => {
+    if (!nextPreset) return;
+    if (nextPreset.subTab === 'market') {
+      activeSubTab.value = 'market';
+    }
+    if (nextPreset.symbol) {
+      marketPresetSymbol.value = nextPreset.symbol;
+    }
+  },
+  { deep: true },
 );
 
 // ============================================================================
@@ -661,16 +686,27 @@ async function loadData(): Promise<void> {
   }
 
   await nextTick();
-  renderAllCharts();
-  void syncHistoryForCurrentRange();
+  if (activeSubTab.value === 'performance') {
+    renderAllCharts();
+    void syncHistoryForCurrentRange();
+  }
 }
 
 watch([selectedAccountId, startDate, endDate], async () => {
   if (isLoading.value) return;
   recomputeReport();
   await nextTick();
-  renderAllCharts();
-  void syncHistoryForCurrentRange();
+  if (activeSubTab.value === 'performance') {
+    renderAllCharts();
+    void syncHistoryForCurrentRange();
+  }
+});
+
+watch(activeSubTab, async (nextTab) => {
+  if (nextTab === 'performance' && !isLoading.value) {
+    await nextTick();
+    renderAllCharts();
+  }
 });
 
 watch(pieDimension, async () => {
@@ -701,6 +737,44 @@ onUnmounted(() => {
 
 <template>
   <div class="space-y-4">
+    <!-- ==================== 頂部報表子頁籤切換 ==================== -->
+    <div class="grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xs">
+      <button
+        type="button"
+        data-testid="report-subtab-performance"
+        :aria-selected="activeSubTab === 'performance'"
+        class="rounded-xl px-3 py-2 text-xs font-bold transition-colors"
+        :class="
+          activeSubTab === 'performance'
+            ? 'bg-cyan-900 text-white shadow-xs'
+            : 'text-slate-600 hover:bg-slate-50'
+        "
+        @click="activeSubTab = 'performance'"
+      >
+        績效報表
+      </button>
+      <button
+        type="button"
+        data-testid="report-subtab-market"
+        :aria-selected="activeSubTab === 'market'"
+        class="rounded-xl px-3 py-2 text-xs font-bold transition-colors"
+        :class="
+          activeSubTab === 'market'
+            ? 'bg-cyan-900 text-white shadow-xs'
+            : 'text-slate-600 hover:bg-slate-50'
+        "
+        @click="activeSubTab = 'market'"
+      >
+        市場行情與價格表
+      </button>
+    </div>
+
+    <MarketPriceExplorer
+      v-if="activeSubTab === 'market'"
+      :initial-symbol="marketPresetSymbol"
+    />
+
+    <template v-else>
     <!-- ==================== 頂部帳戶篩選與區間控制列 ==================== -->
     <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1187,5 +1261,6 @@ onUnmounted(() => {
         </div>
       </div>
     </div>
+    </template>
   </div>
 </template>

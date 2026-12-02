@@ -21,8 +21,13 @@ import InvestmentFormShell from './components/investment/InvestmentFormShell.vue
 import InvestmentReportView from './components/investment/InvestmentReportView.vue';
 import InvestmentSettingsView from './components/investment/InvestmentSettingsView.vue';
 import { useInvestmentPreferences } from './investment/composables/useInvestmentPreferences';
+import { checkAndSyncMarketBackup } from './investment/utils/marketApi';
 import type { TransactionEditTarget } from './types';
-import type { InvestmentEvent, InvestmentFormPreset } from './types/investment';
+import type {
+  InvestmentEvent,
+  InvestmentFormPreset,
+  InvestmentReportPreset,
+} from './types/investment';
 
 /** 應用程式頂層模式：日常記帳或投資帳本 */
 type AppMode = 'daily' | 'investment';
@@ -65,6 +70,9 @@ const { pnlScheme } = useInvestmentPreferences();
 /** 從持倉總覽跳轉至紀錄表單時帶入的預填設定 */
 const investmentFormPreset = ref<InvestmentFormPreset | undefined>(undefined);
 
+/** 從持倉總覽跳轉至市場行情圖表時帶入的預填設定 */
+const investmentReportPreset = ref<InvestmentReportPreset | undefined>(undefined);
+
 /** 當前正在編輯的投資事件（若無則為 null 處於新增模式） */
 const editingInvestmentEvent = ref<InvestmentEvent | null>(null);
 
@@ -75,6 +83,9 @@ const autoOpenBugReport = ref(initialIntent.openBugReport);
 const editingTransaction = ref<TransactionEditTarget | null>(null);
 
 onMounted(() => {
+  // 開啟 App 時於背景靜默比對本地與遠端最後更新時間（維持 Supabase 7 天活躍，無差異不傳輸價格資料）
+  void checkAndSyncMarketBackup().catch(() => undefined);
+
   if (typeof window === 'undefined' || !window.location.search) return;
   const params = new URLSearchParams(window.location.search);
   if (!params.has('tab') && !params.has('reportBug') && !params.has('mode')) return;
@@ -101,6 +112,7 @@ function switchAppMode(targetMode: AppMode) {
     investmentTab.value = 'holdings';
     editingInvestmentEvent.value = null;
     investmentFormPreset.value = undefined;
+    investmentReportPreset.value = undefined;
   }
 }
 
@@ -111,6 +123,7 @@ function switchInvestmentTab(targetTab: InvestmentTab) {
   investmentTab.value = targetTab;
   editingInvestmentEvent.value = null;
   investmentFormPreset.value = undefined;
+  investmentReportPreset.value = undefined;
 }
 
 /**
@@ -122,6 +135,7 @@ function handleGoToInvestmentTrade(payload?: {
   symbol?: string;
 }) {
   editingInvestmentEvent.value = null;
+  investmentReportPreset.value = undefined;
   investmentFormPreset.value = {
     tab: 'trade',
     tradeSide: payload?.mode ?? 'buy',
@@ -132,11 +146,25 @@ function handleGoToInvestmentTrade(payload?: {
 }
 
 /**
+ * 處理持倉總覽頁點擊「📈 走勢」跳轉至市場行情與價格表
+ */
+function handleGoToMarketChart(payload: { symbol: string }) {
+  editingInvestmentEvent.value = null;
+  investmentFormPreset.value = undefined;
+  investmentReportPreset.value = {
+    subTab: 'market',
+    symbol: payload.symbol,
+  };
+  investmentTab.value = 'report';
+}
+
+/**
  * 處理持倉總覽頁點擊「匯入明細」跳轉至投資管理頁
  */
 function handleGoToInvestmentImport() {
   editingInvestmentEvent.value = null;
   investmentFormPreset.value = undefined;
+  investmentReportPreset.value = undefined;
   investmentTab.value = 'settings';
 }
 
@@ -267,6 +295,7 @@ function handleTransactionCancel() {
           v-if="investmentTab === 'holdings'"
           @go-to-trade="handleGoToInvestmentTrade"
           @go-to-import="handleGoToInvestmentImport"
+          @go-to-market-chart="handleGoToMarketChart"
         />
         <InvestmentTransactionList
           v-else-if="investmentTab === 'list'"
@@ -282,6 +311,7 @@ function handleTransactionCancel() {
         <InvestmentReportView
           v-else-if="investmentTab === 'report'"
           :pnl-scheme="pnlScheme"
+          :preset="investmentReportPreset"
         />
         <InvestmentSettingsView
           v-else-if="investmentTab === 'settings'"

@@ -11,11 +11,13 @@ import type {
   InvestmentEvent,
   MarketPriceSnapshot,
   MarketFxSnapshot,
+  TrackedAssetCacheRecord,
+  MarketSyncMetadata,
 } from '@/types/investment';
 
 /**
  * 投資模組獨立本機 IndexedDB 資料庫類別
- * 繼承自 Dexie，管理 accounts、events、priceSnapshots 與 fxSnapshots 四張資料表
+ * 繼承自 Dexie，管理 accounts、events、priceSnapshots、fxSnapshots、trackedAssets 與 syncMetadata 六張資料表
  */
 export class InvestmentDatabase extends Dexie {
   /** 投資帳戶資料表 */
@@ -26,6 +28,10 @@ export class InvestmentDatabase extends Dexie {
   priceSnapshots!: Table<MarketPriceSnapshot, number>;
   /** 市場匯率快照資料表 */
   fxSnapshots!: Table<MarketFxSnapshot, number>;
+  /** 本機備份之公開行情追蹤標的資料表 */
+  trackedAssets!: Table<TrackedAssetCacheRecord, string>;
+  /** 遠端行情同步中繼資料表 */
+  syncMetadata!: Table<MarketSyncMetadata, string>;
 
   /**
    * 初始化 InvestmentDatabase 資料庫結構與版本索引
@@ -40,6 +46,16 @@ export class InvestmentDatabase extends Dexie {
       events: '++id, accountId, date, type, symbol, currency, targetAccountId, [accountId+date]',
       priceSnapshots: '++id, symbol, date, [symbol+date]',
       fxSnapshots: '++id, baseCurrency, quoteCurrency, date, [baseCurrency+quoteCurrency+date]',
+    });
+
+    // 版本 2：新增公開行情追蹤清單備份表 (trackedAssets) 與同步狀態表 (syncMetadata)
+    this.version(2).stores({
+      accounts: '++id, name, initialCapitalDate',
+      events: '++id, accountId, date, type, symbol, currency, targetAccountId, [accountId+date]',
+      priceSnapshots: '++id, symbol, date, [symbol+date]',
+      fxSnapshots: '++id, baseCurrency, quoteCurrency, date, [baseCurrency+quoteCurrency+date]',
+      trackedAssets: 'symbol, assetType, isActive, updatedAt',
+      syncMetadata: 'key',
     });
 
     this.setupAutoIncrementReset(this.accounts);
@@ -394,11 +410,225 @@ export async function getFxSnapshotsByRange(
 }
 
 // ============================================================================
+// Supabase 公開行情完整備份與同步狀態維護
+// ============================================================================
+
+/**
+ * 取得本機市場行情同步中繼資料
+ *
+ * @param dbInstance - 選填之資料庫實例，預設使用 investmentDb
+ * @returns 同步狀態紀錄或 null
+ */
+export async function getMarketSyncMetadata(
+  dbInstance: InvestmentDatabase = investmentDb,
+): Promise<MarketSyncMetadata | null> {
+  if (!dbInstance.syncMetadata) return null;
+  return (await dbInstance.syncMetadata.get('market_backup')) ?? null;
+}
+
+/**
+ * 儲存或更新本機市場行情同步中繼資料
+ *
+ * @param meta - 同步狀態紀錄
+ * @param dbInstance - 選填之資料庫實例，預設使用 investmentDb
+ */
+export async function saveMarketSyncMetadata(
+  meta: MarketSyncMetadata,
+  dbInstance: InvestmentDatabase = investmentDb,
+): Promise<void> {
+  if (!dbInstance.syncMetadata) return;
+  await dbInstance.syncMetadata.put({ ...meta, key: 'market_backup' });
+}
+
+/**
+ * 取得本機備份之所有公開行情追蹤標的清單
+ *
+ * @param dbInstance - 選填之資料庫實例，預設使用 investmentDb
+ * @returns 追蹤標的陣列
+ */
+export async function getAllTrackedAssetsCache(
+  dbInstance: InvestmentDatabase = investmentDb,
+): Promise<TrackedAssetCacheRecord[]> {
+  if (!dbInstance.trackedAssets) return [];
+  return await dbInstance.trackedAssets.toArray();
+}
+
+/**
+ * 取得本機所有市場股價／淨值快照（100% 離線讀取）
+ *
+ * @param dbInstance - 選填之資料庫實例，預設使用 investmentDb
+ * @returns 所有價格快照陣列
+ */
+export async function getAllPriceSnapshots(
+  dbInstance: InvestmentDatabase = investmentDb,
+): Promise<MarketPriceSnapshot[]> {
+  return await dbInstance.priceSnapshots.toArray();
+}
+
+/**
+ * 取得本機所有市場匯率快照（100% 離線讀取）
+ *
+ * @param dbInstance - 選填之資料庫實例，預設使用 investmentDb
+ * @returns 所有匯率快照陣列
+ */
+export async function getAllFxSnapshots(
+  dbInstance: InvestmentDatabase = investmentDb,
+): Promise<MarketFxSnapshot[]> {
+  return await dbInstance.fxSnapshots.toArray();
+}
+
+/**
+ * 批量 upsert 股價／淨值與匯率快照（共用內部交易邏輯）
+ */
+async function batchUpsertSnapshotsInTx(
+  dbInstance: InvestmentDatabase,
+  prices: Array<Omit<MarketPriceSnapshot, 'id'>>,
+  fx: Array<Omit<MarketFxSnapshot, 'id'>>,
+): Promise<void> {
+  if (prices.length > 0) {
+    const existingPrices = await dbInstance.priceSnapshots.toArray();
+    const priceIdMap = new Map<string, number>();
+    for (const row of existingPrices) {
+      if (row.id !== undefined) {
+        priceIdMap.set(`${row.symbol}__${row.date}`, row.id);
+      }
+    }
+
+    const toAdd: Array<Omit<MarketPriceSnapshot, 'id'>> = [];
+    const toPut: MarketPriceSnapshot[] = [];
+    for (const p of prices) {
+      const existingId = priceIdMap.get(`${p.symbol}__${p.date}`);
+      if (existingId !== undefined) {
+        toPut.push({ ...p, id: existingId });
+      } else {
+        toAdd.push({ ...p });
+      }
+    }
+    if (toPut.length > 0) await dbInstance.priceSnapshots.bulkPut(toPut);
+    if (toAdd.length > 0) await dbInstance.priceSnapshots.bulkAdd(toAdd);
+  }
+
+  if (fx.length > 0) {
+    const existingFx = await dbInstance.fxSnapshots.toArray();
+    const fxIdMap = new Map<string, number>();
+    for (const row of existingFx) {
+      if (row.id !== undefined) {
+        fxIdMap.set(`${row.baseCurrency}__${row.quoteCurrency}__${row.date}`, row.id);
+      }
+    }
+
+    const toAdd: Array<Omit<MarketFxSnapshot, 'id'>> = [];
+    const toPut: MarketFxSnapshot[] = [];
+    for (const f of fx) {
+      const existingId = fxIdMap.get(`${f.baseCurrency}__${f.quoteCurrency}__${f.date}`);
+      if (existingId !== undefined) {
+        toPut.push({ ...f, id: existingId });
+      } else {
+        toAdd.push({ ...f });
+      }
+    }
+    if (toPut.length > 0) await dbInstance.fxSnapshots.bulkPut(toPut);
+    if (toAdd.length > 0) await dbInstance.fxSnapshots.bulkAdd(toAdd);
+  }
+}
+
+/**
+ * 套用完整 Supabase 行情備份至本機 IndexedDB
+ * 保留使用者本機「手動輸入」之改價紀錄，其餘遠端資料原子覆寫對齊。
+ *
+ * @param payload - 完整備份資料與最新同步中繼資料
+ * @param dbInstance - 選填之資料庫實例，預設使用 investmentDb
+ */
+export async function applyMarketFullBackup(
+  payload: {
+    trackedAssets: TrackedAssetCacheRecord[];
+    prices: Array<Omit<MarketPriceSnapshot, 'id'>>;
+    fx: Array<Omit<MarketFxSnapshot, 'id'>>;
+    metadata: MarketSyncMetadata;
+  },
+  dbInstance: InvestmentDatabase = investmentDb,
+): Promise<void> {
+  const tables = [
+    dbInstance.trackedAssets,
+    dbInstance.priceSnapshots,
+    dbInstance.fxSnapshots,
+    dbInstance.syncMetadata,
+  ].filter(Boolean);
+
+  await dbInstance.transaction('rw', tables, async () => {
+    if (dbInstance.trackedAssets) {
+      await dbInstance.trackedAssets.clear();
+      if (payload.trackedAssets.length > 0) {
+        await dbInstance.trackedAssets.bulkPut(payload.trackedAssets.map((item) => ({ ...item })));
+      }
+    }
+
+    // 保留本機手動輸入快照，清除舊有遠端同步快照後重建完整備份
+    const manualPrices = (await dbInstance.priceSnapshots.toArray()).filter(
+      (p) => p.source === '手動輸入',
+    );
+    await dbInstance.priceSnapshots.clear();
+    if (manualPrices.length > 0) {
+      await dbInstance.priceSnapshots.bulkAdd(manualPrices.map(({ id: _id, ...rest }) => rest));
+    }
+
+    const manualFx = (await dbInstance.fxSnapshots.toArray()).filter(
+      (f) => f.source === '手動輸入',
+    );
+    await dbInstance.fxSnapshots.clear();
+    if (manualFx.length > 0) {
+      await dbInstance.fxSnapshots.bulkAdd(manualFx.map(({ id: _id, ...rest }) => rest));
+    }
+
+    await batchUpsertSnapshotsInTx(dbInstance, payload.prices, payload.fx);
+
+    if (dbInstance.syncMetadata) {
+      await dbInstance.syncMetadata.put({ ...payload.metadata, key: 'market_backup' });
+    }
+  });
+}
+
+/**
+ * 套用增量 Supabase 行情更新至本機 IndexedDB
+ *
+ * @param payload - 增量更新資料與最新同步中繼資料
+ * @param dbInstance - 選填之資料庫實例，預設使用 investmentDb
+ */
+export async function applyMarketIncrementalBackup(
+  payload: {
+    trackedAssets: TrackedAssetCacheRecord[];
+    prices: Array<Omit<MarketPriceSnapshot, 'id'>>;
+    fx: Array<Omit<MarketFxSnapshot, 'id'>>;
+    metadata: MarketSyncMetadata;
+  },
+  dbInstance: InvestmentDatabase = investmentDb,
+): Promise<void> {
+  const tables = [
+    dbInstance.trackedAssets,
+    dbInstance.priceSnapshots,
+    dbInstance.fxSnapshots,
+    dbInstance.syncMetadata,
+  ].filter(Boolean);
+
+  await dbInstance.transaction('rw', tables, async () => {
+    if (dbInstance.trackedAssets && payload.trackedAssets.length > 0) {
+      await dbInstance.trackedAssets.bulkPut(payload.trackedAssets.map((item) => ({ ...item })));
+    }
+
+    await batchUpsertSnapshotsInTx(dbInstance, payload.prices, payload.fx);
+
+    if (dbInstance.syncMetadata) {
+      await dbInstance.syncMetadata.put({ ...payload.metadata, key: 'market_backup' });
+    }
+  });
+}
+
+// ============================================================================
 // 清空投資資料庫
 // ============================================================================
 
 /**
- * 清空投資資料庫中的所有四張資料表（帳戶、事件、股價快照、匯率快照）
+ * 清空投資資料庫中的所有資料表（帳戶、事件、股價快照、匯率快照、追蹤清單與同步狀態）
  * 絕不觸及日常收支資料庫（MobileExpenseTrackerDB），並自動重設 autoIncrement 計數器
  *
  * @param dbInstance - 選填之資料庫實例，預設使用 investmentDb
@@ -411,6 +641,8 @@ export async function clearAllInvestmentData(
     dbInstance.events,
     dbInstance.priceSnapshots,
     dbInstance.fxSnapshots,
+    dbInstance.trackedAssets,
+    dbInstance.syncMetadata,
   ].filter(Boolean);
 
   await dbInstance.transaction('rw', tables, async () => {
@@ -418,5 +650,7 @@ export async function clearAllInvestmentData(
     if (dbInstance.events) await dbInstance.events.clear();
     if (dbInstance.priceSnapshots) await dbInstance.priceSnapshots.clear();
     if (dbInstance.fxSnapshots) await dbInstance.fxSnapshots.clear();
+    if (dbInstance.trackedAssets) await dbInstance.trackedAssets.clear();
+    if (dbInstance.syncMetadata) await dbInstance.syncMetadata.clear();
   });
 }

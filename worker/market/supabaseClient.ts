@@ -154,9 +154,9 @@ export function createSupabaseClient(options: CreateSupabaseClientOptions) {
   const authHeaders = buildSupabaseAuthHeaders(serviceRoleKey);
 
   /**
-   * 執行 PostgREST HTTP 請求並統一處理錯誤遮罩與 JSON 解析。
+   * 執行 PostgREST HTTP 請求並同時回傳 JSON 與回應標頭（供 count=exact 解析總筆數）。
    */
-  async function requestPostgrest<T>(
+  async function requestPostgrestWithMeta<T>(
     table: string,
     init: {
       method: 'GET' | 'POST' | 'PATCH';
@@ -164,7 +164,7 @@ export function createSupabaseClient(options: CreateSupabaseClientOptions) {
       body?: unknown;
       prefer?: string;
     }
-  ): Promise<T> {
+  ): Promise<{ data: T; contentRange: string | null }> {
     const endpoint = new URL(`${baseUrl}/rest/v1/${table}`);
     if (init.query) {
       for (const [k, v] of init.query) {
@@ -202,16 +202,46 @@ export function createSupabaseClient(options: CreateSupabaseClientOptions) {
       throw new SupabaseClientError(safeMsg, response.status);
     }
 
+    const contentRange = response.headers.get('content-range');
     const text = await response.text();
     if (!text.trim()) {
-      return [] as unknown as T;
+      return { data: [] as unknown as T, contentRange };
     }
 
     try {
-      return JSON.parse(text) as T;
+      return { data: JSON.parse(text) as T, contentRange };
     } catch {
       throw new SupabaseClientError('Supabase 回傳非合法 JSON 格式', 502);
     }
+  }
+
+  /**
+   * 執行 PostgREST HTTP 請求並統一處理錯誤遮罩與 JSON 解析。
+   */
+  async function requestPostgrest<T>(
+    table: string,
+    init: {
+      method: 'GET' | 'POST' | 'PATCH';
+      query?: Array<[string, string]>;
+      body?: unknown;
+      prefer?: string;
+    }
+  ): Promise<T> {
+    const res = await requestPostgrestWithMeta<T>(table, init);
+    return res.data;
+  }
+
+  /**
+   * 從 PostgREST Content-Range 標頭（如 "0-0/1450" 或 "*\/0"）解析精準總筆數。
+   */
+  function parseTotalCountFromContentRange(contentRange: string | null, fallbackCount: number): number {
+    if (!contentRange) return fallbackCount;
+    const slashIdx = contentRange.lastIndexOf('/');
+    if (slashIdx === -1) return fallbackCount;
+    const rawTotal = contentRange.slice(slashIdx + 1).trim();
+    if (!rawTotal || rawTotal === '*') return fallbackCount;
+    const parsed = Number(rawTotal);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallbackCount;
   }
 
   /**
@@ -374,6 +404,131 @@ export function createSupabaseClient(options: CreateSupabaseClientOptions) {
         body: rows,
         prefer: 'resolution=merge-duplicates,return=representation',
       });
+    },
+
+    /**
+     * 查詢指定資料表之全域最新 updated_at 與總筆數（極小化傳輸，僅取 1 筆時間戳記）。
+     */
+    async getTableSyncMeta(
+      table: 'market_tracked_assets' | 'market_daily_prices' | 'market_daily_fx'
+    ): Promise<{ updatedAt: string | null; count: number }> {
+      const { data, contentRange } = await requestPostgrestWithMeta<Array<{ updated_at?: string }>>(
+        table,
+        {
+          method: 'GET',
+          query: [
+            ['select', 'updated_at'],
+            ['order', 'updated_at.desc'],
+            ['limit', '1'],
+          ],
+          prefer: 'count=exact',
+        }
+      );
+
+      const updatedAt =
+        Array.isArray(data) && data.length > 0 && typeof data[0]?.updated_at === 'string'
+          ? data[0].updated_at
+          : null;
+      const count = parseTotalCountFromContentRange(
+        contentRange,
+        Array.isArray(data) ? data.length : 0
+      );
+
+      return { updatedAt, count };
+    },
+
+    /**
+     * 依 optional sinceUpdatedAt（ISO 8601）撈取追蹤清單（含分頁保護）。
+     */
+    async getAllTrackedAssetsSince(sinceUpdatedAt?: string): Promise<MarketTrackedAssetRow[]> {
+      const pageSize = 1000;
+      const all: MarketTrackedAssetRow[] = [];
+      let offset = 0;
+
+      while (true) {
+        const query: Array<[string, string]> = [
+          ['select', '*'],
+          ['order', 'updated_at.asc,symbol.asc'],
+          ['limit', String(pageSize)],
+          ['offset', String(offset)],
+        ];
+        if (sinceUpdatedAt) {
+          query.push(['updated_at', `gt.${sinceUpdatedAt}`]);
+        }
+
+        const batch = await requestPostgrest<MarketTrackedAssetRow[]>('market_tracked_assets', {
+          method: 'GET',
+          query,
+        });
+        all.push(...batch);
+        if (batch.length < pageSize) break;
+        offset += pageSize;
+      }
+
+      return all;
+    },
+
+    /**
+     * 分頁撈取全部或指定時間後更新的每日收盤價／淨值（避免 1000 筆上限截斷）。
+     */
+    async getAllDailyPricesPaged(sinceUpdatedAt?: string): Promise<MarketDailyPriceRow[]> {
+      const pageSize = 1000;
+      const all: MarketDailyPriceRow[] = [];
+      let offset = 0;
+
+      while (true) {
+        const query: Array<[string, string]> = [
+          ['select', '*'],
+          ['order', 'price_date.asc,symbol.asc'],
+          ['limit', String(pageSize)],
+          ['offset', String(offset)],
+        ];
+        if (sinceUpdatedAt) {
+          query.push(['updated_at', `gt.${sinceUpdatedAt}`]);
+        }
+
+        const batch = await requestPostgrest<MarketDailyPriceRow[]>('market_daily_prices', {
+          method: 'GET',
+          query,
+        });
+        all.push(...batch);
+        if (batch.length < pageSize) break;
+        offset += pageSize;
+      }
+
+      return all;
+    },
+
+    /**
+     * 分頁撈取全部或指定時間後更新的每日匯率（避免 1000 筆上限截斷）。
+     */
+    async getAllDailyFxPaged(sinceUpdatedAt?: string): Promise<MarketDailyFxRow[]> {
+      const pageSize = 1000;
+      const all: MarketDailyFxRow[] = [];
+      let offset = 0;
+
+      while (true) {
+        const query: Array<[string, string]> = [
+          ['select', '*'],
+          ['quote_currency', 'eq.TWD'],
+          ['order', 'rate_date.asc,base_currency.asc'],
+          ['limit', String(pageSize)],
+          ['offset', String(offset)],
+        ];
+        if (sinceUpdatedAt) {
+          query.push(['updated_at', `gt.${sinceUpdatedAt}`]);
+        }
+
+        const batch = await requestPostgrest<MarketDailyFxRow[]>('market_daily_fx', {
+          method: 'GET',
+          query,
+        });
+        all.push(...batch);
+        if (batch.length < pageSize) break;
+        offset += pageSize;
+      }
+
+      return all;
     },
   };
 }
