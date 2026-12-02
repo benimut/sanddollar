@@ -12,6 +12,48 @@
 /** 支援之投資資產類型 */
 export type MarketAssetType = 'tw_stock' | 'tw_etf' | 'us_stock' | 'us_etf' | 'fund';
 
+/** 台股市場別 */
+export type TwMarketExchange = 'TWSE' | 'TPEx';
+
+/** 台股名稱對照表單一掛牌條目 */
+export interface TwSymbolDirectoryEntry {
+  symbol: string;
+  name: string;
+  assetType: 'tw_stock' | 'tw_etf';
+  market: TwMarketExchange;
+}
+
+/** 台股名稱對照表查詢結果 */
+export interface TwSymbolDirectoryResult {
+  ok: boolean;
+  items: TwSymbolDirectoryEntry[];
+  sources: TwMarketExchange[];
+  errors: string[];
+}
+
+/** 歷史股票分割查詢之去識別化標的輸入 */
+export interface SplitLookupAssetInput {
+  symbol: string;
+  market?: TwMarketExchange;
+  assetType?: MarketAssetType;
+}
+
+/** 單筆股票分割／反分割事件 DTO */
+export interface MarketSplitEventDto {
+  symbol: string;
+  date: string;
+  actionKind: 'split' | 'reverse_split';
+  ratioNumerator: number;
+  ratioDenominator: number;
+}
+
+/** 歷史股票分割查詢結果 */
+export interface MarketSplitsResult {
+  ok: boolean;
+  splits: MarketSplitEventDto[];
+  errors: Array<{ symbol: string; error: string }>;
+}
+
 /** 報價來源偏好提示 */
 export type ProviderHint = 'auto' | 'twse' | 'tpex' | 'yahoo' | 'tw_fund' | 'manual_only';
 
@@ -295,6 +337,14 @@ async function fetchTpexQuote(
   return { ok: false, symbol, error: 'TPEx 查無有效收盤或即時報價' };
 }
 
+/** Yahoo Finance 單筆股票分割事件原始結構 */
+interface YahooChartSplitEventRaw {
+  date?: number;
+  numerator?: number;
+  denominator?: number;
+  splitRatio?: string;
+}
+
 /** Yahoo Finance Chart API 回應結構 */
 interface YahooChartResponse {
   chart?: {
@@ -309,6 +359,9 @@ interface YahooChartResponse {
       timestamp?: number[];
       indicators?: {
         quote?: Array<{ close?: Array<number | null> }>;
+      };
+      events?: {
+        splits?: Record<string, YahooChartSplitEventRaw>;
       };
     }> | null;
     error?: { description?: string } | null;
@@ -644,4 +697,307 @@ export async function fetchFxRate(
       error: `查詢匯率異常：${msg.slice(0, 160)}`,
     };
   }
+}
+
+/** 台股名稱對照表 TWSE OpenAPI 端點 */
+const TWSE_SYMBOL_DIRECTORY_URL = 'https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL';
+
+/** 台股名稱對照表 TPEx OpenAPI 端點 */
+const TPEX_SYMBOL_DIRECTORY_URL = 'https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes';
+
+/** Yahoo Finance 歷史分割查詢併發上限 */
+const SPLITS_FETCH_CONCURRENCY = 4;
+
+/**
+ * 依據台股代碼推斷資產類型（符合 `00` 開頭且後接兩碼以上數字及選填英文字母者視為 `tw_etf`，其餘為 `tw_stock`）。
+ */
+export function inferTwAssetType(symbol: string): 'tw_stock' | 'tw_etf' {
+  const cleaned = symbol.trim();
+  return /^00\d{2,}[A-Z]?$/i.test(cleaned) ? 'tw_etf' : 'tw_stock';
+}
+
+/**
+ * 嚴格驗證市場標的代碼白名單（防禦 SSRF、路徑穿越與 URL 注入攻擊）：
+ * 僅允許英數字、`.` 與 `-`，長度介於 1～15 字元，且拒絕 `..`、首尾點號與任何 URL 控制字元。
+ */
+export function isValidMarketSymbol(symbol: string): boolean {
+  if (typeof symbol !== 'string') return false;
+  if (symbol.length < 1 || symbol.length > 15) return false;
+  if (symbol.includes('..')) return false;
+  if (symbol.startsWith('.') || symbol.endsWith('.')) return false;
+  return /^[A-Za-z0-9][A-Za-z0-9.-]{0,14}$/.test(symbol);
+}
+
+/**
+ * 並行抓取 TWSE 與 TPEx 全市場公開掛牌名稱對照表，合併去重（TWSE 優先）並僅保留白名單欄位。
+ * 單邊失敗時優雅降級回傳成功市場資料；雙邊皆失敗或結果皆為空時回傳 `ok: false, items: []`。
+ */
+export async function fetchTwSymbolDirectory(
+  options?: ProviderOptions
+): Promise<TwSymbolDirectoryResult> {
+  const fetcher = options?.fetcher ?? fetch;
+  const [twseRes, tpexRes] = await Promise.all([
+    safeFetchJson<Array<{ Code?: unknown; Name?: unknown }>>(fetcher, TWSE_SYMBOL_DIRECTORY_URL),
+    safeFetchJson<Array<{ SecuritiesCompanyCode?: unknown; CompanyName?: unknown }>>(
+      fetcher,
+      TPEX_SYMBOL_DIRECTORY_URL
+    ),
+  ]);
+
+  const entryMap = new Map<string, TwSymbolDirectoryEntry>();
+  const sources: TwMarketExchange[] = [];
+  const errors: string[] = [];
+
+  // 1. 先寫入 TWSE 資料（去重優先權高於 TPEx）
+  if (!twseRes.ok) {
+    errors.push(`TWSE 無法取得資料：${twseRes.error}`);
+  } else if (!Array.isArray(twseRes.data)) {
+    errors.push('TWSE 回傳格式異常');
+  } else {
+    let twseCount = 0;
+    for (const row of twseRes.data) {
+      if (!row || typeof row !== 'object') continue;
+      const symbol = typeof row.Code === 'string' ? row.Code.trim() : '';
+      const name = typeof row.Name === 'string' ? row.Name.trim() : '';
+      if (!symbol || !name) continue;
+      const key = symbol.toUpperCase();
+      if (!entryMap.has(key)) {
+        entryMap.set(key, {
+          symbol,
+          name,
+          assetType: inferTwAssetType(symbol),
+          market: 'TWSE',
+        });
+      }
+      twseCount += 1;
+    }
+    if (twseCount > 0) {
+      sources.push('TWSE');
+    } else {
+      errors.push('TWSE 未回傳任何掛牌資料');
+    }
+  }
+
+  // 2. 再補充 TPEx 資料（若與 TWSE 代碼重複則略過）
+  if (!tpexRes.ok) {
+    errors.push(`TPEx 無法取得資料：${tpexRes.error}`);
+  } else if (!Array.isArray(tpexRes.data)) {
+    errors.push('TPEx 回傳格式異常');
+  } else {
+    let tpexCount = 0;
+    for (const row of tpexRes.data) {
+      if (!row || typeof row !== 'object') continue;
+      const symbol =
+        typeof row.SecuritiesCompanyCode === 'string' ? row.SecuritiesCompanyCode.trim() : '';
+      const name = typeof row.CompanyName === 'string' ? row.CompanyName.trim() : '';
+      if (!symbol || !name) continue;
+      const key = symbol.toUpperCase();
+      if (!entryMap.has(key)) {
+        entryMap.set(key, {
+          symbol,
+          name,
+          assetType: inferTwAssetType(symbol),
+          market: 'TPEx',
+        });
+      }
+      tpexCount += 1;
+    }
+    if (tpexCount > 0) {
+      sources.push('TPEx');
+    } else {
+      errors.push('TPEx 未回傳任何掛牌資料');
+    }
+  }
+
+  const items = Array.from(entryMap.values());
+  if (items.length === 0) {
+    return {
+      ok: false,
+      items: [],
+      sources,
+      errors: errors.length > 0 ? errors : ['無法取得台股名稱對照表'],
+    };
+  }
+
+  return {
+    ok: true,
+    items,
+    sources,
+    errors,
+  };
+}
+
+/**
+ * 依據市場別、資產類型或代碼格式解析 Yahoo Finance 分割查詢候選代碼清單。
+ */
+function resolveSplitCandidateSymbols(asset: SplitLookupAssetInput): string[] {
+  const symbol = asset.symbol.trim();
+  if (asset.market === 'TWSE') {
+    return [symbol.toUpperCase().endsWith('.TW') ? symbol : `${symbol}.TW`];
+  }
+  if (asset.market === 'TPEx') {
+    return [symbol.toUpperCase().endsWith('.TWO') ? symbol : `${symbol}.TWO`];
+  }
+
+  // 若代碼本身已含點號（如 2330.TW 或 BRK.B），直接查詢原代碼
+  if (symbol.includes('.')) {
+    return [symbol];
+  }
+
+  const isTwAsset =
+    asset.assetType === 'tw_stock' ||
+    asset.assetType === 'tw_etf' ||
+    /^\d{4,6}[A-Z]?$/i.test(symbol);
+  if (isTwAsset) {
+    return [`${symbol}.TW`, `${symbol}.TWO`];
+  }
+
+  return [symbol];
+}
+
+/**
+ * 解析 Yahoo Finance Chart API 回傳的 `events.splits` 物件，過濾無效比例並轉為台北時區事件清單。
+ */
+function parseYahooSplitEvents(
+  symbol: string,
+  splitsRecord: Record<string, YahooChartSplitEventRaw> | undefined
+): MarketSplitEventDto[] {
+  if (!splitsRecord || typeof splitsRecord !== 'object') return [];
+
+  const parsedWithTs: Array<{ ts: number; event: MarketSplitEventDto }> = [];
+  for (const [tsKey, rawItem] of Object.entries(splitsRecord)) {
+    if (!rawItem || typeof rawItem !== 'object') continue;
+    const numerator = Number(rawItem.numerator);
+    const denominator = Number(rawItem.denominator);
+
+    // 排除無效數字、<= 0 或 1:1 等未實際改變股數的事件
+    if (
+      !Number.isFinite(numerator) ||
+      !Number.isFinite(denominator) ||
+      numerator <= 0 ||
+      denominator <= 0 ||
+      numerator === denominator
+    ) {
+      continue;
+    }
+
+    const rawTs = rawItem.date ?? Number(tsKey);
+    const tsNum = typeof rawTs === 'number' ? rawTs : Number(rawTs);
+    const date = unixSecondsToTaipeiDate(tsNum, '');
+    if (!date) continue;
+
+    parsedWithTs.push({
+      ts: tsNum,
+      event: {
+        symbol,
+        date,
+        actionKind: numerator > denominator ? 'split' : 'reverse_split',
+        ratioNumerator: numerator,
+        ratioDenominator: denominator,
+      },
+    });
+  }
+
+  parsedWithTs.sort((a, b) => a.ts - b.ts);
+  return parsedWithTs.map((entry) => entry.event);
+}
+
+/**
+ * 查詢單一標的的去識別化歷史股票分割事件（依序嘗試候選 Yahoo 代碼）。
+ */
+async function fetchSingleAssetSplits(
+  fetcher: typeof fetch,
+  asset: SplitLookupAssetInput
+): Promise<
+  | { ok: true; splits: MarketSplitEventDto[] }
+  | { ok: false; symbol: string; error: string }
+> {
+  const candidates = resolveSplitCandidateSymbols(asset);
+  let lastError = 'Yahoo Finance 查無分割資料';
+
+  for (const yahooSymbol of candidates) {
+    // 隱私去識別化：固定使用 range=max&interval=1mo&events=split，絕不帶入個人交易日期區間
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+      yahooSymbol
+    )}?range=max&interval=1mo&events=split`;
+    const res = await safeFetchJson<YahooChartResponse>(fetcher, url);
+
+    if (!res.ok) {
+      lastError = res.error;
+      continue;
+    }
+
+    const firstResult = res.data?.chart?.result?.[0];
+    if (!firstResult) {
+      lastError = res.data?.chart?.error?.description || 'Yahoo Finance 查無標的資料';
+      continue;
+    }
+
+    const splits = parseYahooSplitEvents(asset.symbol, firstResult.events?.splits);
+    return { ok: true, splits };
+  }
+
+  return { ok: false, symbol: asset.symbol, error: lastError };
+}
+
+/**
+ * 批次查詢多檔標的之去識別化歷史股票分割事件（固定全歷史區間查詢，控制併發上限為 4）。
+ */
+export async function fetchMarketSplits(
+  assets: SplitLookupAssetInput[],
+  options?: ProviderOptions
+): Promise<MarketSplitsResult> {
+  if (!Array.isArray(assets) || assets.length === 0) {
+    return { ok: true, splits: [], errors: [] };
+  }
+
+  const fetcher = options?.fetcher ?? fetch;
+  const results = new Array<
+    { ok: true; splits: MarketSplitEventDto[] } | { ok: false; symbol: string; error: string }
+  >(assets.length);
+
+  let nextIndex = 0;
+  const workerCount = Math.min(SPLITS_FETCH_CONCURRENCY, assets.length);
+
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const currentIndex = nextIndex;
+      nextIndex += 1;
+      if (currentIndex >= assets.length) break;
+
+      const asset = assets[currentIndex];
+      try {
+        results[currentIndex] = await fetchSingleAssetSplits(fetcher, asset);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err || '查詢分割事件失敗');
+        results[currentIndex] = {
+          ok: false,
+          symbol: asset.symbol,
+          error: msg.slice(0, 160),
+        };
+      }
+    }
+  });
+
+  await Promise.all(workers);
+
+  const splits: MarketSplitEventDto[] = [];
+  const errors: Array<{ symbol: string; error: string }> = [];
+  let anySuccess = false;
+
+  for (const res of results) {
+    if (!res) continue;
+    if (res.ok) {
+      anySuccess = true;
+      splits.push(...res.splits);
+    } else {
+      errors.push({ symbol: res.symbol, error: res.error });
+    }
+  }
+
+  return {
+    ok: errors.length === 0 || anySuccess,
+    splits,
+    errors,
+  };
 }

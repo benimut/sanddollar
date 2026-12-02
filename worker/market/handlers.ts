@@ -8,6 +8,8 @@
  * - GET /api/market/tracked：查詢已自動登記之公開行情追蹤清單（camelCase）
  * - PATCH /api/market/tracked/:symbol：僅允許切換 isActive 與 providerHint ('auto' | 'manual_only')
  * - POST /api/market/tracked：固定回傳 405（嚴禁手動新增非持倉代碼）
+ * - GET /api/market/tw-symbols：免 Supabase 查詢 TWSE / TPEx 台股名稱對照表
+ * - POST /api/market/splits：免 Supabase 之去識別化歷史股票分割查詢
  */
 
 import {
@@ -21,9 +23,14 @@ import {
 import {
   fetchFxRate,
   fetchMarketQuote,
+  fetchMarketSplits,
+  fetchTwSymbolDirectory,
   getTaipeiToday,
+  isValidMarketSymbol,
   type MarketAssetType,
   type ProviderHint,
+  type SplitLookupAssetInput,
+  type TwMarketExchange,
 } from './providers';
 
 /** Market API 與 Cron 所需的 Worker 環境變數介面 */
@@ -73,14 +80,14 @@ export interface TrackedAssetDto {
 }
 
 /**
- * 建構標準 JSON 回應並附上基礎安全與禁快取標頭。
+ * 建構標準 JSON 回應並附上基礎安全與快取控制標頭。
  */
-function jsonResponse(payload: unknown, status = 200): Response {
+function jsonResponse(payload: unknown, status = 200, cacheControl = 'no-store'): Response {
   return new Response(JSON.stringify(payload), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
+      'Cache-Control': cacheControl,
     },
   });
 }
@@ -687,6 +694,222 @@ async function handleMarketBackup(
   );
 }
 
+/** /api/market/splits 請求本文位元組大小上限（16 KB） */
+const MAX_SPLITS_BODY_BYTES = 16 * 1024;
+
+/** /api/market/splits 單次去重後查詢標的上限（20 檔） */
+const MAX_SPLITS_SYMBOLS = 20;
+
+/**
+ * 安全取得 Cloudflare Workers `caches.default` 實例（測試或非 Workers 環境安全回傳 undefined）。
+ */
+function getCloudflareDefaultCache(): Cache | undefined {
+  if (typeof caches === 'undefined') return undefined;
+  const cacheStorage = caches as unknown as { default?: Cache };
+  return cacheStorage?.default;
+}
+
+/**
+ * 處理 GET /api/market/tw-symbols（免 Supabase）：
+ * 並行向 TWSE 與 TPEx 取得台股名稱對照表並合併去重，僅於雙市場皆成功且有資料時設定公開快取 1 小時。
+ */
+async function handleMarketTwSymbols(
+  request: Request,
+  deps?: MarketHandlerDeps
+): Promise<Response> {
+  if (request.method !== 'GET') {
+    return jsonResponse({ error: '僅支援 GET 請求' }, 405);
+  }
+
+  const result = await fetchTwSymbolDirectory({ fetcher: deps?.fetcher });
+  if (!result.ok || result.items.length === 0) {
+    return jsonResponse(
+      {
+        error: '無法取得台股名稱對照表',
+        errors: result.errors,
+      },
+      502
+    );
+  }
+
+  // 僅當 TWSE 與 TPEx 雙市場皆成功且無任何錯誤時，允許公開邊緣快取 3600 秒
+  const bothMarketsSucceeded =
+    result.sources.includes('TWSE') &&
+    result.sources.includes('TPEx') &&
+    result.errors.length === 0;
+  const cacheControl = bothMarketsSucceeded ? 'public, max-age=3600' : 'no-store';
+
+  return jsonResponse(
+    {
+      items: result.items,
+      errors: result.errors,
+    },
+    200,
+    cacheControl
+  );
+}
+
+/**
+ * 處理 POST /api/market/splits（免 Supabase）：
+ * 嚴格驗證位元組上限（≤ 16 KB）、標的數量上限（≤ 20 檔）與代碼白名單，執行去識別化歷史分割查詢。
+ * 嚴禁於任何 console 或錯誤回應中洩漏請求標的清單或請求本文。
+ */
+async function handleMarketSplits(
+  request: Request,
+  deps?: MarketHandlerDeps
+): Promise<Response> {
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: '僅支援 POST 請求' }, 405);
+  }
+
+  const contentLengthHeader = request.headers.get('content-length');
+  if (contentLengthHeader) {
+    const parsedLength = Number(contentLengthHeader);
+    if (Number.isFinite(parsedLength) && parsedLength > MAX_SPLITS_BODY_BYTES) {
+      return jsonResponse({ error: '請求內容超過大小上限' }, 413);
+    }
+  }
+
+  let rawText: string;
+  try {
+    rawText = await request.text();
+  } catch {
+    return jsonResponse({ error: '無法讀取請求內容' }, 400);
+  }
+
+  const byteLength = new TextEncoder().encode(rawText).byteLength;
+  if (byteLength > MAX_SPLITS_BODY_BYTES) {
+    return jsonResponse({ error: '請求內容超過大小上限' }, 413);
+  }
+
+  if (!rawText.trim()) {
+    return jsonResponse({ error: '請求格式必須為 JSON 物件' }, 400);
+  }
+
+  let parsedBody: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(rawText) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return jsonResponse({ error: '請求格式必須為 JSON 物件' }, 400);
+    }
+    parsedBody = parsed as Record<string, unknown>;
+  } catch {
+    return jsonResponse({ error: '無效的 JSON 請求格式' }, 400);
+  }
+
+  const rawList = Array.isArray(parsedBody.assets)
+    ? parsedBody.assets
+    : Array.isArray(parsedBody.symbols)
+      ? parsedBody.symbols
+      : null;
+
+  if (!rawList) {
+    return jsonResponse({ error: '請提供有效的查詢標的陣列' }, 400);
+  }
+
+  const seen = new Set<string>();
+  const assets: SplitLookupAssetInput[] = [];
+
+  for (const entry of rawList) {
+    let rawSymbol = '';
+    let rawMarket: unknown;
+    let rawAssetType: unknown;
+
+    if (typeof entry === 'string') {
+      rawSymbol = entry.trim();
+    } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      const obj = entry as Record<string, unknown>;
+      if (typeof obj.symbol !== 'string') {
+        return jsonResponse({ error: '標的代碼格式不合法' }, 400);
+      }
+      rawSymbol = obj.symbol.trim();
+      rawMarket = obj.market;
+      rawAssetType = obj.assetType;
+    } else {
+      return jsonResponse({ error: '查詢標的項目格式不合法' }, 400);
+    }
+
+    if (!isValidMarketSymbol(rawSymbol)) {
+      return jsonResponse({ error: '包含無效的標的代碼格式' }, 400);
+    }
+
+    let market: TwMarketExchange | undefined;
+    if (typeof rawMarket === 'string') {
+      const marketUpper = rawMarket.trim().toUpperCase();
+      if (marketUpper === 'TWSE') {
+        market = 'TWSE';
+      } else if (marketUpper === 'TPEX') {
+        market = 'TPEx';
+      }
+    }
+
+    const assetTypeStr = typeof rawAssetType === 'string' ? rawAssetType.trim() : '';
+    const assetType = VALID_ASSET_TYPES.has(assetTypeStr as MarketAssetType)
+      ? (assetTypeStr as MarketAssetType)
+      : undefined;
+
+    const dedupeKey = rawSymbol.toUpperCase();
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    assets.push({
+      symbol: rawSymbol,
+      ...(market ? { market } : {}),
+      ...(assetType ? { assetType } : {}),
+    });
+
+    if (assets.length > MAX_SPLITS_SYMBOLS) {
+      return jsonResponse({ error: '單次查詢標的數量不可超過 20 檔' }, 400);
+    }
+  }
+
+  if (assets.length === 0) {
+    return jsonResponse({ splits: [], errors: [] }, 200);
+  }
+
+  // 構造完全去識別化的 Cloudflare Cache Key（僅含排序後的標的與市場提示，不含任何個人欄位）
+  const edgeCache = getCloudflareDefaultCache();
+  const normalizedCacheKey = [...assets]
+    .sort((a, b) => a.symbol.localeCompare(b.symbol))
+    .map((item) => `${item.symbol.toUpperCase()}:${item.market ?? ''}:${item.assetType ?? ''}`)
+    .join(',');
+  const cacheKeyRequest = new Request(
+    `https://market-cache.internal/api/market/splits/v1?q=${encodeURIComponent(normalizedCacheKey)}`,
+    { method: 'GET' }
+  );
+
+  if (edgeCache) {
+    try {
+      const cachedRes = await edgeCache.match(cacheKeyRequest);
+      if (cachedRes) {
+        const cachedPayload = (await cachedRes.json()) as unknown;
+        return jsonResponse(cachedPayload, 200);
+      }
+    } catch {
+      // Cache API 異常時安全略過，直接降級查詢上游
+    }
+  }
+
+  const result = await fetchMarketSplits(assets, { fetcher: deps?.fetcher });
+  const responsePayload = {
+    splits: result.splits,
+    errors: result.errors,
+  };
+
+  if (edgeCache && result.errors.length === 0) {
+    try {
+      await edgeCache.put(
+        cacheKeyRequest,
+        jsonResponse(responsePayload, 200, 'public, max-age=86400')
+      );
+    } catch {
+      // Cache API 寫入異常時安全略過
+    }
+  }
+
+  return jsonResponse(responsePayload, 200);
+}
+
 /**
  * /api/market/* 路由總進入點。
  */
@@ -696,6 +919,25 @@ export async function handleMarketRequest(
   url: URL,
   deps?: MarketHandlerDeps
 ): Promise<Response> {
+  const pathname = url.pathname.replace(/\/+$/, '');
+
+  // 免依賴 Supabase Secrets 之公開市場資料端點，於驗證 Supabase 設定前優先攔截處理
+  if (pathname === '/api/market/tw-symbols') {
+    try {
+      return await handleMarketTwSymbols(request, deps);
+    } catch (err: unknown) {
+      return buildSafeErrorResponse(err, '');
+    }
+  }
+
+  if (pathname === '/api/market/splits') {
+    try {
+      return await handleMarketSplits(request, deps);
+    } catch (err: unknown) {
+      return buildSafeErrorResponse(err, '');
+    }
+  }
+
   const config = resolveSupabaseConfig(env);
   if (!config) {
     return jsonResponse(
@@ -712,8 +954,6 @@ export async function handleMarketRequest(
     serviceRoleKey: config.serviceRoleKey,
     fetcher: deps?.fetcher,
   });
-
-  const pathname = url.pathname.replace(/\/+$/, '');
 
   try {
     if (pathname === '/api/market/quotes') {
