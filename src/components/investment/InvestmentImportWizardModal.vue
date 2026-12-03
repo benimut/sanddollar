@@ -513,7 +513,7 @@ async function lookupSplitsIfEligible(
   if (!isCathayPluginSelected.value || selectedAccountId.value === undefined) {
     return false;
   }
-  if (result.fileErrors.length > 0 || (result.unresolvedSymbols?.length ?? 0) > 0) {
+  if (result.fileErrors.length > 0) {
     return false;
   }
 
@@ -576,8 +576,12 @@ async function lookupSplitsIfEligible(
     return false;
   }
 
+  // 僅於本機簽章納入首次買入日期（絕不傳送至 API），以確保後續補填更早買進日時可重算篩選
   const signature = eligibleAssets
-    .map((a) => `${a.symbol.toUpperCase()}:${a.assetType ?? ''}:${a.market ?? ''}`)
+    .map((a) => {
+      const upperSym = a.symbol.toUpperCase();
+      return `${upperSym}:${a.assetType ?? ''}:${a.market ?? ''}:${firstBuyBySymbol.get(upperSym) ?? ''}`;
+    })
     .sort()
     .join('|');
   if (signature === lastSplitLookupKey.value) {
@@ -601,15 +605,26 @@ async function lookupSplitsIfEligible(
   }
 
   if (!splitRes.ok) {
+    lastSplitLookupKey.value = '';
     splitLookupMessage.value =
       splitRes.message || '目前無法取得歷史股票分割參考資料（不影響手動匯入）。';
     return false;
+  }
+
+  if (splitRes.errors.length > 0) {
+    // 部分標的查詢失敗時不鎖死重試，並顯示友善非阻斷提醒
+    lastSplitLookupKey.value = '';
+    const failedSymbols = splitRes.errors.map((e) => e.symbol).filter(Boolean).join('、');
+    splitLookupMessage.value = failedSymbols
+      ? `部分標的無法取得歷史股票分割參考資料（${failedSymbols}），若曾發生分割請確認或手動補登。`
+      : '部分標的無法取得歷史股票分割參考資料，若曾發生分割請確認或手動補登。';
   }
 
   // 本機篩選：僅保留 split.date > firstBuyDate，並進行 ±14 天同帳戶同標的防重比對
   const existingCorpActions = latestEvents.filter(
     (ev) => ev.accountId === accId && ev.type === 'corporate_action' && Boolean(ev.symbol),
   );
+  const previousSuggestionMap = new Map(splitSuggestions.value.map((item) => [item.key, item]));
 
   const suggestions: SplitSuggestionItem[] = [];
   const seenKeys = new Set<string>();
@@ -636,15 +651,17 @@ async function lookupSplitsIfEligible(
       ? `±14 天內已存在同標的或鄰近日期（${nearestExisting.date}）分割紀錄，已預設取消勾選以防重複`
       : undefined;
 
+    const prevItem = previousSuggestionMap.get(itemKey);
+
     suggestions.push({
       key: itemKey,
       symbol: sp.symbol.trim(),
-      assetName: assetNameBySymbol.get(upperSym),
+      assetName: assetNameBySymbol.get(upperSym) ?? prevItem?.assetName,
       date: sp.date,
       actionKind: sp.actionKind,
-      ratioNumerator: sp.ratioNumerator,
-      ratioDenominator: sp.ratioDenominator,
-      selected: !nearestExisting,
+      ratioNumerator: prevItem ? prevItem.ratioNumerator : sp.ratioNumerator,
+      ratioDenominator: prevItem ? prevItem.ratioDenominator : sp.ratioDenominator,
+      selected: prevItem ? prevItem.selected : !nearestExisting,
       ...(nearExistingWarning ? { nearExistingWarning } : {}),
     });
   }
