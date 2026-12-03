@@ -1335,10 +1335,9 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       expect(interestRow!.textContent).toContain('存款息');
     });
 
-    it('上傳含 dailySyncType=expense（分類與支付方式留空）之標準 CSV 時，步驟三顯示「同步日常消費設定」批次選填區塊，選填後可雙寫投資與日常支出', async () => {
+    it('上傳含 dailySyncType=expense 之標準 CSV 時，應於預覽列顯示逐筆設定、無「請選擇...」、自動帶入 CSV dailyMerchant 並支援就地新增分類與支付方式後雙寫', async () => {
       await db.categories.bulkAdd([
         { name: '餐飲', type: 'expense', isDefault: true, isPreferred: false },
-        { name: '交通', type: 'expense', isDefault: true, isPreferred: false },
       ]);
       await db.paymentMethods.bulkAdd([
         { name: '測試電支', isDefault: false, isPreferred: false },
@@ -1362,63 +1361,77 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
 
       const fileInput = await advanceWizardToUploadStep(container, accountId);
 
+      // 兩筆出金：第一筆預先帶入 dailyMerchant「早餐店」，第二筆全部留空待逐筆就地新增
       const csvText = [
         'date,type,currency,amount,dailySyncType,dailyCategory,dailyPaymentMethod,dailyMerchant,note',
-        '2026-03-10,withdraw,TWD,1500,expense,,,,測試消費同步',
+        '2026-03-10,withdraw,TWD,1500,expense,,,早餐店,測試消費同步1',
+        '2026-03-11,withdraw,TWD,800,expense,,,,測試消費同步2',
       ].join('\n');
       dispatchFileUpload(
         fileInput,
         new File([csvText], 'withdraw-expense-sync.csv', { type: 'text/csv' }),
       );
-      await flushAsync(120);
+      await flushAsync(140);
 
-      // 步驟三應顯示「同步日常消費設定」批次選填區塊
-      expect(container.textContent).toContain('同步日常消費設定');
+      // 不應存在上方批次設定區塊
+      expect(container.querySelector('[data-testid="batch-daily-sync-section"]')).toBeNull();
+
+      // 預覽列內應顯示逐筆設定，且自動帶入第一筆的 dailyMerchant「早餐店」
+      const row0Sync = container.querySelector('[data-testid="row-daily-sync-0"]');
+      const row1Sync = container.querySelector('[data-testid="row-daily-sync-1"]');
+      expect(row0Sync).not.toBeNull();
+      expect(row1Sync).not.toBeNull();
+
+      const row0Merchant = container.querySelector<HTMLInputElement>('[data-testid="row-daily-merchant-0"]');
+      expect(row0Merchant?.value).toBe('早餐店');
+
+      // 下拉選單不得出現「請選擇」佔位文字
+      const row0CatSelect = container.querySelector<HTMLSelectElement>('[data-testid="row-daily-category-0"]')!;
+      const row0PaySelect = container.querySelector<HTMLSelectElement>('[data-testid="row-daily-payment-method-0"]')!;
+      expect(Array.from(row0CatSelect.options).some((opt) => opt.textContent?.includes('請選擇'))).toBe(false);
+      expect(Array.from(row0PaySelect.options).some((opt) => opt.textContent?.includes('請選擇'))).toBe(false);
 
       const commitBtn =
         findButton(container, '確認匯入', '[data-testid="btn-commit-import"]') ??
         findButton(container, '開始匯入') ??
         findButton(container, '寫入');
       expect(commitBtn).not.toBeNull();
-      // 未選填分類與支付方式時應為 disabled
-      expect(commitBtn!.disabled, '未選填同步日常消費之分類與支付方式前，確認匯入必須為 disabled').toBe(true);
+      expect(commitBtn!.disabled, '未完成所有同步列設定前，確認匯入必須為 disabled').toBe(true);
 
-      // 在「同步日常消費設定」區塊中尋找分類與支付方式選單
-      const selects = Array.from(container.querySelectorAll<HTMLSelectElement>('select'));
-      const catSelect =
-        container.querySelector<HTMLSelectElement>('[data-testid="batch-daily-category"]') ??
-        selects.find((sel) =>
-          Array.from(sel.options).some((opt) => opt.value === '餐飲' || opt.textContent?.includes('餐飲')),
-        );
-      const paySelect =
-        container.querySelector<HTMLSelectElement>('[data-testid="batch-daily-payment-method"]') ??
-        selects.find((sel) =>
-          Array.from(sel.options).some((opt) => opt.value === '測試電支' || opt.textContent?.includes('測試電支')),
-        );
-
-      expect(catSelect, '步驟三應提供本機日常支出分類選單').toBeDefined();
-      expect(paySelect, '步驟三應提供本機支付方式選單').toBeDefined();
-
-      catSelect!.value = '餐飲';
-      catSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+      // 第一筆選既有分類「餐飲」與支付方式「測試電支」
+      row0CatSelect.value = '餐飲';
+      row0CatSelect.dispatchEvent(new Event('change', { bubbles: true }));
       await flushAsync(60);
+      row0PaySelect.value = '測試電支';
+      row0PaySelect.dispatchEvent(new Event('change', { bubbles: true }));
+      await flushAsync(80);
 
-      paySelect!.value = '測試電支';
-      paySelect!.dispatchEvent(new Event('change', { bubbles: true }));
+      // 第二筆於列內直接「+ 新增分類...」建立「投資提領」與「+ 新增支付方式...」建立「新銀行帳戶」
+      const row1CatSelect = container.querySelector<HTMLSelectElement>('[data-testid="row-daily-category-1"]')!;
+      row1CatSelect.value = '__add_new__';
+      row1CatSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      await flushAsync(40);
+
+      const addCatInput = container.querySelector<HTMLInputElement>('[data-testid="row-daily-add-input-1"]')!;
+      addCatInput.value = '投資提領';
+      addCatInput.dispatchEvent(new Event('input', { bubbles: true }));
+      await flushAsync(20);
+      container.querySelector<HTMLButtonElement>('[data-testid="row-daily-add-confirm-1"]')!.click();
+      await flushAsync(100);
+
+      const row1PaySelect = container.querySelector<HTMLSelectElement>('[data-testid="row-daily-payment-method-1"]')!;
+      row1PaySelect.value = '__add_new__';
+      row1PaySelect.dispatchEvent(new Event('change', { bubbles: true }));
+      await flushAsync(40);
+
+      const addPayInput = container.querySelector<HTMLInputElement>('[data-testid="row-daily-add-input-1"]')!;
+      addPayInput.value = '新銀行帳戶';
+      addPayInput.dispatchEvent(new Event('input', { bubbles: true }));
+      await flushAsync(20);
+      container.querySelector<HTMLButtonElement>('[data-testid="row-daily-add-confirm-1"]')!.click();
       await flushAsync(120);
 
-      const merchantInput = container.querySelector<HTMLInputElement>(
-        '[data-testid="batch-daily-merchant"], input[name="dailyMerchant"]',
-      );
-      if (merchantInput) {
-        merchantInput.value = '測試消費';
-        merchantInput.dispatchEvent(new Event('input', { bubbles: true }));
-        merchantInput.dispatchEvent(new Event('change', { bubbles: true }));
-        await flushAsync(80);
-      }
-
-      // 選填完整後應自動重算並轉為 enabled
-      expect(commitBtn!.disabled, '補齊日常消費分類與支付方式後，確認匯入應轉為 enabled').toBe(false);
+      expect(commitBtn!.disabled, '兩筆皆完成逐筆設定後，確認匯入應轉為 enabled').toBe(false);
 
       commitBtn!.click();
       await flushAsync(140);
@@ -1426,15 +1439,13 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       const invEvents = await getInvestmentEvents(investmentDb);
       const expenses = await getExpenses();
 
-      expect(invEvents).toHaveLength(1);
-      expect(expenses).toHaveLength(1);
-      expect(invEvents[0].type).toBe('withdraw');
-      expect(invEvents[0].syncedDailyType).toBe('expense');
-      expect(invEvents[0].syncedDailyRecordId).toBe(expenses[0].id);
-
-      expect(expenses[0].totalAmount).toBe(1500);
+      expect(invEvents).toHaveLength(2);
+      expect(expenses).toHaveLength(2);
       expect(expenses[0].items[0].category).toBe('餐飲');
       expect(expenses[0].paymentMethod).toBe('測試電支');
+      expect(expenses[0].merchant).toBe('早餐店');
+      expect(expenses[1].items[0].category).toBe('投資提領');
+      expect(expenses[1].paymentMethod).toBe('新銀行帳戶');
     });
   });
 
@@ -2553,6 +2564,48 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         expect(splitsSpy).toHaveBeenCalledTimes(2);
         expect(mountRes.container.textContent).toContain('2025-06-11');
         expect(mountRes.container.textContent).not.toContain('OVERSOLD_LOT');
+      });
+
+      it('國泰 CSV 步驟三若 Cloudflare Access 尚未登入或授權過期，應顯示登入提示與前往登入按鈕', async () => {
+        marketApi.clearTwSymbolDirectoryCache();
+        vi.spyOn(marketApi, 'fetchTwSymbolDirectory').mockResolvedValue({
+          ok: false,
+          statusKind: 'auth_required',
+          message: '尚未通過 Cloudflare Access 登入或授權已過期，請重新登入後再同步最新公開行情。',
+          items: [],
+          errors: [],
+        });
+
+        const accountId = await addInvestmentAccount(
+          {
+            name: 'A',
+            initialCapitalTwd: 500000,
+            initialCapitalDate: '2025-01-01',
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          },
+          investmentDb,
+        );
+        const accounts = await investmentDb.accounts.toArray();
+
+        const mountRes = mountControllableWizardModal({ accounts });
+        activeCleanups.push(mountRes.cleanup);
+        await flushAsync(80);
+
+        // 步驟 1、2 不應提前出現 Access 登入提示
+        expect(mountRes.container.querySelector('[data-testid="import-access-auth-prompt"]')).toBeNull();
+
+        await advanceWizardToUploadStep(
+          mountRes.container,
+          accountId,
+          'cathay_sec_tw_csv',
+        );
+        await flushAsync(100);
+
+        const promptEl = mountRes.container.querySelector('[data-testid="import-access-auth-prompt"]');
+        const loginBtn = mountRes.container.querySelector('[data-testid="btn-import-access-login"]');
+        expect(promptEl, '步驟三應顯示 Cloudflare Access 登入提示卡片').not.toBeNull();
+        expect(loginBtn, '步驟三應提供前往 Cloudflare Access 登入按鈕').not.toBeNull();
       });
     });
   });

@@ -225,6 +225,7 @@ export async function previewBrokerImport(
     existingEvents,
     forceIncludeDuplicateIndices = [],
     dailySyncDefaults,
+    dailySyncOverridesByRowIndex,
     symbolByNameMap,
     extraEvents = [],
     symbolsToUpsert: inputSymbolsToUpsert = [],
@@ -296,7 +297,20 @@ export async function previewBrokerImport(
       continue;
     }
 
-    const mergedMeta = mergeDailySyncMeta(parsedRow.dailySyncMeta, dailySyncDefaults);
+    const rowOverride = parsedRow.dailySyncMeta
+      ? dailySyncOverridesByRowIndex?.[parsedRow.rowIndex]
+      : undefined;
+    const effectiveRowMeta =
+      parsedRow.dailySyncMeta && rowOverride
+        ? {
+            ...parsedRow.dailySyncMeta,
+            ...('category' in rowOverride ? { category: rowOverride.category } : {}),
+            ...('paymentMethod' in rowOverride ? { paymentMethod: rowOverride.paymentMethod } : {}),
+            ...('incomeSource' in rowOverride ? { incomeSource: rowOverride.incomeSource } : {}),
+            ...('merchant' in rowOverride ? { merchant: rowOverride.merchant } : {}),
+          }
+        : parsedRow.dailySyncMeta;
+    const mergedMeta = mergeDailySyncMeta(effectiveRowMeta, dailySyncDefaults);
     const dailySyncErrors = mergedMeta ? validateMergedDailySyncMeta(mergedMeta) : [];
 
     const fullEvent: Omit<InvestmentEvent, 'id'> = {

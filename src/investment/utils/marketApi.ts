@@ -198,6 +198,9 @@ async function requestMarketJson<T>(
   try {
     const init: RequestInit = {
       method: options.method,
+      credentials: 'same-origin',
+      redirect: 'manual',
+      cache: 'no-store',
     };
     if (options.body !== undefined) {
       init.headers = { 'Content-Type': 'application/json' };

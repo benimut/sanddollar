@@ -11,7 +11,15 @@
  */
 
 import { computed, onMounted, ref, watch } from 'vue';
-import { db, getCategories, getPaymentMethods } from '@/db';
+import {
+  addCategory,
+  addIncomeSource,
+  addPaymentMethod,
+  db,
+  getCategories,
+  getIncomeSourceRecords,
+  getPaymentMethods,
+} from '@/db';
 import {
   getAllTrackedAssetsCache,
   getInvestmentAccounts,
@@ -25,7 +33,7 @@ import { commitBrokerImport, previewBrokerImport } from '@/investment/importers/
 import { normalizeAssetNameForLookup } from '@/investment/importers/utils';
 import type {
   BrokerImportPreviewResult,
-  ImportDailySyncDefaults,
+  ImportRowDailySyncMeta,
   SymbolResolutionEntry,
   UnresolvedSymbolItem,
 } from '@/investment/importers/types';
@@ -34,6 +42,7 @@ import {
   fetchTwSymbolDirectory,
   type SplitLookupAssetInput,
 } from '@/investment/utils/marketApi';
+import { classifyCloudflareJsonResponse, isBrowserOffline } from '@/utils/cloudflareApi';
 import { sortStringsNaturally } from '@/utils/sort';
 import {
   getInvestmentEventDisplayLabel,
@@ -131,14 +140,27 @@ const splitLookupMessage = ref('');
 /** 前次已完成查詢的去重標的簽章（避免重複查詢覆蓋使用者微調） */
 const lastSplitLookupKey = ref('');
 
-/** 日常消費同步批次補齊選項與設定（初始必為空字串，避免未選即通過驗證） */
+/** 日常帳本選項清單（供預覽列逐筆設定與即時新增） */
 const dailyExpenseCategories = ref<string[]>([]);
+const dailyIncomeCategories = ref<string[]>([]);
 const dailyPaymentMethods = ref<string[]>([]);
-const batchDailyCategory = ref('');
-const batchDailyPaymentMethod = ref('');
-const batchDailyMerchant = ref('');
+const dailyIncomeSources = ref<string[]>([]);
 
-/** 預覽請求序號，確保快速變更批次設定時不會以舊預覽結果覆蓋新狀態 */
+/** 逐筆日常同步覆寫設定（key 為 rowIndex） */
+const rowDailySyncOverrides = ref<Record<number, Partial<ImportRowDailySyncMeta>>>({});
+
+/** 逐筆內嵌新增日常選項狀態（key 為 rowIndex） */
+const rowAddFieldState = ref<
+  Record<
+    number,
+    { mode: 'category' | 'payment' | 'source' | null; inputValue: string; error: string }
+  >
+>({});
+
+/** 步驟三 Cloudflare Access 授權狀態（僅於國泰 CSV 步驟三顯示提示） */
+const accessAuthState = ref<'unknown' | 'checking' | 'authenticated' | 'required'>('unknown');
+
+/** 預覽請求序號，確保快速變更設定時不會以舊預覽結果覆蓋新狀態 */
 let previewRequestSeq = 0;
 /** 歷史分割查詢遞增序號，防止非同步競態覆蓋 */
 let splitLookupSeq = 0;
@@ -172,22 +194,6 @@ const filteredPreviewRows = computed(() => {
   return rows;
 });
 
-/** 是否存在標記同步至日常消費支出之資料列 */
-const hasDailyExpenseSyncRows = computed(() =>
-  Boolean(
-    previewResult.value?.rows.some(
-      (row) => row.dailySyncMeta?.targetDailyType === 'expense',
-    ),
-  ),
-);
-
-/** 組裝目前批次日常消費同步預設參數 */
-const currentDailySyncDefaults = computed<ImportDailySyncDefaults>(() => ({
-  category: batchDailyCategory.value.trim() || undefined,
-  paymentMethod: batchDailyPaymentMethod.value.trim() || undefined,
-  merchant: batchDailyMerchant.value.trim() || undefined,
-}));
-
 /** 是否允許執行原子寫入 */
 const canCommit = computed(() => {
   if (isProcessing.value || commitSummary.value !== null) return false;
@@ -195,14 +201,18 @@ const canCommit = computed(() => {
   return previewResult.value.valid && previewResult.value.eventsToCommit.length > 0;
 });
 
-/** 載入日常帳本之支出分類與支付方式選項 */
-async function loadDailyExpenseOptions() {
-  const [categories, methods] = await Promise.all([
+/** 載入日常帳本之分類、支付方式與收入來源選項 */
+async function loadDailySyncOptions() {
+  const [expenseCats, incomeCats, methods, sources] = await Promise.all([
     getCategories('expense'),
+    getCategories('income'),
     getPaymentMethods(),
+    getIncomeSourceRecords(),
   ]);
-  dailyExpenseCategories.value = sortStringsNaturally(categories.map((c) => c.name));
+  dailyExpenseCategories.value = sortStringsNaturally(expenseCats.map((c) => c.name));
+  dailyIncomeCategories.value = sortStringsNaturally(incomeCats.map((c) => c.name));
   dailyPaymentMethods.value = sortStringsNaturally(Array.isArray(methods) ? methods : []);
+  dailyIncomeSources.value = sortStringsNaturally(sources.map((s) => s.name));
 }
 
 /** 載入可用投資帳戶清單 */
@@ -250,6 +260,8 @@ function clearSensitiveImportState() {
   lastSplitLookupKey.value = '';
   manualSymbolOverrides.value = {};
   manualDraftInputs.value = {};
+  rowDailySyncOverrides.value = {};
+  rowAddFieldState.value = {};
   symbolDirectoryNotice.value = '';
   splitLookupSeq += 1;
 }
@@ -262,12 +274,10 @@ function resetWizardState() {
   baseSymbolLookupMap.value = new Map();
   symbolMetaByCode.value = new Map();
   hasLoadedSymbolDirectory.value = false;
+  accessAuthState.value = 'unknown';
   commitSummary.value = null;
   actionError.value = '';
   isProcessing.value = false;
-  batchDailyCategory.value = '';
-  batchDailyPaymentMethod.value = '';
-  batchDailyMerchant.value = '';
 }
 
 /**
@@ -337,10 +347,15 @@ async function loadSymbolDirectorySources(force = false) {
 
     // 1. Worker 名冊（最低優先序）
     if (dirRes.ok) {
+      accessAuthState.value = 'authenticated';
+      hasLoadedSymbolDirectory.value = true;
       for (const item of dirRes.items) {
         registerLookupSource(item.symbol, item.name, item.assetType, item.market);
       }
     } else {
+      if (dirRes.statusKind === 'auth_required') {
+        accessAuthState.value = 'required';
+      }
       symbolDirectoryNotice.value =
         dirRes.message || '目前無法取得遠端台股名稱對照表，可於下方手動補填股票代號。';
     }
@@ -358,7 +373,6 @@ async function loadSymbolDirectorySources(force = false) {
 
     baseSymbolLookupMap.value = map;
     symbolMetaByCode.value = metaMap;
-    hasLoadedSymbolDirectory.value = true;
   } catch {
     symbolDirectoryNotice.value =
       '載入股名對照表時發生異常，可於下方手動補填股票代號繼續匯入。';
@@ -475,6 +489,47 @@ function handleDownloadTemplate() {
   URL.revokeObjectURL(url);
 }
 
+/** 檢查步驟三國泰 CSV 線上查詢所需的 Cloudflare Access 授權狀態 */
+async function checkCathayAccessAuth(): Promise<void> {
+  if (!isCathayPluginSelected.value || isBrowserOffline()) return;
+  if (accessAuthState.value === 'checking') return;
+
+  accessAuthState.value = 'checking';
+  try {
+    const response = await fetch('/api/auth?check=1', {
+      method: 'GET',
+      credentials: 'same-origin',
+      redirect: 'manual',
+      cache: 'no-store',
+    });
+    const classified = await classifyCloudflareJsonResponse(response);
+    if (classified.kind === 'ok') {
+      accessAuthState.value = 'authenticated';
+    } else if (classified.kind === 'auth_required') {
+      accessAuthState.value = 'required';
+    } else {
+      accessAuthState.value = 'unknown';
+    }
+  } catch {
+    accessAuthState.value = isBrowserOffline() ? 'unknown' : 'required';
+  }
+}
+
+/** 導向同源 /api/auth 進行 Cloudflare Access 認證並自動導回原頁面 */
+function handleStartAccessAuth() {
+  const returnTo = `${window.location.pathname}${window.location.search}`;
+  window.location.assign(`/api/auth?returnTo=${encodeURIComponent(returnTo)}`);
+}
+
+/** 重新載入遠端台股名冊並重算預覽 */
+async function handleRetrySymbolDirectory() {
+  await loadSymbolDirectorySources(true);
+  if (rawFileBytes.value) {
+    lastSplitLookupKey.value = '';
+    await runPreview();
+  }
+}
+
 /** 切換外掛格式時於背景預載股名來源 */
 function handlePluginSelectionChange() {
   if (isCathayPluginSelected.value) {
@@ -489,6 +544,7 @@ function goToNextStep() {
   } else if (currentStep.value === 2 && selectedAccountId.value !== undefined) {
     currentStep.value = 3;
     if (isCathayPluginSelected.value) {
+      void checkCathayAccessAuth();
       void loadSymbolDirectorySources();
     }
   }
@@ -606,6 +662,9 @@ async function lookupSplitsIfEligible(
 
   if (!splitRes.ok) {
     lastSplitLookupKey.value = '';
+    if (splitRes.statusKind === 'auth_required') {
+      accessAuthState.value = 'required';
+    }
     splitLookupMessage.value =
       splitRes.message || '目前無法取得歷史股票分割參考資料（不影響手動匯入）。';
     return false;
@@ -699,7 +758,7 @@ async function runPreview(options: { skipSplitLookup?: boolean } = {}) {
       existingAccounts: latestAccounts,
       existingEvents: latestEvents,
       forceIncludeDuplicateIndices: forceDuplicateIndices.value,
-      dailySyncDefaults: currentDailySyncDefaults.value,
+      dailySyncOverridesByRowIndex: rowDailySyncOverrides.value,
       ...(isCathayPluginSelected.value
         ? {
             symbolByNameMap: buildEffectiveSymbolByNameMap(),
@@ -712,8 +771,8 @@ async function runPreview(options: { skipSplitLookup?: boolean } = {}) {
     previewResult.value = result;
     syncUnresolvedDraftInputs(result.unresolvedSymbols);
 
-    if (result.rows.some((row) => row.dailySyncMeta?.targetDailyType === 'expense')) {
-      await loadDailyExpenseOptions();
+    if (result.rows.some((row) => Boolean(row.dailySyncMeta))) {
+      await loadDailySyncOptions();
     }
 
     // 所有未對應標的補齊後，自動查詢市場分割建議並在有預設勾選項目時重算一次預覽
@@ -729,7 +788,7 @@ async function runPreview(options: { skipSplitLookup?: boolean } = {}) {
             existingAccounts: latestAccounts,
             existingEvents: latestEvents,
             forceIncludeDuplicateIndices: forceDuplicateIndices.value,
-            dailySyncDefaults: currentDailySyncDefaults.value,
+            dailySyncOverridesByRowIndex: rowDailySyncOverrides.value,
             symbolByNameMap: buildEffectiveSymbolByNameMap(),
             symbolsToUpsert: buildManualSymbolsToUpsert(),
             extraEvents: refreshedExtraEvents,
@@ -795,9 +854,168 @@ async function handleSplitRatioChange(
   await runPreview({ skipSplitLookup: true });
 }
 
-/** 變更批次日常消費同步設定時重新執行預覽驗證 */
-async function handleBatchDailySettingChange() {
+/** 設定單列日常同步欄位覆寫並重算預覽 */
+async function updateRowDailySyncField(
+  rowIndex: number,
+  patch: Partial<ImportRowDailySyncMeta>,
+) {
+  const prev = rowDailySyncOverrides.value[rowIndex] ?? {};
+  rowDailySyncOverrides.value = {
+    ...rowDailySyncOverrides.value,
+    [rowIndex]: {
+      ...prev,
+      ...patch,
+    },
+  };
   await runPreview({ skipSplitLookup: true });
+}
+
+/** 展開或關閉單列內嵌新增日常選項輸入框 */
+function setRowAddFieldMode(
+  rowIndex: number,
+  mode: 'category' | 'payment' | 'source' | null,
+) {
+  if (mode === null) {
+    const next = { ...rowAddFieldState.value };
+    delete next[rowIndex];
+    rowAddFieldState.value = next;
+    return;
+  }
+  rowAddFieldState.value = {
+    ...rowAddFieldState.value,
+    [rowIndex]: {
+      mode,
+      inputValue: '',
+      error: '',
+    },
+  };
+}
+
+/** 更新單列內嵌新增輸入框文字 */
+function updateRowAddInput(rowIndex: number, value: string) {
+  const curr = rowAddFieldState.value[rowIndex];
+  if (!curr) return;
+  rowAddFieldState.value = {
+    ...rowAddFieldState.value,
+    [rowIndex]: {
+      ...curr,
+      inputValue: value,
+      error: '',
+    },
+  };
+}
+
+/** 單列選擇日常分類（選取 __add_new__ 時展開內嵌新增區） */
+async function handleRowDailyCategoryChange(rowIndex: number, event: Event) {
+  const value = (event.target as HTMLSelectElement).value;
+  if (value === '__add_new__') {
+    setRowAddFieldMode(rowIndex, 'category');
+    return;
+  }
+  setRowAddFieldMode(rowIndex, null);
+  await updateRowDailySyncField(rowIndex, { category: value });
+}
+
+/** 單列選擇支付方式（選取 __add_new__ 時展開內嵌新增區） */
+async function handleRowDailyPaymentChange(rowIndex: number, event: Event) {
+  const value = (event.target as HTMLSelectElement).value;
+  if (value === '__add_new__') {
+    setRowAddFieldMode(rowIndex, 'payment');
+    return;
+  }
+  setRowAddFieldMode(rowIndex, null);
+  await updateRowDailySyncField(rowIndex, { paymentMethod: value });
+}
+
+/** 單列選擇收入來源（選取 __add_new__ 時展開內嵌新增區） */
+async function handleRowDailySourceChange(rowIndex: number, event: Event) {
+  const value = (event.target as HTMLSelectElement).value;
+  if (value === '__add_new__') {
+    setRowAddFieldMode(rowIndex, 'source');
+    return;
+  }
+  setRowAddFieldMode(rowIndex, null);
+  await updateRowDailySyncField(rowIndex, { incomeSource: value });
+}
+
+/** 單列變更消費店家名稱並即時更新覆寫與重算預覽 */
+async function handleRowDailyMerchantChange(rowIndex: number, event: Event) {
+  const value = (event.target as HTMLInputElement).value;
+  await updateRowDailySyncField(rowIndex, { merchant: value });
+}
+
+/** 確認新增單列之自訂分類／支付方式／收入來源至日常帳本並套用 */
+async function handleConfirmRowAddDailyItem(
+  rowIndex: number,
+  targetDailyType: 'expense' | 'income',
+) {
+  const state = rowAddFieldState.value[rowIndex];
+  if (!state || !state.mode) return;
+  const cleanName = state.inputValue.replace(/^[\s\u3000]+|[\s\u3000]+$/g, '').trim();
+  if (!cleanName) {
+    const labelMap = {
+      category: '分類名稱',
+      payment: '支付方式名稱',
+      source: '收入來源名稱',
+    };
+    rowAddFieldState.value = {
+      ...rowAddFieldState.value,
+      [rowIndex]: {
+        ...state,
+        error: `${labelMap[state.mode]}不可為空`,
+      },
+    };
+    return;
+  }
+
+  try {
+    if (state.mode === 'category') {
+      await addCategory({ name: cleanName, type: targetDailyType, isDefault: false });
+      if (targetDailyType === 'expense') {
+        if (!dailyExpenseCategories.value.includes(cleanName)) {
+          dailyExpenseCategories.value = sortStringsNaturally([
+            ...dailyExpenseCategories.value,
+            cleanName,
+          ]);
+        }
+      } else if (!dailyIncomeCategories.value.includes(cleanName)) {
+        dailyIncomeCategories.value = sortStringsNaturally([
+          ...dailyIncomeCategories.value,
+          cleanName,
+        ]);
+      }
+      setRowAddFieldMode(rowIndex, null);
+      await updateRowDailySyncField(rowIndex, { category: cleanName });
+    } else if (state.mode === 'payment') {
+      await addPaymentMethod(cleanName);
+      if (!dailyPaymentMethods.value.includes(cleanName)) {
+        dailyPaymentMethods.value = sortStringsNaturally([
+          ...dailyPaymentMethods.value,
+          cleanName,
+        ]);
+      }
+      setRowAddFieldMode(rowIndex, null);
+      await updateRowDailySyncField(rowIndex, { paymentMethod: cleanName });
+    } else {
+      await addIncomeSource(cleanName);
+      if (!dailyIncomeSources.value.includes(cleanName)) {
+        dailyIncomeSources.value = sortStringsNaturally([
+          ...dailyIncomeSources.value,
+          cleanName,
+        ]);
+      }
+      setRowAddFieldMode(rowIndex, null);
+      await updateRowDailySyncField(rowIndex, { incomeSource: cleanName });
+    }
+  } catch (err) {
+    rowAddFieldState.value = {
+      ...rowAddFieldState.value,
+      [rowIndex]: {
+        ...state,
+        error: err instanceof Error ? err.message : '新增失敗',
+      },
+    };
+  }
 }
 
 /** 處理 CSV 檔案上傳 */
@@ -813,6 +1031,8 @@ async function handleFileSelected(event: Event) {
   lastSplitLookupKey.value = '';
   manualSymbolOverrides.value = {};
   manualDraftInputs.value = {};
+  rowDailySyncOverrides.value = {};
+  rowAddFieldState.value = {};
   previewFilterMode.value = 'all';
   commitSummary.value = null;
   actionError.value = '';
@@ -853,7 +1073,6 @@ async function handleCommitImport() {
       previewResult: previewResult.value,
       dbInstance: investmentDb,
       dailyDb: db,
-      dailySyncDefaults: currentDailySyncDefaults.value,
     });
 
     if (!result.success) {
@@ -1108,6 +1327,29 @@ onMounted(async () => {
           </div>
 
           <template v-else>
+            <!-- 步驟三：國泰 CSV 線上查詢 Cloudflare Access 認證引導（僅在尚未通過認證時顯示） -->
+            <div
+              v-if="isCathayPluginSelected && accessAuthState === 'required'"
+              data-testid="import-access-auth-prompt"
+              role="status"
+              class="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2.5"
+            >
+              <div class="space-y-0.5">
+                <div class="font-bold">需要登入 Cloudflare Access 以啟用自動查代號與歷史分割</div>
+                <p class="text-[11px] text-amber-800">
+                  目前尚未通過 Cloudflare Access 登入或授權已過期，完成登入後即可自動對應台股代號並查詢歷史分割（亦可略過並於下方手動補填）。
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="btn-import-access-login"
+                class="shrink-0 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-700"
+                @click="handleStartAccessAuth"
+              >
+                前往 Cloudflare Access 登入
+              </button>
+            </div>
+
             <!-- 檔案上傳區塊 -->
             <div class="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 space-y-2">
               <label for="import-csv-file-input" class="block text-xs font-bold text-slate-700">
@@ -1125,9 +1367,18 @@ onMounted(async () => {
               <p v-if="selectedFileName" class="text-[11px] text-slate-500">
                 已載入檔案：{{ selectedFileName }}
               </p>
-              <p v-if="symbolDirectoryNotice" class="text-[11px] text-amber-700">
-                {{ symbolDirectoryNotice }}
-              </p>
+              <div v-if="symbolDirectoryNotice" class="flex flex-wrap items-center gap-2 text-[11px] text-amber-700">
+                <span>{{ symbolDirectoryNotice }}</span>
+                <button
+                  v-if="isCathayPluginSelected && accessAuthState !== 'required'"
+                  type="button"
+                  data-testid="btn-retry-symbol-directory"
+                  class="rounded border border-amber-300 bg-white px-2 py-0.5 font-semibold text-amber-800 hover:bg-amber-50"
+                  @click="handleRetrySymbolDirectory"
+                >
+                  重新載入名冊
+                </button>
+              </div>
             </div>
 
             <!-- 預覽結果區 -->
@@ -1185,76 +1436,6 @@ onMounted(async () => {
                 <div class="rounded-xl border border-teal-200 bg-teal-50 p-2.5">
                   <div class="text-[11px] text-teal-700">預計寫入筆數</div>
                   <div class="text-base font-bold text-teal-800">{{ previewResult.eventsToCommit.length }}</div>
-                </div>
-              </div>
-
-              <!-- 同步日常消費設定批次選填區塊（偵測到出金同步日常支出列時顯示） -->
-              <div
-                v-if="hasDailyExpenseSyncRows"
-                data-testid="batch-daily-sync-section"
-                class="rounded-xl border border-teal-200 bg-teal-50/70 p-3.5 space-y-3"
-              >
-                <div>
-                  <h2 class="text-xs font-bold text-teal-900">
-                    同步日常消費設定
-                  </h2>
-                  <p class="text-[11px] text-teal-700 mt-0.5">
-                    部分或全部出金列已標記同步為日常消費支出，請選擇本批預設日常分類與支付方式（CSV 已填寫之列將保留原欄位設定）。
-                  </p>
-                </div>
-
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  <div class="space-y-1">
-                    <label for="batch-daily-category" class="block text-[11px] font-semibold text-slate-700">
-                      日常支出分類 <span class="text-rose-600">*</span>
-                    </label>
-                    <select
-                      id="batch-daily-category"
-                      v-model="batchDailyCategory"
-                      data-testid="batch-daily-category"
-                      class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
-                      @change="handleBatchDailySettingChange"
-                    >
-                      <option value="">-- 請選擇分類 --</option>
-                      <option v-for="cat in dailyExpenseCategories" :key="cat" :value="cat">
-                        {{ cat }}
-                      </option>
-                    </select>
-                  </div>
-
-                  <div class="space-y-1">
-                    <label for="batch-daily-payment-method" class="block text-[11px] font-semibold text-slate-700">
-                      支付方式 <span class="text-rose-600">*</span>
-                    </label>
-                    <select
-                      id="batch-daily-payment-method"
-                      v-model="batchDailyPaymentMethod"
-                      data-testid="batch-daily-payment-method"
-                      class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
-                      @change="handleBatchDailySettingChange"
-                    >
-                      <option value="">-- 請選擇支付方式 --</option>
-                      <option v-for="pm in dailyPaymentMethods" :key="pm" :value="pm">
-                        {{ pm }}
-                      </option>
-                    </select>
-                  </div>
-
-                  <div class="space-y-1">
-                    <label for="batch-daily-merchant" class="block text-[11px] font-semibold text-slate-700">
-                      消費店家（選填）
-                    </label>
-                    <input
-                      id="batch-daily-merchant"
-                      v-model="batchDailyMerchant"
-                      name="dailyMerchant"
-                      type="text"
-                      data-testid="batch-daily-merchant"
-                      placeholder="未填預設投資帳戶名稱"
-                      class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
-                      @change="handleBatchDailySettingChange"
-                    />
-                  </div>
                 </div>
               </div>
 
@@ -1474,6 +1655,198 @@ onMounted(async () => {
                       <span v-if="row.event.unitPrice !== undefined">單價：{{ row.event.unitPrice }}</span>
                       <span v-if="row.event.amount !== undefined">金額：{{ row.event.amount }}</span>
                       <span>幣別：{{ row.event.currency }}</span>
+                    </div>
+
+                    <!-- 逐筆日常消費／收入同步設定（含 CSV 帶入之 dailyMerchant 與即時新增分類／支付方式） -->
+                    <div
+                      v-if="row.dailySyncMeta"
+                      :data-testid="`row-daily-sync-${row.rowIndex}`"
+                      class="rounded-lg border border-teal-200 bg-teal-50/60 p-2.5 space-y-2"
+                    >
+                      <div class="flex items-center justify-between text-[11px] font-bold text-teal-900">
+                        <span>
+                          {{ row.dailySyncMeta.targetDailyType === 'expense' ? '同步日常支出設定' : '同步日常收入設定' }}
+                        </span>
+                      </div>
+
+                      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <!-- 逐筆日常分類（無請選擇，支援 + 新增分類...） -->
+                        <div class="space-y-1">
+                          <label
+                            :for="`row-daily-category-${row.rowIndex}`"
+                            class="block text-[11px] font-semibold text-slate-700"
+                          >
+                            {{ row.dailySyncMeta.targetDailyType === 'expense' ? '日常支出分類' : '日常收入分類' }}
+                            <span class="text-rose-600">*</span>
+                          </label>
+                          <select
+                            :id="`row-daily-category-${row.rowIndex}`"
+                            :data-testid="`row-daily-category-${row.rowIndex}`"
+                            :value="
+                              rowAddFieldState[row.rowIndex]?.mode === 'category'
+                                ? '__add_new__'
+                                : (row.dailySyncMeta.category ?? '')
+                            "
+                            class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
+                            @change="handleRowDailyCategoryChange(row.rowIndex, $event)"
+                          >
+                            <option
+                              v-if="
+                                row.dailySyncMeta.category &&
+                                !(row.dailySyncMeta.targetDailyType === 'expense'
+                                  ? dailyExpenseCategories
+                                  : dailyIncomeCategories
+                                ).includes(row.dailySyncMeta.category)
+                              "
+                              :value="row.dailySyncMeta.category"
+                            >
+                              {{ row.dailySyncMeta.category }}
+                            </option>
+                            <option
+                              v-for="cat in (row.dailySyncMeta.targetDailyType === 'expense'
+                                ? dailyExpenseCategories
+                                : dailyIncomeCategories)"
+                              :key="cat"
+                              :value="cat"
+                            >
+                              {{ cat }}
+                            </option>
+                            <option value="__add_new__">+ 新增分類...</option>
+                          </select>
+                        </div>
+
+                        <!-- 支出模式：逐筆支付方式（無請選擇，支援 + 新增支付方式...） -->
+                        <div v-if="row.dailySyncMeta.targetDailyType === 'expense'" class="space-y-1">
+                          <label
+                            :for="`row-daily-payment-method-${row.rowIndex}`"
+                            class="block text-[11px] font-semibold text-slate-700"
+                          >
+                            支付方式 <span class="text-rose-600">*</span>
+                          </label>
+                          <select
+                            :id="`row-daily-payment-method-${row.rowIndex}`"
+                            :data-testid="`row-daily-payment-method-${row.rowIndex}`"
+                            :value="
+                              rowAddFieldState[row.rowIndex]?.mode === 'payment'
+                                ? '__add_new__'
+                                : (row.dailySyncMeta.paymentMethod ?? '')
+                            "
+                            class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
+                            @change="handleRowDailyPaymentChange(row.rowIndex, $event)"
+                          >
+                            <option
+                              v-if="
+                                row.dailySyncMeta.paymentMethod &&
+                                !dailyPaymentMethods.includes(row.dailySyncMeta.paymentMethod)
+                              "
+                              :value="row.dailySyncMeta.paymentMethod"
+                            >
+                              {{ row.dailySyncMeta.paymentMethod }}
+                            </option>
+                            <option v-for="pm in dailyPaymentMethods" :key="pm" :value="pm">
+                              {{ pm }}
+                            </option>
+                            <option value="__add_new__">+ 新增支付方式...</option>
+                          </select>
+                        </div>
+
+                        <!-- 收入模式：逐筆收入來源（無請選擇，支援 + 新增收入來源...） -->
+                        <div v-else class="space-y-1">
+                          <label
+                            :for="`row-daily-income-source-${row.rowIndex}`"
+                            class="block text-[11px] font-semibold text-slate-700"
+                          >
+                            收入來源 <span class="text-rose-600">*</span>
+                          </label>
+                          <select
+                            :id="`row-daily-income-source-${row.rowIndex}`"
+                            :data-testid="`row-daily-income-source-${row.rowIndex}`"
+                            :value="
+                              rowAddFieldState[row.rowIndex]?.mode === 'source'
+                                ? '__add_new__'
+                                : (row.dailySyncMeta.incomeSource ?? '')
+                            "
+                            class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
+                            @change="handleRowDailySourceChange(row.rowIndex, $event)"
+                          >
+                            <option
+                              v-if="
+                                row.dailySyncMeta.incomeSource &&
+                                !dailyIncomeSources.includes(row.dailySyncMeta.incomeSource)
+                              "
+                              :value="row.dailySyncMeta.incomeSource"
+                            >
+                              {{ row.dailySyncMeta.incomeSource }}
+                            </option>
+                            <option v-for="src in dailyIncomeSources" :key="src" :value="src">
+                              {{ src }}
+                            </option>
+                            <option value="__add_new__">+ 新增收入來源...</option>
+                          </select>
+                        </div>
+
+                        <!-- 支出模式：逐筆消費店家（自動帶入 CSV dailyMerchant） -->
+                        <div v-if="row.dailySyncMeta.targetDailyType === 'expense'" class="space-y-1">
+                          <label
+                            :for="`row-daily-merchant-${row.rowIndex}`"
+                            class="block text-[11px] font-semibold text-slate-700"
+                          >
+                            消費店家（選填）
+                          </label>
+                          <input
+                            :id="`row-daily-merchant-${row.rowIndex}`"
+                            :data-testid="`row-daily-merchant-${row.rowIndex}`"
+                            type="text"
+                            :value="row.dailySyncMeta.merchant ?? ''"
+                            placeholder="未填預設投資帳戶名稱"
+                            class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
+                            @change="handleRowDailyMerchantChange(row.rowIndex, $event)"
+                          />
+                        </div>
+                      </div>
+
+                      <!-- 單列內嵌新增分類／支付方式／收入來源區 -->
+                      <div
+                        v-if="rowAddFieldState[row.rowIndex]?.mode"
+                        :data-testid="`row-daily-add-panel-${row.rowIndex}`"
+                        class="rounded-lg border border-teal-200 bg-white p-2 space-y-1.5"
+                      >
+                        <div class="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            :data-testid="`row-daily-add-input-${row.rowIndex}`"
+                            :value="rowAddFieldState[row.rowIndex]?.inputValue ?? ''"
+                            :placeholder="
+                              rowAddFieldState[row.rowIndex]?.mode === 'category'
+                                ? '輸入新分類名稱'
+                                : rowAddFieldState[row.rowIndex]?.mode === 'payment'
+                                  ? '輸入新支付方式名稱'
+                                  : '輸入新收入來源名稱'
+                            "
+                            class="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
+                            @input="updateRowAddInput(row.rowIndex, ($event.target as HTMLInputElement).value)"
+                            @keyup.enter.prevent="handleConfirmRowAddDailyItem(row.rowIndex, row.dailySyncMeta.targetDailyType)"
+                          />
+                          <button
+                            type="button"
+                            :data-testid="`row-daily-add-confirm-${row.rowIndex}`"
+                            class="shrink-0 rounded-lg bg-teal-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-teal-700"
+                            @click="handleConfirmRowAddDailyItem(row.rowIndex, row.dailySyncMeta.targetDailyType)"
+                          >
+                            確認新增
+                          </button>
+                          <button
+                            type="button"
+                            class="shrink-0 px-1.5 py-1 text-xs text-slate-500 hover:text-slate-700"
+                            @click="setRowAddFieldMode(row.rowIndex, null)"
+                          >
+                            取消
+                          </button>
+                        </div>
+                        <p v-if="rowAddFieldState[row.rowIndex]?.error" class="text-[11px] font-medium text-rose-600">
+                          {{ rowAddFieldState[row.rowIndex]?.error }}
+                        </p>
+                      </div>
                     </div>
 
                     <!-- 重複列強匯切換核取方塊 -->
