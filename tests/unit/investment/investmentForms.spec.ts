@@ -49,10 +49,12 @@ import InvestmentFormShell from '@/components/investment/InvestmentFormShell.vue
 import InvestmentTransactionList from '@/components/investment/InvestmentTransactionList.vue';
 import LotReallocateModal from '@/components/investment/LotReallocateModal.vue';
 
-/** 擴充跨帳本同步欄位之投資事件型別（待併入 src/types/investment.ts） */
+/** 擴充跨帳本同步欄位及 PR 2 欄位之投資事件型別 */
 type SyncedInvestmentEvent = InvestmentEvent & {
   syncedDailyType?: 'expense' | 'income';
   syncedDailyRecordId?: number;
+  tradeKind?: 'market' | 'ipo';
+  incomeCategory?: 'dividend' | 'securities_lending' | 'interest';
 };
 
 // ============================================================================
@@ -1068,6 +1070,136 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         cleanup();
       }
     });
+
+    it('支援三段切換含「IPO 申購」：切換後證交稅隱藏或鎖定為 0、手續費預設 0 且提供「新股抽籤 70 元」快選，編輯既有 IPO 可正確載入', async () => {
+      const accountId = await seedAccount('測試申購帳戶', 200000, '2026-01-01');
+
+      const { container, cleanup } = mountComponent(InvestmentTradeForm, {
+        initialAccountId: accountId,
+      });
+
+      try {
+        await flushAsync(80);
+
+        // 驗證三段切換包含「買入」、「賣出」、「IPO 申購」
+        const buyBtn = findButtonByText(container, /^買入$|^買進$/);
+        const sellBtn = findButtonByText(container, /^賣出$/);
+        const ipoBtn = findButtonByText(container, /IPO\s*申購/);
+        expect(buyBtn, '應包含買入切換按鈕').not.toBeNull();
+        expect(sellBtn, '應包含賣出切換按鈕').not.toBeNull();
+        expect(ipoBtn, '應包含「IPO 申購」切換按鈕').not.toBeNull();
+
+        // 切換至 IPO 模式
+        ipoBtn!.click();
+        await flushAsync(40);
+
+        // 證交稅欄位應隱藏或鎖定為 0
+        const taxInput = findControlByLabel<HTMLInputElement>(container, /交易稅|證交稅|tax/i, 'input');
+        if (taxInput) {
+          expect(taxInput.disabled || taxInput.readOnly).toBe(true);
+          expect(taxInput.value).toBe('0');
+        }
+
+        // 手續費預設 0，且提供「新股抽籤 70 元」快選按鈕
+        const feeInput = findControlByLabel<HTMLInputElement>(container, /手續費|fee/i, 'input')!;
+        expect(feeInput).not.toBeNull();
+        expect(feeInput.value).toBe('0');
+
+        const ipoFeeQuickBtn = findButtonByText(container, /新股抽籤\s*70\s*元/);
+        expect(ipoFeeQuickBtn, 'IPO 模式應提供「新股抽籤 70 元」快選按鈕').not.toBeNull();
+        ipoFeeQuickBtn!.click();
+        await flushAsync(30);
+        expect(feeInput.value).toBe('70');
+
+        // 切換單位為股並填入合成標的資料送出
+        const shareUnitBtn = findButtonByText(container, /^股$/);
+        if (shareUnitBtn) {
+          shareUnitBtn.click();
+          await flushAsync(20);
+        }
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /日期|date/i, 'input')!,
+          '2026-03-10',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /代號|標的|symbol/i, 'input')!,
+          '9901',
+        );
+        const assetNameInput = findControlByLabel<HTMLInputElement>(container, /標的名稱|名稱|assetName/i, 'input');
+        if (assetNameInput) await setInputValue(assetNameInput, '測試新股');
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /數量|股數|張數|quantity/i, 'input')!,
+          '1000',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(container, /單價|價格|成交價|price/i, 'input')!,
+          '20',
+        );
+        await flushAsync(40);
+
+        const submitBtn = findButtonByText(container, /儲存|送出|確認|新增/);
+        expect(submitBtn).not.toBeNull();
+        submitBtn!.click();
+        await flushAsync(80);
+
+        const events = (await getInvestmentEvents()) as SyncedInvestmentEvent[];
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({
+          type: 'buy',
+          tradeKind: 'ipo',
+          symbol: '9901',
+          quantity: 1000,
+          unitPrice: 20,
+          fee: 70,
+          tax: 0,
+        });
+
+        // 編輯既有 IPO 事件應正確載入 IPO 模式並保留 tradeKind: 'ipo', tax: 0
+        const editTarget = events[0];
+        const editMount = mountComponent(InvestmentTradeForm, {
+          editEvent: editTarget,
+        });
+        try {
+          await flushAsync(80);
+
+          expect(
+            findButtonByText(editMount.container, /新股抽籤\s*70\s*元/),
+            '編輯既有 IPO 事件時應直接載入 IPO 模式並顯示快選按鈕',
+          ).not.toBeNull();
+
+          const editTaxInput = findControlByLabel<HTMLInputElement>(
+            editMount.container,
+            /交易稅|證交稅|tax/i,
+            'input',
+          );
+          if (editTaxInput) {
+            expect(editTaxInput.disabled || editTaxInput.readOnly).toBe(true);
+            expect(editTaxInput.value).toBe('0');
+          }
+
+          await setInputValue(
+            findControlByLabel<HTMLInputElement>(editMount.container, /單價|價格|成交價|price/i, 'input')!,
+            '22',
+          );
+          const saveEditBtn = findButtonByText(editMount.container, /儲存|更新|送出/)!;
+          saveEditBtn.click();
+          await flushAsync(80);
+
+          const updated = (await getInvestmentEvents()).find((e) => e.id === editTarget.id) as SyncedInvestmentEvent;
+          expect(updated).toMatchObject({
+            type: 'buy',
+            tradeKind: 'ipo',
+            unitPrice: 22,
+            tax: 0,
+          });
+        } finally {
+          editMount.cleanup();
+        }
+      } finally {
+        cleanup();
+      }
+    });
   });
 
   // ==========================================================================
@@ -1984,6 +2116,138 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         cleanup();
       }
     });
+
+    it('支援三段收益分類切換（現金股利／配息、借券費、存款息），借券費與存款息可免填標的代號且編輯可回填分類', async () => {
+      const accountId = await seedAccount('測試收益帳戶', 100000, '2026-01-01');
+
+      // 子情境 1：新增「借券費」（免填標的代號）
+      const lendingMount = mountComponent(InvestmentDividendForm, {
+        initialAccountId: accountId,
+      });
+
+      try {
+        await flushAsync(80);
+
+        const divBtn = findButtonByText(lendingMount.container, /現金股利/);
+        const lendingBtn = findButtonByText(lendingMount.container, /^借券費$/);
+        const interestBtn = findButtonByText(lendingMount.container, /^存款息$/);
+        expect(divBtn, '應包含「現金股利／配息」分類按鈕').not.toBeNull();
+        expect(lendingBtn, '應包含「借券費」分類按鈕').not.toBeNull();
+        expect(interestBtn, '應包含「存款息」分類按鈕').not.toBeNull();
+
+        lendingBtn!.click();
+        await flushAsync(30);
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(lendingMount.container, /日期|date/i, 'input')!,
+          '2026-03-10',
+        );
+        // 故意留空標的代號，僅填金額與手續費
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(lendingMount.container, /金額|總額|amount/i, 'input')!,
+          '600',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(lendingMount.container, /預扣|稅費|手續費|fee/i, 'input')!,
+          '60',
+        );
+        await flushAsync(30);
+
+        const submitBtn = findButtonByText(lendingMount.container, /儲存|送出|確認|新增/)!;
+        expect(submitBtn.disabled).toBe(false);
+        submitBtn.click();
+        await flushAsync(80);
+
+        const eventsAfterLending = (await getInvestmentEvents()) as SyncedInvestmentEvent[];
+        expect(eventsAfterLending).toHaveLength(1);
+        expect(eventsAfterLending[0]).toMatchObject({
+          type: 'dividend',
+          incomeCategory: 'securities_lending',
+          amount: 600,
+          fee: 60,
+        });
+      } finally {
+        lendingMount.cleanup();
+      }
+
+      // 子情境 2：新增「存款息」（免填標的代號）
+      const interestMount = mountComponent(InvestmentDividendForm, {
+        initialAccountId: accountId,
+      });
+
+      try {
+        await flushAsync(80);
+
+        const interestBtn = findButtonByText(interestMount.container, /^存款息$/)!;
+        interestBtn.click();
+        await flushAsync(30);
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(interestMount.container, /日期|date/i, 'input')!,
+          '2026-03-15',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(interestMount.container, /金額|總額|amount/i, 'input')!,
+          '200',
+        );
+        await flushAsync(30);
+
+        const submitBtn = findButtonByText(interestMount.container, /儲存|送出|確認|新增/)!;
+        expect(submitBtn.disabled).toBe(false);
+        submitBtn.click();
+        await flushAsync(80);
+
+        const allEvents = (await getInvestmentEvents()) as SyncedInvestmentEvent[];
+        const interestEvent = allEvents.find((e) => e.incomeCategory === 'interest');
+        expect(interestEvent).toBeDefined();
+        expect(interestEvent).toMatchObject({
+          type: 'dividend',
+          incomeCategory: 'interest',
+          amount: 200,
+        });
+      } finally {
+        interestMount.cleanup();
+      }
+
+      // 子情境 3：編輯既有「借券費」事件應正確回填分類，且儲存更新後維持對應分類
+      const lendingEvent = ((await getInvestmentEvents()) as SyncedInvestmentEvent[]).find(
+        (e) => e.incomeCategory === 'securities_lending',
+      )!;
+      const editMount = mountComponent(InvestmentDividendForm, {
+        editEvent: lendingEvent,
+      });
+
+      try {
+        await flushAsync(80);
+
+        const lendingBtn = findButtonByText(editMount.container, /^借券費$/)!;
+        const isLendingActive =
+          lendingBtn.getAttribute('aria-pressed') === 'true' ||
+          lendingBtn.className.includes('bg-teal') ||
+          lendingBtn.className.includes('bg-emerald') ||
+          lendingBtn.className.includes('text-white');
+        expect(isLendingActive, '編輯既有借券費事件應回填並選取「借券費」分類').toBe(true);
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(editMount.container, /金額|總額|amount/i, 'input')!,
+          '650',
+        );
+        const saveBtn = findButtonByText(editMount.container, /儲存|更新|送出/)!;
+        saveBtn.click();
+        await flushAsync(80);
+
+        const updatedLending = (await getInvestmentEvents()).find(
+          (e) => e.id === lendingEvent.id,
+        ) as SyncedInvestmentEvent;
+        expect(updatedLending).toMatchObject({
+          type: 'dividend',
+          incomeCategory: 'securities_lending',
+          amount: 650,
+        });
+      } finally {
+        editMount.cleanup();
+      }
+    });
   });
 
   // ==========================================================================
@@ -2566,6 +2830,134 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         await flushAsync(100);
 
         expect((await getInvestmentEvents()).find((e) => e.id === invBId)).toBeUndefined();
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('明細列表應顯示 IPO 申購、借券費、存款息徽章，並支援對應篩選按鈕與關鍵字搜尋', async () => {
+      const accountId = await seedAccount('測試明細帳戶', 500000, '2026-01-01');
+
+      await seedEvent({
+        accountId,
+        date: '2026-03-05',
+        type: 'buy',
+        tradeKind: 'ipo',
+        currency: 'TWD',
+        symbol: '9901',
+        assetName: '測試新股',
+        quantity: 1000,
+        unitPrice: 20,
+        fee: 70,
+        tax: 0,
+      });
+      await seedEvent({
+        accountId,
+        date: '2026-03-10',
+        type: 'dividend',
+        incomeCategory: 'securities_lending',
+        currency: 'TWD',
+        symbol: '9902',
+        assetName: '測試ETF',
+        amount: 500,
+        fee: 0,
+      });
+      await seedEvent({
+        accountId,
+        date: '2026-03-15',
+        type: 'dividend',
+        incomeCategory: 'interest',
+        currency: 'TWD',
+        amount: 200,
+        fee: 0,
+      });
+      await seedEvent({
+        accountId,
+        date: '2026-03-20',
+        type: 'buy',
+        tradeKind: 'market',
+        currency: 'TWD',
+        symbol: '9903',
+        assetName: '測試個股',
+        quantity: 100,
+        unitPrice: 50,
+        fee: 0,
+        tax: 0,
+      });
+
+      const { container, cleanup } = mountComponent(InvestmentTransactionList, {
+        initialShowAllTime: true,
+      });
+
+      try {
+        await flushAsync(100);
+
+        const rows = Array.from(container.querySelectorAll('li[data-event-id]'));
+        expect(rows).toHaveLength(4);
+
+        const ipoRow = rows.find((r) => r.textContent?.includes('9901'));
+        const lendingRow = rows.find((r) => r.textContent?.includes('9902'));
+        const interestRow = rows.find((r) => !r.textContent?.includes('9901') && !r.textContent?.includes('9902') && !r.textContent?.includes('9903'));
+        expect(ipoRow?.textContent).toContain('IPO 申購');
+        expect(lendingRow?.textContent).toContain('借券費');
+        expect(interestRow?.textContent).toContain('存款息');
+
+        // 篩選按鈕：IPO 申購
+        const ipoFilterBtn = findButtonByText(container, /^IPO\s*申購$/);
+        expect(ipoFilterBtn, '應提供「IPO 申購」篩選按鈕').not.toBeNull();
+        ipoFilterBtn!.click();
+        await flushAsync(40);
+        expect(container.textContent).toContain('9901');
+        expect(container.textContent).not.toContain('9902');
+        expect(container.textContent).not.toContain('9903');
+
+        // 篩選按鈕：借券費
+        const lendingFilterBtn = findButtonByText(container, /^借券費$/);
+        expect(lendingFilterBtn, '應提供「借券費」篩選按鈕').not.toBeNull();
+        lendingFilterBtn!.click();
+        await flushAsync(40);
+        expect(container.textContent).toContain('9902');
+        expect(container.textContent).not.toContain('9901');
+        expect(container.textContent).not.toContain('9903');
+
+        // 篩選按鈕：存款息
+        const interestFilterBtn = findButtonByText(container, /^存款息$/);
+        expect(interestFilterBtn, '應提供「存款息」篩選按鈕').not.toBeNull();
+        interestFilterBtn!.click();
+        await flushAsync(40);
+        expect(container.querySelectorAll('li[data-event-id]')).toHaveLength(1);
+        expect(container.textContent).toContain('200');
+        expect(container.textContent).not.toContain('9901');
+        expect(container.textContent).not.toContain('9902');
+
+        // 切回全部後驗證關鍵字搜尋
+        findButtonByText(container, /^全部$|^全部類型$/)?.click();
+        await flushAsync(30);
+        const searchInput = findControlByLabel<HTMLInputElement>(
+          container,
+          /搜尋|關鍵字|search/i,
+          'input',
+        )!;
+
+        // 搜尋「借券費」
+        await setInputValue(searchInput, '借券費');
+        await flushAsync(40);
+        expect(container.textContent).toContain('9902');
+        expect(container.textContent).not.toContain('9901');
+        expect(container.textContent).not.toContain('9903');
+
+        // 搜尋「存款息」
+        await setInputValue(searchInput, '存款息');
+        await flushAsync(40);
+        expect(container.querySelectorAll('li[data-event-id]')).toHaveLength(1);
+        expect(container.textContent).toContain('200');
+
+        // 搜尋「IPO」
+        await setInputValue(searchInput, 'IPO');
+        await flushAsync(40);
+        expect(container.textContent).toContain('9901');
+        expect(container.textContent).not.toContain('9902');
+        expect(container.textContent).not.toContain('9903');
       } finally {
         cleanup();
       }

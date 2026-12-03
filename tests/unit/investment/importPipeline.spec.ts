@@ -259,6 +259,76 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         );
       }
     });
+
+    it('應支援 ipo / IPO申購、securities_lending / 借券費、interest / 存款息 之 type 別名解析，並對並存衝突或非法值回報列級錯誤', () => {
+      // 1. 合法別名解析
+      const validCsv = [
+        'date,type,currency,amount,symbol,assetName,assetType,quantity,unitPrice,fee,feeCurrency,tax,note',
+        '2026-03-01,ipo,TWD,,9901,測試新股,tw_stock,1000,20,70,TWD,0,IPO英文別名',
+        '2026-03-02,IPO申購,TWD,,9901,測試新股,tw_stock,1000,25,70,TWD,0,IPO中文別名',
+        '2026-03-05,securities_lending,TWD,500,9902,測試ETF,,,,0,TWD,,借券費英文別名',
+        '2026-03-06,借券費,TWD,600,9902,測試ETF,,,,50,TWD,,借券費中文別名',
+        '2026-03-10,interest,TWD,200,,,,,,0,TWD,,存款息英文別名',
+        '2026-03-11,存款息,TWD,300,,,,,,0,TWD,,存款息中文別名',
+      ].join('\n');
+
+      const validParsed = sandDollarCsvPlugin.parse(validCsv);
+      expect(validParsed.errors).toEqual([]);
+      expect(validParsed.rows).toHaveLength(6);
+      validParsed.rows.forEach((row) => {
+        expect(row.errors).toEqual([]);
+        expect(row.event).toBeDefined();
+      });
+
+      expect(validParsed.rows[0].event).toMatchObject({ type: 'buy', tradeKind: 'ipo', symbol: '9901' });
+      expect(validParsed.rows[1].event).toMatchObject({ type: 'buy', tradeKind: 'ipo', symbol: '9901' });
+      expect(validParsed.rows[2].event).toMatchObject({
+        type: 'dividend',
+        incomeCategory: 'securities_lending',
+        symbol: '9902',
+        amount: 500,
+      });
+      expect(validParsed.rows[3].event).toMatchObject({
+        type: 'dividend',
+        incomeCategory: 'securities_lending',
+        symbol: '9902',
+        amount: 600,
+        fee: 50,
+      });
+      expect(validParsed.rows[4].event).toMatchObject({
+        type: 'dividend',
+        incomeCategory: 'interest',
+        amount: 200,
+      });
+      expect(validParsed.rows[5].event).toMatchObject({
+        type: 'dividend',
+        incomeCategory: 'interest',
+        amount: 300,
+      });
+
+      // 2. 並存衝突與非法 tradeKind / incomeCategory 必須回報列級錯誤
+      const invalidCsv = [
+        'date,type,tradeKind,incomeCategory,currency,amount,symbol,assetName,assetType,quantity,unitPrice,fee,tax',
+        // 列 0：type=ipo 與 tradeKind=market 並存衝突
+        '2026-03-01,ipo,market,,TWD,,9901,測試新股,tw_stock,1000,20,70,0',
+        // 列 1：type=sell 卻帶 tradeKind=ipo 衝突
+        '2026-03-02,sell,ipo,,TWD,,9901,測試新股,tw_stock,1000,25,20,30',
+        // 列 2：type=buy 帶非法 tradeKind
+        '2026-03-03,buy,invalid_kind,,TWD,,9901,測試新股,tw_stock,1000,20,0,0',
+        // 列 3：type=securities_lending 與 incomeCategory=interest 並存衝突
+        '2026-03-05,securities_lending,,interest,TWD,500,9902,測試ETF,,,,0,',
+        // 列 4：type=buy 卻帶 incomeCategory=interest 衝突
+        '2026-03-06,buy,,interest,TWD,,9901,測試新股,tw_stock,1000,20,0,0',
+        // 列 5：type=dividend 帶非法 incomeCategory
+        '2026-03-07,dividend,,invalid_category,TWD,500,9902,測試ETF,,,,0,',
+      ].join('\n');
+
+      const invalidParsed = sandDollarCsvPlugin.parse(invalidCsv);
+      expect(invalidParsed.rows).toHaveLength(6);
+      invalidParsed.rows.forEach((row) => {
+        expect(row.errors.length, `第 ${row.lineNumber} 列應回報列級錯誤`).toBeGreaterThan(0);
+      });
+    });
   });
 
   // ============================================================================
@@ -595,6 +665,76 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       const holding0050 = replay.holdings.find((h) => h.symbol === '0050');
       expect(holding0050?.totalQuantity).toBeCloseTo(40, 6);
     });
+
+    it('重複偵測應能區分同日同金額之 dividend 與 securities_lending、以及 market 與 ipo，不誤判重複', async () => {
+      const existingEvents = [
+        {
+          id: 101,
+          accountId: 1,
+          date: '2026-03-10',
+          type: 'buy',
+          tradeKind: 'market',
+          currency: 'TWD',
+          symbol: '9901',
+          assetName: '測試新股',
+          assetType: 'tw_stock',
+          quantity: 1000,
+          unitPrice: 20,
+          fee: 0,
+          feeCurrency: 'TWD',
+          tax: 0,
+          createdAt: 1700000100000,
+          updatedAt: 1700000100000,
+        },
+        {
+          id: 102,
+          accountId: 1,
+          date: '2026-03-15',
+          type: 'dividend',
+          incomeCategory: 'dividend',
+          currency: 'TWD',
+          symbol: '9902',
+          assetName: '測試ETF',
+          amount: 500,
+          fee: 0,
+          feeCurrency: 'TWD',
+          createdAt: 1700000200000,
+          updatedAt: 1700000200000,
+        },
+      ] as InvestmentEvent[];
+
+      const csv = [
+        'date,type,currency,amount,symbol,assetName,assetType,quantity,unitPrice,fee,feeCurrency,tax,note',
+        // 第 0 列：同日同金額同標的但為 ipo（相較既有 market 買入）-> 不可誤判重複
+        '2026-03-10,ipo,TWD,,9901,測試新股,tw_stock,1000,20,0,TWD,0,IPO申購',
+        // 第 1 列：同日同金額同標的但為 securities_lending（相較既有 dividend）-> 不可誤判重複
+        '2026-03-15,securities_lending,TWD,500,9902,測試ETF,,,,0,TWD,,借券費收入',
+        // 第 2 列：完全相同之一般 dividend（對照驗證：真的重複才應標記 isDuplicate: true）
+        '2026-03-15,dividend,TWD,500,9902,測試ETF,,,,0,TWD,,重複配息',
+      ].join('\n');
+
+      const preview = await previewBrokerImport({
+        pluginId: 'sand_dollar_csv',
+        rawData: csv,
+        accountId: 1,
+        existingAccounts: [baseAccount],
+        existingEvents,
+      });
+
+      expect(preview.valid).toBe(true);
+      expect(preview.rows).toHaveLength(3);
+
+      expect(preview.rows[0].isDuplicate).toBe(false);
+      expect(preview.rows[0].included).toBe(true);
+
+      expect(preview.rows[1].isDuplicate).toBe(false);
+      expect(preview.rows[1].included).toBe(true);
+
+      expect(preview.rows[2].isDuplicate).toBe(true);
+      expect(preview.rows[2].included).toBe(false);
+
+      expect(preview.eventsToCommit).toHaveLength(2);
+    });
   });
 
   // ============================================================================
@@ -875,6 +1015,52 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       expect(buyRow!.textContent, '非賣出列不應標註「FIFO 預設配對」').not.toContain(
         'FIFO 預設配對',
       );
+    });
+
+    it('預覽步驟應正確顯示 IPO 申購、借券費、存款息標籤', async () => {
+      const accountId = await addInvestmentAccount(
+        {
+          name: '測試預覽標籤帳戶',
+          initialCapitalTwd: 500000,
+          initialCapitalDate: '2026-01-01',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        investmentDb,
+      );
+
+      const accounts = await investmentDb.accounts.toArray();
+      const { container, cleanup } = mountWizardModal({ accounts });
+      activeCleanups.push(cleanup);
+      await flushAsync();
+
+      const fileInput = await advanceWizardToUploadStep(container, accountId);
+
+      const csvText = [
+        'date,type,currency,amount,symbol,assetName,assetType,quantity,unitPrice,fee,feeCurrency,tax,note',
+        '2026-03-01,ipo,TWD,,9901,測試新股,tw_stock,1000,20,70,TWD,0,新股申購',
+        '2026-03-05,securities_lending,TWD,500,9902,測試ETF,,,,0,TWD,,借券費入帳',
+        '2026-03-10,interest,TWD,200,,,,,,0,TWD,,交割戶利息',
+      ].join('\n');
+      const file = new File([csvText], 'pr2-labels.csv', { type: 'text/csv' });
+      dispatchFileUpload(fileInput, file);
+      await flushAsync(100);
+
+      const previewItems = Array.from(container.querySelectorAll('ul li'));
+      const ipoRow = previewItems.find((li) => li.textContent?.includes('9901'));
+      const lendingRow = previewItems.find((li) => li.textContent?.includes('9902'));
+      const interestRow = previewItems.find(
+        (li) => li.textContent?.includes('200') && !li.textContent?.includes('9901') && !li.textContent?.includes('9902'),
+      );
+
+      expect(ipoRow, '預覽應包含 IPO 申購列').toBeDefined();
+      expect(ipoRow!.textContent).toContain('IPO 申購');
+
+      expect(lendingRow, '預覽應包含借券費列').toBeDefined();
+      expect(lendingRow!.textContent).toContain('借券費');
+
+      expect(interestRow, '預覽應包含存款息列').toBeDefined();
+      expect(interestRow!.textContent).toContain('存款息');
     });
   });
 });

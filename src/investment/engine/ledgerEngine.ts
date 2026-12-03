@@ -458,6 +458,7 @@ function processDividend(ctx: ReplayContext, account: AccountLedgerState, event:
     fee: totalDeduction,
     netAmount,
     twdNetAmount,
+    incomeCategory: event.incomeCategory ?? 'dividend',
   });
 }
 
@@ -711,6 +712,7 @@ function processBuy(
     assetType: event.assetType,
     currency: event.currency,
     buyDate: event.date,
+    ...(event.tradeKind ? { tradeKind: event.tradeKind } : {}),
     originalQuantity: quantity,
     remainingQuantity: quantity,
     originalTotalCost: mainOut,

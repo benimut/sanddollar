@@ -31,17 +31,20 @@ function makeAccount(
   };
 }
 
-/** 建立測試用投資事件輔助函式 */
-function makeEvent(
-  id: number,
-  overrides: Partial<InvestmentEvent> & Pick<InvestmentEvent, 'accountId' | 'date' | 'type' | 'currency'>,
-): InvestmentEvent {
+/** 建立測試用投資事件輔助函式（相容 PR 2 擴充欄位 tradeKind / incomeCategory） */
+type TestInvestmentEventInput = Partial<InvestmentEvent> &
+  Pick<InvestmentEvent, 'accountId' | 'date' | 'type' | 'currency'> & {
+    tradeKind?: 'market' | 'ipo';
+    incomeCategory?: 'dividend' | 'securities_lending' | 'interest';
+  };
+
+function makeEvent(id: number, overrides: TestInvestmentEventInput): InvestmentEvent {
   return {
     id,
     createdAt: 1000 + id,
     updatedAt: 1000 + id,
     ...overrides,
-  };
+  } as InvestmentEvent;
 }
 
 describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', () => {
@@ -1515,6 +1518,201 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       });
       expect(check.valid).toBe(false);
       expect(check.issues.length).toBeGreaterThan(0);
+    });
+  });
+
+  describe('場景 8：PR 2 IPO 申購批次追蹤與收益分類保留', () => {
+    it('type: "buy", tradeKind: "ipo" 事件應建立 OpenLot 持倉批次並保留 tradeKind，後續賣出可透過 FIFO 與 manual 正確沖銷計算已實現損益', () => {
+      const accounts = [makeAccount(1, 200000, '2026-01-01', '測試帳戶')];
+      const events: InvestmentEvent[] = [
+        // 1. 2026-01-05 一般市場買入 1000 股 9901（單價 15、無手續費 -> 成本 15,000）
+        makeEvent(1, {
+          accountId: 1,
+          date: '2026-01-05',
+          type: 'buy',
+          tradeKind: 'market',
+          currency: 'TWD',
+          symbol: '9901',
+          assetName: '測試新股',
+          assetType: 'tw_stock',
+          quantity: 1000,
+          unitPrice: 15,
+          fee: 0,
+          tax: 0,
+        }),
+        // 2. 2026-01-10 IPO 申購 1000 股 9901（單價 20、手續費 70、證交稅 0 -> 總成本 20,070）
+        makeEvent(2, {
+          accountId: 1,
+          date: '2026-01-10',
+          type: 'buy',
+          tradeKind: 'ipo',
+          currency: 'TWD',
+          symbol: '9901',
+          assetName: '測試新股',
+          assetType: 'tw_stock',
+          quantity: 1000,
+          unitPrice: 20,
+          fee: 70,
+          tax: 0,
+        }),
+      ];
+
+      // 驗證僅買入時 OpenLot 正確建立
+      const buyOnlyResult = replayLedger(accounts, events);
+      expect(buyOnlyResult.valid).toBe(true);
+      expect(buyOnlyResult.openLots).toHaveLength(2);
+      const ipoLot = buyOnlyResult.openLots.find((lot) => lot.buyEventId === 2) as
+        | (typeof buyOnlyResult.openLots[number] & { tradeKind?: string })
+        | undefined;
+      expect(ipoLot).toBeDefined();
+      expect(ipoLot).toMatchObject({
+        buyEventId: 2,
+        symbol: '9901',
+        originalQuantity: 1000,
+        remainingQuantity: 1000,
+        originalTotalCost: 20070,
+        tradeKind: 'ipo',
+      });
+      // 現金餘額：200,000 - 15,000 - 20,070 = 164,930
+      expect(buyOnlyResult.accountStates[1].cashPools.TWD.balance).toBe(164930);
+
+      // 子情境 A：透過 manual 指定沖銷 IPO 批次（事件 2）500 股 @ 30（無手續費與稅）
+      const manualSellEvents: InvestmentEvent[] = [
+        ...events,
+        makeEvent(3, {
+          accountId: 1,
+          date: '2026-01-20',
+          type: 'sell',
+          currency: 'TWD',
+          symbol: '9901',
+          assetName: '測試新股',
+          assetType: 'tw_stock',
+          quantity: 500,
+          unitPrice: 30,
+          fee: 0,
+          tax: 0,
+          allocationMode: 'manual',
+          lotAllocations: [{ buyEventId: 2, quantity: 500 }],
+        }),
+      ];
+      const manualResult = replayLedger(accounts, manualSellEvents);
+      expect(manualResult.valid).toBe(true);
+      expect(manualResult.realizedTrades).toHaveLength(1);
+      // 賣出淨額 15,000 - 結轉 IPO 成本 (500/1000 * 20,070 = 10,035) = +4,965
+      expect(manualResult.realizedTrades[0]).toMatchObject({
+        sellEventId: 3,
+        allocationMode: 'manual',
+        allocations: [{ buyEventId: 2, quantity: 500 }],
+        netProceeds: 15000,
+        costBasis: 10035,
+        realizedPnl: 4965,
+      });
+      const ipoLotAfterManual = manualResult.openLots.find((lot) => lot.buyEventId === 2);
+      expect(ipoLotAfterManual?.remainingQuantity).toBe(500);
+
+      // 子情境 B：純 IPO 持倉透過 FIFO 賣出 400 股 @ 25（手續費 20、稅 30 -> 淨額 9,950）
+      const fifoSellEvents: InvestmentEvent[] = [
+        events[1],
+        makeEvent(4, {
+          accountId: 1,
+          date: '2026-01-25',
+          type: 'sell',
+          currency: 'TWD',
+          symbol: '9901',
+          assetName: '測試新股',
+          assetType: 'tw_stock',
+          quantity: 400,
+          unitPrice: 25,
+          fee: 20,
+          tax: 30,
+          allocationMode: 'fifo',
+        }),
+      ];
+      const fifoResult = replayLedger(accounts, fifoSellEvents);
+      expect(fifoResult.valid).toBe(true);
+      expect(fifoResult.realizedTrades).toHaveLength(1);
+      // 賣出淨額 9,950 - 結轉 IPO 成本 (400/1000 * 20,070 = 8,028) = +1,922
+      expect(fifoResult.realizedTrades[0]).toMatchObject({
+        sellEventId: 4,
+        allocationMode: 'fifo',
+        allocations: [{ buyEventId: 2, quantity: 400 }],
+        netProceeds: 9950,
+        costBasis: 8028,
+        realizedPnl: 1922,
+      });
+    });
+
+    it('processDividend 產生之 DividendRecord 應保留 incomeCategory（缺省為 "dividend"），且所有收益分類皆不膨脹投入本金', () => {
+      const accounts = [makeAccount(1, 100000, '2026-01-01', '測試帳戶')];
+      const events: InvestmentEvent[] = [
+        // 1. 缺省 incomeCategory -> 應預設為 'dividend'
+        makeEvent(1, {
+          accountId: 1,
+          date: '2026-01-10',
+          type: 'dividend',
+          currency: 'TWD',
+          symbol: '9902',
+          assetName: '測試ETF',
+          amount: 1000,
+          fee: 0,
+        }),
+        // 2. 借券費 'securities_lending'
+        makeEvent(2, {
+          accountId: 1,
+          date: '2026-01-15',
+          type: 'dividend',
+          incomeCategory: 'securities_lending',
+          currency: 'TWD',
+          symbol: '9902',
+          assetName: '測試ETF',
+          amount: 500,
+          fee: 50,
+        }),
+        // 3. 存款息 'interest'（免填標的）
+        makeEvent(3, {
+          accountId: 1,
+          date: '2026-01-20',
+          type: 'dividend',
+          incomeCategory: 'interest',
+          currency: 'TWD',
+          amount: 200,
+          fee: 0,
+        }),
+      ];
+
+      const result = replayLedger(accounts, events);
+      expect(result.valid).toBe(true);
+      expect(result.issues).toEqual([]);
+      expect(result.dividendEvents).toHaveLength(3);
+
+      expect(result.dividendEvents[0]).toMatchObject({
+        eventId: 1,
+        symbol: '9902',
+        grossAmount: 1000,
+        fee: 0,
+        netAmount: 1000,
+        incomeCategory: 'dividend',
+      });
+      expect(result.dividendEvents[1]).toMatchObject({
+        eventId: 2,
+        symbol: '9902',
+        grossAmount: 500,
+        fee: 50,
+        netAmount: 450,
+        incomeCategory: 'securities_lending',
+      });
+      expect(result.dividendEvents[2]).toMatchObject({
+        eventId: 3,
+        grossAmount: 200,
+        fee: 0,
+        netAmount: 200,
+        incomeCategory: 'interest',
+      });
+
+      // 現金池應入帳合計 1000 + 450 + 200 = 1650，但淨投入本金維持 100,000 不膨脹
+      expect(result.accountStates[1].cashPools.TWD.balance).toBe(101650);
+      expect(result.accountStates[1].netCapitalTwd).toBe(100000);
+      expect(result.totalNetCapitalTwd).toBe(100000);
     });
   });
 });

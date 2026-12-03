@@ -32,6 +32,7 @@ import {
   type InvestmentAccount,
   type InvestmentEvent,
   type InvestmentFormPreset,
+  type InvestmentIncomeCategory,
   type InvestmentSymbolRecord,
 } from '@/types/investment';
 import SelectModal, { type SelectItem } from '@/components/SelectModal.vue';
@@ -41,6 +42,8 @@ const props = withDefaults(
   defineProps<{
     /** 預設選取之投資帳戶 ID */
     initialAccountId?: number;
+    /** 預設收益事件分類 */
+    initialIncomeCategory?: InvestmentIncomeCategory;
     /** 跨頁帶入預填設定 */
     preset?: InvestmentFormPreset;
     /** 編輯既有配息事件 */
@@ -65,7 +68,18 @@ const isLoading = ref(false);
 const isSubmitting = ref(false);
 const submitError = ref('');
 
+/** 收益分類切換選項 */
+const incomeCategoryOptions: ReadonlyArray<{
+  value: InvestmentIncomeCategory;
+  label: string;
+}> = [
+  { value: 'dividend', label: '現金股利／配息' },
+  { value: 'securities_lending', label: '借券費' },
+  { value: 'interest', label: '存款息' },
+];
+
 /** 表單欄位狀態 */
+const incomeCategory = ref<InvestmentIncomeCategory>('dividend');
 const accountId = ref<number | ''>('');
 const date = ref<string>(getTodayDateString());
 const currency = ref<string>('TWD');
@@ -124,6 +138,7 @@ const syncedRecordMissing = ref(false);
 async function initFromProps(): Promise<void> {
   const ev = props.editEvent;
   if (ev) {
+    incomeCategory.value = ev.incomeCategory ?? 'dividend';
     accountId.value = ev.accountId;
     date.value = ev.date || getTodayDateString();
     currency.value = ev.currency || 'TWD';
@@ -155,6 +170,7 @@ async function initFromProps(): Promise<void> {
   }
 
   const p = props.preset;
+  incomeCategory.value = p?.incomeCategory ?? props.initialIncomeCategory ?? 'dividend';
   if (p?.accountId !== undefined) {
     accountId.value = p.accountId;
   } else if (props.initialAccountId !== undefined) {
@@ -202,7 +218,7 @@ onMounted(async () => {
 });
 
 watch(
-  () => [props.editEvent, props.preset, props.initialAccountId] as const,
+  () => [props.editEvent, props.preset, props.initialAccountId, props.initialIncomeCategory] as const,
   async () => {
     await initFromProps();
   },
@@ -294,6 +310,7 @@ async function handleSubmit(): Promise<void> {
     accountId: Number(accountId.value),
     date: date.value,
     type: 'dividend',
+    incomeCategory: incomeCategory.value,
     currency: currency.value,
     symbol: symbol.value.trim() || undefined,
     assetName: assetName.value.trim() || undefined,
@@ -395,6 +412,25 @@ async function handleSubmit(): Promise<void> {
 
 <template>
   <form class="space-y-4" @submit.prevent="handleSubmit">
+    <!-- 收益分類三段切換 -->
+    <div class="grid grid-cols-3 gap-1.5 rounded-xl bg-slate-100 p-1">
+      <button
+        v-for="opt in incomeCategoryOptions"
+        :key="opt.value"
+        type="button"
+        :aria-pressed="incomeCategory === opt.value"
+        class="rounded-lg py-2 px-1 text-xs sm:text-sm font-bold transition-colors"
+        :class="
+          incomeCategory === opt.value
+            ? 'bg-teal-600 text-white shadow-xs'
+            : 'text-slate-600 hover:text-slate-900'
+        "
+        @click="incomeCategory = opt.value"
+      >
+        {{ opt.label }}
+      </button>
+    </div>
+
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
       <div class="space-y-1">
         <label :for="`div-account-${uid}`" class="block text-xs font-semibold text-slate-700">
