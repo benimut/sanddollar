@@ -1373,12 +1373,15 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       );
       await flushAsync(140);
 
-      // 不應存在上方批次設定區塊
+      // 不應存在上方批次設定區塊，且逐筆設定應獨立於預覽明細列表 (ul.divide-y) 之外
       expect(container.querySelector('[data-testid="batch-daily-sync-section"]')).toBeNull();
+      const dailySyncPanel = container.querySelector('[data-testid="daily-sync-rows-panel"]');
+      expect(dailySyncPanel, '應顯示獨立的逐筆日常同步設定區塊').not.toBeNull();
+      expect(container.querySelector('ul.divide-y [data-testid="row-daily-sync-0"]')).toBeNull();
 
-      // 預覽列內應顯示逐筆設定，且自動帶入第一筆的 dailyMerchant「早餐店」
-      const row0Sync = container.querySelector('[data-testid="row-daily-sync-0"]');
-      const row1Sync = container.querySelector('[data-testid="row-daily-sync-1"]');
+      // 獨立區塊內應顯示逐筆設定，且自動帶入第一筆的 dailyMerchant「早餐店」
+      const row0Sync = dailySyncPanel!.querySelector('[data-testid="row-daily-sync-0"]');
+      const row1Sync = dailySyncPanel!.querySelector('[data-testid="row-daily-sync-1"]');
       expect(row0Sync).not.toBeNull();
       expect(row1Sync).not.toBeNull();
 
@@ -1398,15 +1401,30 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       expect(commitBtn).not.toBeNull();
       expect(commitBtn!.disabled, '未完成所有同步列設定前，確認匯入必須為 disabled').toBe(true);
 
+      // 測試「全不選」：全部取消同步至日常後應解除日常必填阻擋
+      const deselectAllBtn = container.querySelector<HTMLButtonElement>('[data-testid="btn-daily-sync-deselect-all"]')!;
+      deselectAllBtn.click();
+      await flushAsync(100);
+      expect(commitBtn!.disabled, '全不選（皆不同步至日常）後應允許只寫入投資帳本').toBe(false);
+      expect(container.querySelector('[data-testid="row-daily-sync-0"]')?.textContent).toContain('不同步至日常');
+
+      // 測試「全選」：恢復全部勾選同步
+      const selectAllBtn = container.querySelector<HTMLButtonElement>('[data-testid="btn-daily-sync-select-all"]')!;
+      selectAllBtn.click();
+      await flushAsync(100);
+      expect(commitBtn!.disabled, '全選恢復後未填必填項應再度阻擋').toBe(true);
+
       // 第一筆選既有分類「餐飲」與支付方式「測試電支」
-      row0CatSelect.value = '餐飲';
-      row0CatSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      const row0CatAfter = container.querySelector<HTMLSelectElement>('[data-testid="row-daily-category-0"]')!;
+      const row0PayAfter = container.querySelector<HTMLSelectElement>('[data-testid="row-daily-payment-method-0"]')!;
+      row0CatAfter.value = '餐飲';
+      row0CatAfter.dispatchEvent(new Event('change', { bubbles: true }));
       await flushAsync(60);
-      row0PaySelect.value = '測試電支';
-      row0PaySelect.dispatchEvent(new Event('change', { bubbles: true }));
+      row0PayAfter.value = '測試電支';
+      row0PayAfter.dispatchEvent(new Event('change', { bubbles: true }));
       await flushAsync(80);
 
-      // 第二筆於列內直接「+ 新增分類...」建立「投資提領」與「+ 新增支付方式...」建立「新銀行帳戶」
+      // 第二筆先就地「+ 新增分類...」與「+ 新增支付方式...」，隨後再測試個別取消同步至日常
       const row1CatSelect = container.querySelector<HTMLSelectElement>('[data-testid="row-daily-category-1"]')!;
       row1CatSelect.value = '__add_new__';
       row1CatSelect.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1433,6 +1451,13 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
 
       expect(commitBtn!.disabled, '兩筆皆完成逐筆設定後，確認匯入應轉為 enabled').toBe(false);
 
+      // 個別取消第二筆同步至日常（僅第一筆雙寫日常，第二筆只寫入投資）
+      const row1Toggle = container.querySelector<HTMLInputElement>('[data-testid="row-daily-sync-toggle-1"]')!;
+      row1Toggle.checked = false;
+      row1Toggle.dispatchEvent(new Event('change', { bubbles: true }));
+      await flushAsync(100);
+      expect(commitBtn!.disabled).toBe(false);
+
       commitBtn!.click();
       await flushAsync(140);
 
@@ -1440,12 +1465,11 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       const expenses = await getExpenses();
 
       expect(invEvents).toHaveLength(2);
-      expect(expenses).toHaveLength(2);
+      expect(expenses).toHaveLength(1);
       expect(expenses[0].items[0].category).toBe('餐飲');
       expect(expenses[0].paymentMethod).toBe('測試電支');
       expect(expenses[0].merchant).toBe('早餐店');
-      expect(expenses[1].items[0].category).toBe('投資提領');
-      expect(expenses[1].paymentMethod).toBe('新銀行帳戶');
+      expect(invEvents[1].syncedDailyRecordId).toBeUndefined();
     });
   });
 
