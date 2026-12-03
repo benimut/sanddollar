@@ -516,12 +516,16 @@ export interface LedgerValidationResult {
 export interface DailySyncFormState {
   /** 是否啟用同步寫入日常帳本 */
   enabled: boolean;
+  /** 目標同步之日常紀錄類型（出金可選 'income' 收入或 'expense' 消費支出） */
+  targetDailyType?: 'income' | 'expense';
   /** 目標日常分類（啟用時必填，預設必為空字串 ''） */
   category: string;
-  /** 支出支付方式（入金同步支出時使用） */
+  /** 支出支付方式（入金或出金同步支出時使用） */
   paymentMethod?: string;
   /** 收入來源（出金／配息同步收入時使用） */
   incomeSource?: string;
+  /** 消費店家名稱（出金同步日常消費支出時選填，未填時預設使用投資帳戶名稱） */
+  merchant?: string;
 }
 
 /**

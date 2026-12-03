@@ -85,12 +85,19 @@ const note = ref<string>('');
 /** 跨帳本同步狀態（預設關閉，分類必為空字串） */
 const dailySyncState = ref<DailySyncFormState>({
   enabled: false,
+  targetDailyType: 'income',
   category: '',
   paymentMethod: '',
   incomeSource: '',
+  merchant: '',
 });
 const isDailySyncValid = ref(true);
 const syncedRecordMissing = ref(false);
+
+/** 出金模式下目前實際採用之日常同步目標類型（入金固定為支出，出金預設為收入，可切換為日常支出） */
+const effectiveWithdrawSyncType = computed<'income' | 'expense'>(() =>
+  dailySyncState.value.targetDailyType === 'expense' ? 'expense' : 'income',
+);
 
 /** 依 props 初始化表單 */
 async function initFromProps(): Promise<void> {
@@ -127,13 +134,22 @@ async function initFromProps(): Promise<void> {
         if (exp) {
           dailySyncState.value = {
             enabled: true,
+            targetDailyType: 'expense',
             category: exp.items?.[0]?.category ?? '',
             paymentMethod: exp.paymentMethod ?? '',
             incomeSource: '',
+            merchant: exp.merchant ?? '',
           };
           syncedRecordMissing.value = false;
         } else {
-          dailySyncState.value = { enabled: false, category: '', paymentMethod: '', incomeSource: '' };
+          dailySyncState.value = {
+            enabled: false,
+            targetDailyType: 'expense',
+            category: '',
+            paymentMethod: '',
+            incomeSource: '',
+            merchant: '',
+          };
           syncedRecordMissing.value = true;
         }
       } else {
@@ -141,18 +157,34 @@ async function initFromProps(): Promise<void> {
         if (inc) {
           dailySyncState.value = {
             enabled: true,
+            targetDailyType: 'income',
             category: inc.category ?? '',
             paymentMethod: '',
             incomeSource: inc.source ?? '',
+            merchant: '',
           };
           syncedRecordMissing.value = false;
         } else {
-          dailySyncState.value = { enabled: false, category: '', paymentMethod: '', incomeSource: '' };
+          dailySyncState.value = {
+            enabled: false,
+            targetDailyType: 'income',
+            category: '',
+            paymentMethod: '',
+            incomeSource: '',
+            merchant: '',
+          };
           syncedRecordMissing.value = true;
         }
       }
     } else {
-      dailySyncState.value = { enabled: false, category: '', paymentMethod: '', incomeSource: '' };
+      dailySyncState.value = {
+        enabled: false,
+        targetDailyType: 'income',
+        category: '',
+        paymentMethod: '',
+        incomeSource: '',
+        merchant: '',
+      };
       syncedRecordMissing.value = false;
     }
     return;
@@ -176,9 +208,11 @@ async function initFromProps(): Promise<void> {
   note.value = '';
   dailySyncState.value = {
     enabled: false,
+    targetDailyType: 'income',
     category: '',
     paymentMethod: '',
     incomeSource: '',
+    merchant: '',
   };
   syncedRecordMissing.value = false;
 }
@@ -229,6 +263,20 @@ function switchMode(nextMode: CashMode): void {
   }
   dailySyncState.value = {
     enabled: false,
+    targetDailyType: 'income',
+    category: '',
+    paymentMethod: '',
+    incomeSource: '',
+    merchant: '',
+  };
+}
+
+/** 切換出金同步至日常帳本之目標類型（日常收入／日常支出），編輯模式下鎖定不可切換 */
+function switchWithdrawDailyType(nextType: 'income' | 'expense'): void {
+  if (isEditMode.value || effectiveWithdrawSyncType.value === nextType) return;
+  dailySyncState.value = {
+    ...dailySyncState.value,
+    targetDailyType: nextType,
     category: '',
     paymentMethod: '',
     incomeSource: '',
@@ -592,6 +640,10 @@ async function handleSubmit(): Promise<void> {
           candidate.type === 'withdraw' && candidate.currency !== 'TWD'
             ? (candidate.twdEquivalent ?? candidate.amount ?? 0)
             : (candidate.amount ?? 0);
+        const editWithdrawMerchant =
+          props.editEvent.syncedDailyType === 'expense' && candidate.type === 'withdraw'
+            ? (dailySyncState.value.merchant?.trim() || accName)
+            : undefined;
 
         await updateSyncedDailyRecord(
           props.editEvent.syncedDailyType,
@@ -602,6 +654,7 @@ async function handleSubmit(): Promise<void> {
             category: dailySyncState.value.category || undefined,
             paymentMethod: dailySyncState.value.paymentMethod,
             incomeSource: dailySyncState.value.incomeSource,
+            ...(editWithdrawMerchant !== undefined ? { merchant: editWithdrawMerchant } : {}),
             accountName: accName,
             note: candidate.note,
           },
@@ -616,11 +669,14 @@ async function handleSubmit(): Promise<void> {
 
     // 新增模式：若有開啟同步日常帳本，先寫入日常帳本取得關聯 ID 再寫入投資事件
     if ((mode.value === 'deposit' || mode.value === 'withdraw') && dailySyncState.value.enabled) {
+      const targetDailyType = mode.value === 'withdraw' ? effectiveWithdrawSyncType.value : 'expense';
       const syncRes = await syncInvestmentEventToDaily(candidate, {
         enabled: true,
+        targetDailyType,
         category: dailySyncState.value.category,
         paymentMethod: dailySyncState.value.paymentMethod,
         incomeSource: dailySyncState.value.incomeSource,
+        merchant: dailySyncState.value.merchant,
         accountName: accName,
       });
 
@@ -808,10 +864,64 @@ async function handleSubmit(): Promise<void> {
         </div>
       </div>
 
+      <!-- 出金同步目標切換（日常收入 vs 日常支出，編輯模式鎖定不可切換） -->
+      <div
+        v-if="mode === 'withdraw' && dailySyncState.enabled"
+        class="rounded-xl border border-slate-200 bg-white p-2.5 space-y-1.5"
+      >
+        <div class="text-xs font-semibold text-slate-700">
+          同步日常帳本類型
+        </div>
+        <div class="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-100 p-1">
+          <label
+            class="flex items-center justify-center gap-1.5 rounded-md py-1.5 px-2 text-xs font-bold transition-colors cursor-pointer select-none"
+            :class="[
+              effectiveWithdrawSyncType === 'income'
+                ? 'bg-teal-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900',
+              isEditMode ? 'opacity-60 cursor-not-allowed' : '',
+            ]"
+          >
+            <input
+              type="radio"
+              :name="`withdraw-daily-type-${uid}`"
+              value="income"
+              :checked="effectiveWithdrawSyncType === 'income'"
+              :disabled="isEditMode"
+              class="sr-only"
+              @change="switchWithdrawDailyType('income')"
+            />
+            <span>日常收入</span>
+          </label>
+          <label
+            class="flex items-center justify-center gap-1.5 rounded-md py-1.5 px-2 text-xs font-bold transition-colors cursor-pointer select-none"
+            :class="[
+              effectiveWithdrawSyncType === 'expense'
+                ? 'bg-teal-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900',
+              isEditMode ? 'opacity-60 cursor-not-allowed' : '',
+            ]"
+          >
+            <input
+              type="radio"
+              :name="`withdraw-daily-type-${uid}`"
+              value="expense"
+              :checked="effectiveWithdrawSyncType === 'expense'"
+              :disabled="isEditMode"
+              class="sr-only"
+              @change="switchWithdrawDailyType('expense')"
+            />
+            <span>日常支出（消費）</span>
+          </label>
+        </div>
+      </div>
+
       <!-- 跨帳本單向同步設定 -->
       <DailySyncSection
         v-model="dailySyncState"
-        :sync-type="mode === 'deposit' ? 'expense' : 'income'"
+        :sync-type="mode === 'deposit' ? 'expense' : effectiveWithdrawSyncType"
+        :sync-hint-text="mode === 'withdraw' ? (effectiveWithdrawSyncType === 'expense' ? '出金記為消費' : '入帳記為收入') : '入金記為支出'"
+        :allow-merchant-input="mode === 'withdraw' && effectiveWithdrawSyncType === 'expense'"
         :is-edit-mode="isEditMode"
         :synced-record-missing="syncedRecordMissing"
         @validation-change="isDailySyncValid = $event"

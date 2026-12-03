@@ -31,12 +31,18 @@ const props = withDefaults(
     syncType: 'expense' | 'income';
     /** 雙向綁定之同步設定狀態 */
     modelValue: DailySyncFormState;
+    /** 自訂同步區塊右側提示文字（未傳入時依 syncType 顯示預設文字） */
+    syncHintText?: string;
+    /** 是否顯示消費店家選填輸入框（出金同步日常消費支出時開啟） */
+    allowMerchantInput?: boolean;
     /** 是否為編輯既有已同步事件模式 */
     isEditMode?: boolean;
     /** 編輯模式下日常端對應紀錄是否已不存在 */
     syncedRecordMissing?: boolean;
   }>(),
   {
+    syncHintText: undefined,
+    allowMerchantInput: false,
     isEditMode: false,
     syncedRecordMissing: false,
   },
@@ -52,16 +58,19 @@ const toggleId = `daily-sync-toggle-${instanceId}`;
 const categoryId = `daily-sync-category-${instanceId}`;
 const paymentId = `daily-sync-payment-${instanceId}`;
 const sourceId = `daily-sync-source-${instanceId}`;
+const merchantId = `daily-sync-merchant-${instanceId}`;
 const categoryErrorId = `daily-sync-cat-error-${instanceId}`;
 const paymentErrorId = `daily-sync-pm-error-${instanceId}`;
 const sourceErrorId = `daily-sync-src-error-${instanceId}`;
 
-/** 本地同步狀態鏡像 */
+/** 本地同步狀態鏡像（完整保留 targetDailyType 與 merchant） */
 const localState = ref<DailySyncFormState>({
   enabled: Boolean(props.modelValue?.enabled),
+  targetDailyType: props.modelValue?.targetDailyType,
   category: props.modelValue?.category ?? '',
   paymentMethod: props.modelValue?.paymentMethod ?? '',
   incomeSource: props.modelValue?.incomeSource ?? '',
+  merchant: props.modelValue?.merchant ?? '',
 });
 
 /** 日常選項清單 */
@@ -128,20 +137,26 @@ function resetInlineAddStates(): void {
   addSourceError.value = '';
 }
 
+/** 載入選項請求序號，避免快速切換 syncType 時舊回應覆蓋新選項 */
+let loadOptionsSeq = 0;
+
 /**
  * 載入日常資料庫對應之分類與支付方式／收入來源選項，並比照日常表單自動帶入預設項目
  */
 async function loadDailyOptions(): Promise<void> {
+  const seq = ++loadOptionsSeq;
+  const activeSyncType = props.syncType;
   isLoadingOptions.value = true;
   let stateChanged = false;
   try {
-    const categories = await getCategories(props.syncType);
+    const categories = await getCategories(activeSyncType);
+    if (seq !== loadOptionsSeq) return;
     const catNames = sortStringsNaturally(categories.map((c) => c.name));
     const preferredCat = categories.find((c) => c.isPreferred === true)?.name;
     const defaultCat = preferredCat && catNames.includes(preferredCat) ? preferredCat : catNames[0] || '';
 
-    // 編輯模式時，若原有分類已被更名或不在設定表，保留原分類選項避免阻塞
-    if (localState.value.category && !catNames.includes(localState.value.category)) {
+    // 僅於編輯模式保留不在選單內的原分類，避免切換同步類型時殘留舊類型分類
+    if (props.isEditMode && localState.value.category && !catNames.includes(localState.value.category)) {
       catNames.unshift(localState.value.category);
     }
     categoryOptions.value = catNames;
@@ -159,14 +174,15 @@ async function loadDailyOptions(): Promise<void> {
       }
     }
 
-    if (props.syncType === 'expense') {
+    if (activeSyncType === 'expense') {
       const [methods, preferredPm] = await Promise.all([
         getPaymentMethods(),
         getPreferredPaymentMethod(),
       ]);
+      if (seq !== loadOptionsSeq) return;
       const sortedPm = sortStringsNaturally(Array.isArray(methods) ? methods : []);
       const defaultPm = preferredPm && sortedPm.includes(preferredPm) ? preferredPm : sortedPm[0] || '';
-      if (localState.value.paymentMethod && !sortedPm.includes(localState.value.paymentMethod)) {
+      if (props.isEditMode && localState.value.paymentMethod && !sortedPm.includes(localState.value.paymentMethod)) {
         sortedPm.unshift(localState.value.paymentMethod);
       }
       paymentOptions.value = sortedPm;
@@ -189,10 +205,11 @@ async function loadDailyOptions(): Promise<void> {
         getDistinctIncomeSources(),
         getPreferredIncomeSource(),
       ]);
+      if (seq !== loadOptionsSeq) return;
       const sortedSrc = sortStringsNaturally(Array.isArray(sources) ? sources : []);
       const defaultSrc =
         preferredSrc && sortedSrc.includes(preferredSrc) ? preferredSrc : sortedSrc[0] || '';
-      if (localState.value.incomeSource && !sortedSrc.includes(localState.value.incomeSource)) {
+      if (props.isEditMode && localState.value.incomeSource && !sortedSrc.includes(localState.value.incomeSource)) {
         sortedSrc.unshift(localState.value.incomeSource);
       }
       incomeSourceOptions.value = sortedSrc;
@@ -212,9 +229,11 @@ async function loadDailyOptions(): Promise<void> {
       }
     }
   } finally {
-    isLoadingOptions.value = false;
-    if (stateChanged) {
-      emitModelUpdate();
+    if (seq === loadOptionsSeq) {
+      isLoadingOptions.value = false;
+      if (stateChanged) {
+        emitModelUpdate();
+      }
     }
   }
 }
@@ -230,12 +249,21 @@ async function handleToggleChange(event: Event): Promise<void> {
   localState.value = {
     ...localState.value,
     enabled: checked,
-    ...(checked ? {} : { category: '', paymentMethod: '', incomeSource: '' }),
+    ...(checked ? {} : { category: '', paymentMethod: '', incomeSource: '', merchant: '' }),
   };
   emitModelUpdate();
   if (checked) {
     await loadDailyOptions();
   }
+}
+
+/**
+ * 更新消費店家輸入（保留其他同步欄位）
+ */
+function handleMerchantInput(event: Event): void {
+  const value = (event.target as HTMLInputElement).value;
+  localState.value = { ...localState.value, merchant: value };
+  emitModelUpdate();
 }
 
 /**
@@ -371,9 +399,11 @@ watch(
     const wasEnabled = localState.value.enabled;
     localState.value = {
       enabled: nextEnabled,
+      targetDailyType: val?.targetDailyType,
       category: val?.category ?? '',
       paymentMethod: val?.paymentMethod ?? '',
       incomeSource: val?.incomeSource ?? '',
+      merchant: val?.merchant ?? '',
     };
     if (nextEnabled && (!wasEnabled || categoryOptions.value.length === 0)) {
       await loadDailyOptions();
@@ -394,6 +424,14 @@ watch(
   () => props.syncType,
   async () => {
     resetInlineAddStates();
+    if (!props.isEditMode) {
+      localState.value = {
+        ...localState.value,
+        category: '',
+        paymentMethod: '',
+        incomeSource: '',
+      };
+    }
     if (localState.value.enabled) {
       await loadDailyOptions();
     }
@@ -424,7 +462,7 @@ onMounted(async () => {
         </label>
       </div>
       <span class="text-xs text-slate-500">
-        {{ syncType === 'expense' ? '入金記為支出' : '入帳記為收入' }}
+        {{ syncHintText ?? (syncType === 'expense' ? '入金記為支出' : '入帳記為收入') }}
       </span>
     </div>
 
@@ -575,6 +613,22 @@ onMounted(async () => {
         >
           請選擇或新增支付方式（支付方式為必填）
         </p>
+
+        <!-- 出金同步日常消費支出時，選填消費店家 -->
+        <div v-if="allowMerchantInput" class="space-y-1 pt-2">
+          <label :for="merchantId" class="block text-xs font-semibold text-slate-700">
+            消費店家（選填）
+          </label>
+          <input
+            :id="merchantId"
+            name="dailyMerchant"
+            type="text"
+            :value="localState.merchant ?? ''"
+            placeholder="輸入消費店家名稱（未填預設使用投資帳戶名稱）"
+            class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
+            @input="handleMerchantInput"
+          />
+        </div>
       </div>
 
       <!-- 收入模式：收入來源（必填，支援自動帶入預設與 + 新增收入來源...） -->

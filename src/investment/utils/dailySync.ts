@@ -13,20 +13,69 @@ import { db, TrackerDatabase } from '@/db';
 import type { ExpenseRecord, IncomeRecord } from '@/types';
 import type { InvestmentEvent } from '@/types/investment';
 
+/** 模組內遞增計數器，確保同毫秒連續建立日常支出明細時 ID 絕對唯一 */
+let expenseItemIdSeq = 0;
+
+/**
+ * 產生唯一之日常支出明細項目 ID（結合 crypto.randomUUID 與遞增計數器，保證同毫秒不撞碼）
+ *
+ * @returns 唯一識別字串
+ */
+export function generateExpenseItemId(): string {
+  expenseItemIdSeq += 1;
+  const randomSuffix =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8)
+      : Math.random().toString(36).slice(2, 10);
+  return `inv-sync-${Date.now()}-${expenseItemIdSeq}-${randomSuffix}`;
+}
+
+/**
+ * 清洗同步至日常帳本之備註文字，剝除委託書號與連續 10～16 位疑似銀行帳號等敏感金融資訊
+ *
+ * @param note - 原始投資事件備註
+ * @returns 清洗後之安全備註文字；若無剩餘有效內容則回傳 undefined
+ */
+export function sanitizeDailySyncNote(note?: string): string | undefined {
+  if (typeof note !== 'string') return undefined;
+  const trimmed = note.trim();
+  if (!trimmed) return undefined;
+
+  const cleaned = trimmed
+    // 移除委託書號片段（例如「委託書號: X1234」、「委託書號：A001」）
+    .replace(/委託書號\s*[:：]?\s*[A-Za-z0-9_-]+/gi, '')
+    // 移除連續 10～16 位疑似銀行帳號數字
+    .replace(/(?<!\d)\d{10,16}(?!\d)/g, '')
+    // 整理多餘空白與標點
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s*([，,、；;。])\s*/g, '$1')
+    .replace(/([，,、；;])\1+/g, '$1')
+    .replace(/^[\s，,、；;。:：]+|[\s，,、；;。:：]+$/g, '')
+    .trim();
+
+  return cleaned || undefined;
+}
+
 /**
  * 跨帳本同步設定選項
  */
 export interface DailySyncOptions {
   /** 是否啟用同步至日常帳本 */
   enabled: boolean;
+  /** 目標同步之日常紀錄類型（出金可選 'income' 或 'expense'，未指定時依事件預設類型決定） */
+  targetDailyType?: 'income' | 'expense';
   /** 目標日常分類名稱（啟用同步時必填，不可為空字串） */
   category: string;
-  /** 支出支付方式（入金同步支出時使用） */
+  /** 支出支付方式（入金或出金同步支出時使用） */
   paymentMethod?: string;
   /** 收入來源名稱（出金／配息同步收入時使用） */
   incomeSource?: string;
-  /** 投資帳戶名稱（用於支出店家或來源說明） */
+  /** 投資帳戶名稱（未指定店家時作為預設支出店家說明） */
   accountName?: string;
+  /** 消費店家名稱（同步支出時優先使用） */
+  merchant?: string;
+  /** 支出明細品項名稱（未指定時依事件類型帶入預設品項名稱） */
+  itemName?: string;
 }
 
 /**
@@ -43,6 +92,8 @@ export interface DailySyncResult {
  * 更新日常連動紀錄之欄位變更參數
  */
 export interface DailyRecordUpdatePayload {
+  /** 目標同步日常紀錄類型 */
+  targetDailyType?: 'income' | 'expense';
   /** 交易日期（YYYY-MM-DD） */
   date?: string;
   /** 台幣金額 */
@@ -53,8 +104,12 @@ export interface DailyRecordUpdatePayload {
   paymentMethod?: string;
   /** 收入來源（收入用） */
   incomeSource?: string;
-  /** 帳戶名稱（支出店家用） */
+  /** 帳戶名稱（無自訂店家時之 fallback 支出店家） */
   accountName?: string;
+  /** 自訂消費店家（支出用，優先於 accountName） */
+  merchant?: string;
+  /** 支出明細品項名稱 */
+  itemName?: string;
   /** 備註 */
   note?: string;
 }
@@ -92,6 +147,72 @@ function resolveWithdrawTwdAmount(event: InvestmentEvent): number {
 }
 
 /**
+ * 共用建構日常支出寫入酬載（統一處理入金與出金消費支出）
+ *
+ * @param event - 投資事件（deposit 或 withdraw）
+ * @param cleanCategory - 已驗證非空之日常支出分類名稱
+ * @param syncOptions - 跨帳本同步設定選項
+ * @param now - 建立時間戳記（毫秒）
+ * @returns 可直接寫入日常 expenses 資料表之 ExpenseRecord
+ * @throws {Error} 當未選擇支付方式時拋出錯誤
+ */
+function buildExpensePayload(
+  event: InvestmentEvent,
+  cleanCategory: string,
+  syncOptions: DailySyncOptions,
+  now: number,
+): ExpenseRecord {
+  const paymentMethod = syncOptions.paymentMethod?.trim() || '';
+  if (!paymentMethod) {
+    throw new Error('啟用同步至日常支出帳本時，必須選擇支付方式');
+  }
+
+  const isWithdrawExpense = event.type === 'withdraw';
+  const totalAmount = isWithdrawExpense ? resolveWithdrawTwdAmount(event) : (event.amount ?? 0);
+  const isForeign = isWithdrawExpense && event.currency !== 'TWD';
+  const foreignAmount = isForeign ? event.amount : undefined;
+  const exchangeRate =
+    isForeign && foreignAmount !== undefined && foreignAmount > 0
+      ? totalAmount / foreignAmount
+      : undefined;
+
+  const merchantName =
+    syncOptions.merchant?.trim() || syncOptions.accountName?.trim() || '投資帳戶';
+  const itemName =
+    syncOptions.itemName?.trim() || (isWithdrawExpense ? '投資出金消費' : '投資入金');
+  const safeNote = sanitizeDailySyncNote(event.note);
+
+  return {
+    date: event.date,
+    merchant: merchantName,
+    paymentMethod,
+    totalAmount,
+    isForeign,
+    ...(isForeign
+      ? {
+          currency: event.currency,
+          ...(foreignAmount !== undefined ? { foreignAmount } : {}),
+          ...(exchangeRate !== undefined ? { exchangeRate } : {}),
+        }
+      : {}),
+    items: [
+      {
+        id: generateExpenseItemId(),
+        type: 'item',
+        name: itemName,
+        quantity: 1,
+        unitPrice: totalAmount,
+        subtotal: totalAmount,
+        category: cleanCategory,
+      },
+    ],
+    ...(safeNote !== undefined ? { note: safeNote } : {}),
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+/**
  * 將單筆投資事件單向同步寫入日常帳本資料庫
  *
  * @param event - 已驗證之投資事件（支援 deposit / withdraw / dividend）
@@ -117,35 +238,7 @@ export async function syncInvestmentEventToDaily(
   const now = Date.now();
 
   if (event.type === 'deposit') {
-    const amount = event.amount ?? 0;
-    const merchantName = syncOptions.accountName?.trim() || '投資帳戶';
-    const paymentMethod = syncOptions.paymentMethod?.trim() || '';
-    if (!paymentMethod) {
-      throw new Error('啟用同步至日常支出帳本時，必須選擇支付方式');
-    }
-
-    const expensePayload: ExpenseRecord = {
-      date: event.date,
-      merchant: merchantName,
-      paymentMethod,
-      totalAmount: amount,
-      isForeign: false,
-      items: [
-        {
-          id: `inv-sync-${now}`,
-          type: 'item',
-          name: '投資入金',
-          quantity: 1,
-          unitPrice: amount,
-          subtotal: amount,
-          category: cleanCategory,
-        },
-      ],
-      note: event.note,
-      createdAt: now,
-      updatedAt: now,
-    };
-
+    const expensePayload = buildExpensePayload(event, cleanCategory, syncOptions, now);
     const recordId = (await dailyDb.expenses.add(expensePayload)) as number;
     return {
       syncedDailyType: 'expense',
@@ -154,6 +247,15 @@ export async function syncInvestmentEventToDaily(
   }
 
   if (event.type === 'withdraw') {
+    if (syncOptions.targetDailyType === 'expense') {
+      const expensePayload = buildExpensePayload(event, cleanCategory, syncOptions, now);
+      const recordId = (await dailyDb.expenses.add(expensePayload)) as number;
+      return {
+        syncedDailyType: 'expense',
+        syncedDailyRecordId: recordId,
+      };
+    }
+
     const twdAmount = resolveWithdrawTwdAmount(event);
     const isForeign = event.currency !== 'TWD';
     const source = syncOptions.incomeSource?.trim() || '';
@@ -246,6 +348,7 @@ export async function updateSyncedDailyRecord(
           const nextAmount = changes.amount ?? item.subtotal;
           return {
             ...item,
+            name: changes.itemName?.trim() || item.name,
             unitPrice: nextAmount,
             subtotal: nextAmount,
             category: changes.category?.trim() || item.category,
@@ -254,13 +357,33 @@ export async function updateSyncedDailyRecord(
       : [];
 
     const cleanPayment = changes.paymentMethod?.trim();
+    const cleanMerchant = changes.merchant?.trim();
+    const cleanAccountName = changes.accountName?.trim();
+    // 若原本為非「投資入金」之自訂消費店家，不可在未指定 merchant 時遭 accountName 覆寫
+    const hasCustomMerchant =
+      Boolean(existing.merchant?.trim()) &&
+      existing.merchant !== '投資帳戶' &&
+      existing.items?.[0]?.name !== '投資入金';
+
+    let nextMerchant: string | undefined;
+    if (changes.merchant !== undefined && cleanMerchant) {
+      nextMerchant = cleanMerchant;
+    } else if (
+      changes.merchant === undefined &&
+      changes.accountName !== undefined &&
+      cleanAccountName &&
+      !hasCustomMerchant
+    ) {
+      nextMerchant = cleanAccountName;
+    }
+
     const updatePayload: Partial<ExpenseRecord> = {
       updatedAt: now,
       ...(changes.date !== undefined ? { date: changes.date } : {}),
       ...(changes.amount !== undefined ? { totalAmount: changes.amount } : {}),
       ...(cleanPayment ? { paymentMethod: cleanPayment } : {}),
-      ...(changes.accountName !== undefined ? { merchant: changes.accountName } : {}),
-      ...(changes.note !== undefined ? { note: changes.note } : {}),
+      ...(nextMerchant !== undefined ? { merchant: nextMerchant } : {}),
+      ...(changes.note !== undefined ? { note: sanitizeDailySyncNote(changes.note) } : {}),
       ...(updatedItems.length > 0 ? { items: updatedItems } : {}),
     };
 
