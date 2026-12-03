@@ -1580,7 +1580,7 @@ describe('投資市場資料 Worker 後端模組 (PR 5a 行為驗證)', () => {
 
   describe('4. Worker 主入口整合路由與排程 (worker/index.ts)', () => {
     it('worker.fetch 對 /api/market/tracked（缺少 Secrets 時）應路由至 market handler 並回傳 503', async () => {
-      const req = new Request('https://example.com/api/market/tracked', { method: 'GET' });
+      const req = new Request('http://localhost/api/market/tracked', { method: 'GET' });
       const res = await worker.fetch(req, {
         ASSETS: { fetch: async () => new Response('Not found', { status: 404 }) } as unknown as Fetcher,
       });
