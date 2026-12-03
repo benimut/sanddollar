@@ -200,6 +200,8 @@ export interface PreviewBrokerImportOptions {
   forceIncludeDuplicateIndices?: number[];
   /** 批次補齊日常同步設定預設值（用於補齊 CSV 留空之分類、支付方式或店家） */
   dailySyncDefaults?: ImportDailySyncDefaults;
+  /** 單列逐筆日常同步設定覆寫（key 為 rowIndex，優先序高於 CSV 原值與批次預設） */
+  dailySyncOverridesByRowIndex?: Record<number, Partial<ImportRowDailySyncMeta>>;
   /** 股名對應標的查找表 */
   symbolByNameMap?: SymbolByNameLookupMap;
   /** 額外併入本次匯入與重放試算的事件（例如市場建議股票分割公司行動） */
