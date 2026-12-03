@@ -221,7 +221,8 @@ const aggregatedCashPools = computed<AggregatedCashPool[]>(() => {
 
   for (const accState of filteredAccountStates.value) {
     for (const pool of Object.values(accState.cashPools)) {
-      if (pool.balance <= LEDGER_EPSILON && pool.currency !== 'TWD') continue;
+      // 保留正數與負數外幣現金池（僅略過已歸零之非台幣池）
+      if (Math.abs(pool.balance) <= LEDGER_EPSILON && pool.currency !== 'TWD') continue;
       const entry = map.get(pool.currency) ?? {
         balance: 0,
         totalTwdCost: 0,

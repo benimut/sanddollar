@@ -60,8 +60,6 @@ interface ReplayContext {
   realizedFxDetails: RealizedFxDetail[];
   dividendEvents: DividendRecord[];
   issues: LedgerIssue[];
-  /** 記錄某帳戶某日是否存在賣出事件（鍵值為 `${accountId}__${date}`），供買入缺錢時產生友善說明 */
-  sameDaySellKeys: Set<string>;
 }
 
 /**
@@ -117,12 +115,12 @@ function getOrCreateCashPool(accountState: AccountLedgerState, currency: string)
 }
 
 /**
- * 取得現金池目前的參考對台幣均匯（若外幣池已清零則沿用 lastKnownAvgRate）
+ * 取得現金池目前的參考對台幣均匯（若外幣池已清零或為負餘額則沿用 lastKnownAvgRate）
  *
  * @param pool - 現金池狀態
  * @returns 對台幣換算均匯
  */
-function getEffectivePoolRate(pool: CashPoolState): number {
+export function getEffectivePoolRate(pool: CashPoolState): number {
   if (pool.currency === 'TWD') return 1;
   if (pool.balance > LEDGER_EPSILON && pool.avgRate > 0) {
     return pool.avgRate;
@@ -131,61 +129,18 @@ function getEffectivePoolRate(pool: CashPoolState): number {
 }
 
 /**
- * 檢查特定帳戶與幣別之現金池是否足夠支應扣款，不足時寫入 NEGATIVE_CASH 錯誤
- *
- * @param ctx - 重放上下文
- * @param accountState - 目標帳戶狀態
- * @param currency - 扣款幣別
- * @param requiredAmount - 所需金額
- * @param event - 觸發之投資事件
- * @returns 是否足夠扣款（true 表示足夠）
- */
-function checkCashSufficient(
-  ctx: ReplayContext,
-  accountState: AccountLedgerState,
-  currency: string,
-  requiredAmount: number,
-  event: InvestmentEvent,
-): boolean {
-  const pool = getOrCreateCashPool(accountState, currency);
-  if (pool.balance + LEDGER_EPSILON >= requiredAmount) {
-    return true;
-  }
-
-  const shortage = requiredAmount - Math.max(0, pool.balance);
-  let message = `帳戶「${accountState.name}」於 ${event.date} ${currency} 現金不足，需 ${requiredAmount}、可用 ${pool.balance}，缺口 ${shortage}`;
-
-  // 當買入現金不足且同帳戶同日存在賣出事件時，補充說明同日固定優先序
-  if (event.type === 'buy' && ctx.sameDaySellKeys.has(`${event.accountId}__${event.date}`)) {
-    message += '（註：同日事件依固定優先序採「先買入後賣出」，當日賣出所得無法支應同日買入）';
-  }
-
-  ctx.issues.push({
-    code: 'NEGATIVE_CASH',
-    message,
-    date: event.date,
-    accountId: event.accountId,
-    eventId: event.id,
-    currency,
-    shortage,
-  });
-
-  return false;
-}
-
-/**
- * 自現金池扣除指定金額，並依均匯結轉對應新台幣帳面成本；若達清零門檻則強制歸零並保留 lastKnownAvgRate
+ * 自現金池扣除指定金額，允許餘額為負並依均匯結轉對應新台幣帳面成本；若達清零門檻則強制歸零並保留 lastKnownAvgRate
  *
  * @param pool - 現金池狀態
  * @param amount - 扣減金額（必須大於等於 0）
  * @returns 本次扣減所對應之新台幣帳面成本
  */
-function deductCashPool(pool: CashPoolState, amount: number): number {
+export function deductCashPool(pool: CashPoolState, amount: number): number {
   if (amount <= 0) return 0;
 
   if (pool.currency === 'TWD') {
     const nextBalance = pool.balance - amount;
-    if (nextBalance <= LEDGER_EPSILON) {
+    if (Math.abs(nextBalance) <= LEDGER_EPSILON) {
       pool.balance = 0;
       pool.totalTwdCost = 0;
     } else {
@@ -197,46 +152,77 @@ function deductCashPool(pool: CashPoolState, amount: number): number {
     return amount;
   }
 
-  // 外幣池扣款：若餘額即將歸零，結轉全部剩餘台幣成本以避免浮點誤差殘留
-  if (pool.balance - amount <= LEDGER_EPSILON) {
-    const twdCostOut = pool.totalTwdCost;
-    pool.balance = 0;
-    pool.totalTwdCost = 0;
-    // 保持 avgRate 與 lastKnownAvgRate 不變，以便清零後配息或賣股沿用
-    return twdCostOut;
-  }
-
   const effectiveRate = getEffectivePoolRate(pool);
   const twdCostOut = amount * effectiveRate;
-  pool.balance -= amount;
-  pool.totalTwdCost = Math.max(0, pool.totalTwdCost - twdCostOut);
-  pool.avgRate = pool.totalTwdCost / pool.balance;
-  if (pool.avgRate > 0) {
-    pool.lastKnownAvgRate = pool.avgRate;
+  const nextBalance = pool.balance - amount;
+  const nextTwdCost = pool.totalTwdCost - twdCostOut;
+
+  // 外幣池扣款：若餘額歸零（容差內），強制歸零並結轉正餘額剩餘台幣成本，保留 lastKnownAvgRate 供後續沿用
+  if (Math.abs(nextBalance) <= LEDGER_EPSILON) {
+    const settledCostOut = pool.balance > LEDGER_EPSILON ? pool.totalTwdCost : twdCostOut;
+    pool.balance = 0;
+    pool.totalTwdCost = 0;
+    return settledCostOut;
+  }
+
+  pool.balance = nextBalance;
+  pool.totalTwdCost = nextTwdCost;
+  if (pool.balance > LEDGER_EPSILON && pool.totalTwdCost > 0) {
+    pool.avgRate = pool.totalTwdCost / pool.balance;
+    if (pool.avgRate > 0) {
+      pool.lastKnownAvgRate = pool.avgRate;
+    }
   }
   return twdCostOut;
 }
 
 /**
- * 將資金及對應新台幣成本寫入現金池（用於換匯買入外幣或跨帳戶轉入）
+ * 將資金及對應新台幣成本寫入現金池（用於換匯買入外幣或跨帳戶轉入），支援負餘額跨 0 回補重算均匯
  *
  * @param pool - 現金池狀態
  * @param amount - 增加金額
  * @param twdCostToAdd - 增加之新台幣成本（TWD 池會自動貼齊 balance）
  */
-function creditCashPoolWithCost(pool: CashPoolState, amount: number, twdCostToAdd: number): void {
+export function creditCashPoolWithCost(pool: CashPoolState, amount: number, twdCostToAdd: number): void {
   if (amount <= 0) return;
 
-  pool.balance += amount;
+  const prevBalance = pool.balance;
+  const nextBalance = prevBalance + amount;
+
   if (pool.currency === 'TWD') {
-    pool.totalTwdCost = pool.balance;
+    if (Math.abs(nextBalance) <= LEDGER_EPSILON) {
+      pool.balance = 0;
+      pool.totalTwdCost = 0;
+    } else {
+      pool.balance = nextBalance;
+      pool.totalTwdCost = nextBalance;
+    }
     pool.avgRate = 1;
     pool.lastKnownAvgRate = 1;
     return;
   }
 
+  // 外幣池由負餘額跨過 0 回補為正數時，以本次入池匯率設定新正餘額之成本，避免被負債殘留成本扭曲均匯
+  if (prevBalance < -LEDGER_EPSILON && nextBalance > LEDGER_EPSILON) {
+    const unitRate = amount > 0 ? twdCostToAdd / amount : getEffectivePoolRate(pool);
+    pool.balance = nextBalance;
+    pool.totalTwdCost = nextBalance * unitRate;
+    pool.avgRate = unitRate;
+    if (unitRate > 0) {
+      pool.lastKnownAvgRate = unitRate;
+    }
+    return;
+  }
+
+  if (Math.abs(nextBalance) <= LEDGER_EPSILON) {
+    pool.balance = 0;
+    pool.totalTwdCost = 0;
+    return;
+  }
+
+  pool.balance = nextBalance;
   pool.totalTwdCost += twdCostToAdd;
-  if (pool.balance > LEDGER_EPSILON) {
+  if (pool.balance > LEDGER_EPSILON && pool.totalTwdCost > 0) {
     pool.avgRate = pool.totalTwdCost / pool.balance;
     if (pool.avgRate > 0) {
       pool.lastKnownAvgRate = pool.avgRate;
@@ -251,7 +237,7 @@ function creditCashPoolWithCost(pool: CashPoolState, amount: number, twdCostToAd
  * @param amount - 流入原幣金額
  * @returns 依均匯折算之新台幣入池金額
  */
-function creditCashPoolByKnownRate(pool: CashPoolState, amount: number): number {
+export function creditCashPoolByKnownRate(pool: CashPoolState, amount: number): number {
   if (amount <= 0) return 0;
   const rate = getEffectivePoolRate(pool);
   const twdAmount = amount * rate;
@@ -311,14 +297,6 @@ function processWithdraw(ctx: ReplayContext, account: AccountLedgerState, event:
       currency: event.currency,
     });
     return;
-  }
-
-  if (feeCurrency === event.currency) {
-    if (!checkCashSufficient(ctx, account, event.currency, amount + fee, event)) return;
-  } else {
-    const okMain = checkCashSufficient(ctx, account, event.currency, amount, event);
-    const okFee = fee > 0 ? checkCashSufficient(ctx, account, feeCurrency, fee, event) : true;
-    if (!okMain || !okFee) return;
   }
 
   const pool = getOrCreateCashPool(account, event.currency);
@@ -414,14 +392,6 @@ function processTransfer(ctx: ReplayContext, fromAccount: AccountLedgerState, ev
     return;
   }
 
-  if (feeCurrency === event.currency) {
-    if (!checkCashSufficient(ctx, fromAccount, event.currency, amount + fee, event)) return;
-  } else {
-    const okMain = checkCashSufficient(ctx, fromAccount, event.currency, amount, event);
-    const okFee = fee > 0 ? checkCashSufficient(ctx, fromAccount, feeCurrency, fee, event) : true;
-    if (!okMain || !okFee) return;
-  }
-
   const fromPool = getOrCreateCashPool(fromAccount, event.currency);
   const transferredTwdCost = deductCashPool(fromPool, amount);
 
@@ -461,9 +431,6 @@ function processDividend(ctx: ReplayContext, account: AccountLedgerState, event:
     netAmount = grossAmount - totalDeduction;
   } else {
     netAmount = grossAmount - tax;
-    if (fee > 0 && !checkCashSufficient(ctx, account, feeCurrency, fee, event)) {
-      return;
-    }
   }
 
   const pool = getOrCreateCashPool(account, event.currency);
@@ -472,9 +439,6 @@ function processDividend(ctx: ReplayContext, account: AccountLedgerState, event:
   if (netAmount >= 0) {
     twdNetAmount = creditCashPoolByKnownRate(pool, netAmount);
   } else {
-    if (!checkCashSufficient(ctx, account, event.currency, Math.abs(netAmount), event)) {
-      return;
-    }
     twdNetAmount = -deductCashPool(pool, Math.abs(netAmount));
   }
 
@@ -529,18 +493,6 @@ function processFxExchange(ctx: ReplayContext, account: AccountLedgerState, even
   }
 
   const feeCurrency = event.feeCurrency ?? fromCurrency;
-
-  // 檢核來源幣別與手續費幣別現金是否足夠
-  if (feeCurrency === fromCurrency) {
-    if (!checkCashSufficient(ctx, account, fromCurrency, fromAmount + fee, event)) return;
-  } else {
-    if (!checkCashSufficient(ctx, account, fromCurrency, fromAmount, event)) return;
-    if (fee > 0 && feeCurrency !== toCurrency) {
-      if (!checkCashSufficient(ctx, account, feeCurrency, fee, event)) return;
-    } else if (fee > 0 && feeCurrency === toCurrency && toAmount < fee) {
-      if (!checkCashSufficient(ctx, account, toCurrency, fee - toAmount, event)) return;
-    }
-  }
 
   const fromPool = getOrCreateCashPool(account, fromCurrency);
   const toPool = getOrCreateCashPool(account, toCurrency);
@@ -738,14 +690,6 @@ function processBuy(
   const principal = quantity * unitPrice;
   const mainOut = feeCurrency === event.currency ? principal + fee + tax : principal + tax;
 
-  if (feeCurrency === event.currency) {
-    if (!checkCashSufficient(ctx, account, event.currency, mainOut, event)) return;
-  } else {
-    const okMain = checkCashSufficient(ctx, account, event.currency, mainOut, event);
-    const okFee = fee > 0 ? checkCashSufficient(ctx, account, feeCurrency, fee, event) : true;
-    if (!okMain || !okFee) return;
-  }
-
   const mainPool = getOrCreateCashPool(account, event.currency);
   const fxRate = getEffectivePoolRate(mainPool);
   const mainTwdOut = deductCashPool(mainPool, mainOut);
@@ -888,17 +832,10 @@ function processSell(ctx: ReplayContext, account: AccountLedgerState, event: Inv
     allocations = computeFifoAllocations(availableLots, quantity);
   }
 
-  // 計算賣出毛額與淨額，並預先確認手續費幣別餘額
+  // 計算賣出毛額與淨額（允許手續費扣款後現金池為負值）
   const grossProceeds = quantity * unitPrice;
   const netProceeds =
     feeCurrency === event.currency ? grossProceeds - fee - tax : grossProceeds - tax;
-
-  if (netProceeds < 0 && !checkCashSufficient(ctx, account, event.currency, Math.abs(netProceeds), event)) {
-    return;
-  }
-  if (feeCurrency !== event.currency && fee > 0) {
-    if (!checkCashSufficient(ctx, account, feeCurrency, fee, event)) return;
-  }
 
   // 逐批執行沖銷與 1e-8 浮點尾差強制清倉歸零
   const lotMap = new Map(availableLots.map((l) => [l.buyEventId, l]));
@@ -1046,13 +983,6 @@ export function replayLedger(
     };
   }
 
-  const sameDaySellKeys = new Set<string>();
-  for (const ev of events) {
-    if (ev.type === 'sell') {
-      sameDaySellKeys.add(`${ev.accountId}__${ev.date}`);
-    }
-  }
-
   const ctx: ReplayContext = {
     accountStates,
     openLots: [],
@@ -1060,7 +990,6 @@ export function replayLedger(
     realizedFxDetails: [],
     dividendEvents: [],
     issues: [],
-    sameDaySellKeys,
   };
 
   const sortedEvents = sortEventsDeterministically(events);
@@ -1196,7 +1125,7 @@ export function replayLedger(
   for (const state of Object.values(ctx.accountStates)) {
     totalNetCapitalTwd += state.netCapitalTwd;
     for (const pool of Object.values(state.cashPools)) {
-      if (pool.balance <= LEDGER_EPSILON) continue;
+      if (Math.abs(pool.balance) <= LEDGER_EPSILON) continue;
       if (pool.currency === 'TWD') {
         totalCashTwdEquivalent += pool.balance;
       } else {

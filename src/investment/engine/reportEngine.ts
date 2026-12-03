@@ -13,6 +13,10 @@
 import {
   EVENT_TYPE_PRIORITY,
   LEDGER_EPSILON,
+  creditCashPoolByKnownRate,
+  creditCashPoolWithCost,
+  deductCashPool,
+  getEffectivePoolRate,
   replayLedger,
 } from '@/investment/engine/ledgerEngine';
 import type {
@@ -649,74 +653,6 @@ function getSimPool(account: SimAccountState, currency: string): CashPoolState {
   return pool;
 }
 
-function getSimEffectiveRate(pool: CashPoolState): number {
-  if (pool.currency === 'TWD') return 1;
-  if (pool.balance > LEDGER_EPSILON && pool.avgRate > 0) return pool.avgRate;
-  return pool.lastKnownAvgRate;
-}
-
-function deductSimPool(pool: CashPoolState, amount: number): number {
-  if (amount <= 0) return 0;
-  if (pool.currency === 'TWD') {
-    const next = pool.balance - amount;
-    pool.balance = next <= LEDGER_EPSILON ? 0 : next;
-    pool.totalTwdCost = pool.balance;
-    return amount;
-  }
-  if (pool.balance - amount <= LEDGER_EPSILON) {
-    const out = pool.totalTwdCost;
-    pool.balance = 0;
-    pool.totalTwdCost = 0;
-    return out;
-  }
-  const rate = getSimEffectiveRate(pool);
-  const out = amount * rate;
-  pool.balance -= amount;
-  pool.totalTwdCost = Math.max(0, pool.totalTwdCost - out);
-  pool.avgRate = pool.totalTwdCost / pool.balance;
-  if (pool.avgRate > 0) pool.lastKnownAvgRate = pool.avgRate;
-  return out;
-}
-
-function creditSimPool(pool: CashPoolState, amount: number, twdCostToAdd: number): void {
-  if (amount <= 0) return;
-  pool.balance += amount;
-  if (pool.currency === 'TWD') {
-    pool.totalTwdCost = pool.balance;
-    pool.avgRate = 1;
-    pool.lastKnownAvgRate = 1;
-    return;
-  }
-  pool.totalTwdCost += twdCostToAdd;
-  if (pool.balance > LEDGER_EPSILON) {
-    pool.avgRate = pool.totalTwdCost / pool.balance;
-    if (pool.avgRate > 0) pool.lastKnownAvgRate = pool.avgRate;
-  }
-}
-
-/**
- * 非換匯情境（配息、賣股所得、畸零股退現）流入現金池：沿用現有均匯或 lastKnownAvgRate，不查閱外部匯率快照
- */
-function creditSimPoolByKnownRate(pool: CashPoolState, amount: number): number {
-  if (amount <= 0) return 0;
-  const rate = getSimEffectiveRate(pool);
-  const twdAmount = amount * rate;
-  creditSimPool(pool, amount, twdAmount);
-  return twdAmount;
-}
-
-/**
- * 檢查模擬帳戶特定幣別現金池餘額是否足以支應扣款
- */
-function hasSimCashSufficient(
-  acc: SimAccountState,
-  currency: string,
-  requiredAmount: number,
-): boolean {
-  const pool = getSimPool(acc, currency);
-  return pool.balance + LEDGER_EPSILON >= requiredAmount;
-}
-
 /**
  * 依 FIFO 原則計算模擬賣出批次分配清單
  */
@@ -790,7 +726,7 @@ function createTimelineSimulator(
         acc.activated = true;
         if (acc.initialCapitalTwd > 0) {
           const twdPool = getSimPool(acc, 'TWD');
-          creditSimPool(twdPool, acc.initialCapitalTwd, acc.initialCapitalTwd);
+          creditCashPoolWithCost(twdPool, acc.initialCapitalTwd, acc.initialCapitalTwd);
           acc.netCapitalTwd += acc.initialCapitalTwd;
         }
       }
@@ -807,7 +743,7 @@ function createTimelineSimulator(
   ): number => {
     if (currency === 'TWD') return 1;
     const pool = getSimPool(acc, currency);
-    const poolRate = getSimEffectiveRate(pool);
+    const poolRate = getEffectivePoolRate(pool);
     if (poolRate > 0) return poolRate;
     const fxSnap = findLocfSnapshot(lookup.fxByBase.get(currency), date);
     return fxSnap?.rate ?? 0;
@@ -850,7 +786,7 @@ function createTimelineSimulator(
       case 'deposit': {
         const amount = event.amount ?? 0;
         if (event.currency === 'TWD' && Number.isFinite(amount) && amount > 0) {
-          creditSimPool(getSimPool(acc, 'TWD'), amount, amount);
+          creditCashPoolWithCost(getSimPool(acc, 'TWD'), amount, amount);
           acc.netCapitalTwd += amount;
         }
         break;
@@ -858,17 +794,11 @@ function createTimelineSimulator(
       case 'withdraw': {
         const amount = event.amount ?? 0;
         if (!Number.isFinite(amount) || amount <= 0 || fee < 0) break;
-        if (feeCurrency === event.currency) {
-          if (!hasSimCashSufficient(acc, event.currency, amount + fee)) break;
-        } else {
-          if (!hasSimCashSufficient(acc, event.currency, amount)) break;
-          if (fee > 0 && !hasSimCashSufficient(acc, feeCurrency, fee)) break;
-        }
         meta.feeTwd = computeEventFeesTwd();
 
         const pool = getSimPool(acc, event.currency);
-        const twdCost = deductSimPool(pool, amount);
-        if (fee > 0) deductSimPool(getSimPool(acc, feeCurrency), fee);
+        const twdCost = deductCashPool(pool, amount);
+        if (fee > 0) deductCashPool(getSimPool(acc, feeCurrency), fee);
 
         const withdrawTwd =
           event.currency === 'TWD'
@@ -895,17 +825,11 @@ function createTimelineSimulator(
         ) {
           break;
         }
-        if (feeCurrency === event.currency) {
-          if (!hasSimCashSufficient(acc, event.currency, amount + fee)) break;
-        } else {
-          if (!hasSimCashSufficient(acc, event.currency, amount)) break;
-          if (fee > 0 && !hasSimCashSufficient(acc, feeCurrency, fee)) break;
-        }
         meta.feeTwd = computeEventFeesTwd();
 
-        const transferredTwd = deductSimPool(getSimPool(acc, event.currency), amount);
-        if (fee > 0) deductSimPool(getSimPool(acc, feeCurrency), fee);
-        creditSimPool(getSimPool(target, event.currency), amount, transferredTwd);
+        const transferredTwd = deductCashPool(getSimPool(acc, event.currency), amount);
+        if (fee > 0) deductCashPool(getSimPool(acc, feeCurrency), fee);
+        creditCashPoolWithCost(getSimPool(target, event.currency), amount, transferredTwd);
         meta.transferTwd = transferredTwd;
         break;
       }
@@ -913,23 +837,17 @@ function createTimelineSimulator(
         const gross = event.amount ?? 0;
         if (!Number.isFinite(gross) || gross < 0 || fee < 0 || tax < 0) break;
         const net = feeCurrency === event.currency ? gross - fee - tax : gross - tax;
-        if (feeCurrency !== event.currency && fee > 0 && !hasSimCashSufficient(acc, feeCurrency, fee)) {
-          break;
-        }
-        if (net < 0 && !hasSimCashSufficient(acc, event.currency, Math.abs(net))) {
-          break;
-        }
         meta.feeTwd = computeEventFeesTwd();
 
         const pool = getSimPool(acc, event.currency);
         if (net >= 0) {
-          // 非換匯入池：餘額為 0 時沿用 lastKnownAvgRate，與 ledgerEngine 完全一致
-          creditSimPoolByKnownRate(pool, net);
+          // 非換匯入池：餘額為 0 或負值時沿用 lastKnownAvgRate，與 ledgerEngine 完全一致
+          creditCashPoolByKnownRate(pool, net);
         } else {
-          deductSimPool(pool, Math.abs(net));
+          deductCashPool(pool, Math.abs(net));
         }
         if (feeCurrency !== event.currency && fee > 0) {
-          deductSimPool(getSimPool(acc, feeCurrency), fee);
+          deductCashPool(getSimPool(acc, feeCurrency), fee);
         }
         break;
       }
@@ -947,35 +865,24 @@ function createTimelineSimulator(
         ) {
           break;
         }
-        if (feeCurrency === fromCurrency) {
-          if (!hasSimCashSufficient(acc, fromCurrency, fromAmount + fee)) break;
-        } else {
-          if (!hasSimCashSufficient(acc, fromCurrency, fromAmount)) break;
-          if (fee > 0 && feeCurrency !== toCurrency && !hasSimCashSufficient(acc, feeCurrency, fee)) {
-            break;
-          }
-          if (fee > 0 && feeCurrency === toCurrency && toAmount < fee) {
-            if (!hasSimCashSufficient(acc, toCurrency, fee - toAmount)) break;
-          }
-        }
         meta.feeTwd = computeEventFeesTwd();
 
         const deductQty = feeCurrency === fromCurrency ? fromAmount + fee : fromAmount;
-        const fromTwdCost = deductSimPool(getSimPool(acc, fromCurrency), deductQty);
+        const fromTwdCost = deductCashPool(getSimPool(acc, fromCurrency), deductQty);
         let thirdPartyFeeTwd = 0;
         if (fee > 0 && feeCurrency !== fromCurrency && feeCurrency !== toCurrency) {
-          thirdPartyFeeTwd = deductSimPool(getSimPool(acc, feeCurrency), fee);
+          thirdPartyFeeTwd = deductCashPool(getSimPool(acc, feeCurrency), fee);
         }
 
         const netTo = feeCurrency === toCurrency ? toAmount - fee : toAmount;
         const toPool = getSimPool(acc, toCurrency);
         if (toCurrency === 'TWD') {
-          if (netTo >= 0) creditSimPool(toPool, netTo, netTo);
-          else deductSimPool(toPool, Math.abs(netTo));
+          if (netTo >= 0) creditCashPoolWithCost(toPool, netTo, netTo);
+          else deductCashPool(toPool, Math.abs(netTo));
         } else {
           const addedTwd = fromTwdCost + thirdPartyFeeTwd;
-          if (netTo >= 0) creditSimPool(toPool, netTo, addedTwd);
-          else deductSimPool(toPool, Math.abs(netTo));
+          if (netTo >= 0) creditCashPoolWithCost(toPool, netTo, addedTwd);
+          else deductCashPool(toPool, Math.abs(netTo));
         }
         break;
       }
@@ -1051,7 +958,7 @@ function createTimelineSimulator(
           });
         }
 
-        creditSimPoolByKnownRate(getSimPool(acc, event.currency), cashInLieu);
+        creditCashPoolByKnownRate(getSimPool(acc, event.currency), cashInLieu);
         acc.symbolLots[symbol] = allLots.filter((l) => l.remainingQuantity > LEDGER_EPSILON);
         break;
       }
@@ -1063,20 +970,14 @@ function createTimelineSimulator(
         }
         const principal = qty * unitPrice;
         const mainOut = feeCurrency === event.currency ? principal + fee + tax : principal + tax;
-        if (feeCurrency === event.currency) {
-          if (!hasSimCashSufficient(acc, event.currency, mainOut)) break;
-        } else {
-          if (!hasSimCashSufficient(acc, event.currency, mainOut)) break;
-          if (fee > 0 && !hasSimCashSufficient(acc, feeCurrency, fee)) break;
-        }
         meta.feeTwd = computeEventFeesTwd();
 
         const mainPool = getSimPool(acc, event.currency);
-        const buyFxRate = getSimEffectiveRate(mainPool);
-        const mainTwdOut = deductSimPool(mainPool, mainOut);
+        const buyFxRate = getEffectivePoolRate(mainPool);
+        const mainTwdOut = deductCashPool(mainPool, mainOut);
         let extraFeeTwd = 0;
         if (feeCurrency !== event.currency && fee > 0) {
-          extraFeeTwd = deductSimPool(getSimPool(acc, feeCurrency), fee);
+          extraFeeTwd = deductCashPool(getSimPool(acc, feeCurrency), fee);
         }
         const totalBuyTwd = mainTwdOut + extraFeeTwd;
         meta.buyCostTwd = totalBuyTwd;
@@ -1148,10 +1049,6 @@ function createTimelineSimulator(
 
         const gross = qty * unitPrice;
         const net = feeCurrency === event.currency ? gross - fee - tax : gross - tax;
-        if (net < 0 && !hasSimCashSufficient(acc, event.currency, Math.abs(net))) break;
-        if (feeCurrency !== event.currency && fee > 0 && !hasSimCashSufficient(acc, feeCurrency, fee)) {
-          break;
-        }
 
         meta.feeTwd = computeEventFeesTwd();
 
@@ -1177,13 +1074,13 @@ function createTimelineSimulator(
 
         const pool = getSimPool(acc, event.currency);
         if (net >= 0) {
-          // 非換匯入池：餘額為 0 時沿用 lastKnownAvgRate，與 ledgerEngine 完全一致
-          creditSimPoolByKnownRate(pool, net);
+          // 非換匯入池：餘額為 0 或負值時沿用 lastKnownAvgRate，與 ledgerEngine 完全一致
+          creditCashPoolByKnownRate(pool, net);
         } else {
-          deductSimPool(pool, Math.abs(net));
+          deductCashPool(pool, Math.abs(net));
         }
         if (feeCurrency !== event.currency && fee > 0) {
-          deductSimPool(getSimPool(acc, feeCurrency), fee);
+          deductCashPool(getSimPool(acc, feeCurrency), fee);
         }
         break;
       }
@@ -1219,12 +1116,12 @@ function createTimelineSimulator(
       netCapitalTwd += acc.netCapitalTwd;
 
       for (const pool of Object.values(acc.cashPools)) {
-        if (pool.balance <= LEDGER_EPSILON) continue;
+        if (Math.abs(pool.balance) <= LEDGER_EPSILON) continue;
         if (pool.currency === 'TWD') {
           cashTwd += pool.balance;
         } else {
           const fxSnap = findLocfSnapshot(lookup.fxByBase.get(pool.currency), date);
-          const rate = fxSnap ? fxSnap.rate : getSimEffectiveRate(pool);
+          const rate = fxSnap ? fxSnap.rate : getEffectivePoolRate(pool);
           cashTwd += pool.balance * rate;
         }
       }
@@ -1243,7 +1140,7 @@ function createTimelineSimulator(
             fxRate = fxSnap
               ? fxSnap.rate
               : pool
-                ? getSimEffectiveRate(pool)
+                ? getEffectivePoolRate(pool)
                 : lots[0].buyFxRate;
           }
           marketValueTwd += totalQty * priceSnap.price * fxRate;
@@ -1316,8 +1213,7 @@ function getCashPoolTwdValue(
     return { fxRate: 1, twdEquivalent: pool.balance };
   }
   const snap = fxMap.get(pool.currency);
-  const poolRate =
-    pool.balance > LEDGER_EPSILON && pool.avgRate > 0 ? pool.avgRate : pool.lastKnownAvgRate;
+  const poolRate = getEffectivePoolRate(pool);
   const fxRate = snap ? snap.rate : poolRate;
   return { fxRate, twdEquivalent: pool.balance * fxRate };
 }
@@ -1368,12 +1264,13 @@ function buildAllocations(
   } else if (sortedSymbols.length > 0) {
     bySymbolTop5 = toAllocationSlices(sortedSymbols);
   } else {
-    // 若無任何持股但持有現金，提供單一現金分片以避免圖表全空
+    // 若無任何持股但持有正現金，提供單一現金分片以避免圖表全空（資產配置圓餅圖僅計正資產）
     let totalCash = 0;
     for (const acc of targetAccounts) {
       const state = acc.id !== undefined ? replayEnd.accountStates[acc.id] : undefined;
       if (!state) continue;
       for (const pool of Object.values(state.cashPools)) {
+        // 圓餅圖僅計正資產，負現金不列入分片
         if (pool.balance <= LEDGER_EPSILON) continue;
         totalCash += getCashPoolTwdValue(pool, latestFxMap).twdEquivalent;
       }
@@ -1383,7 +1280,7 @@ function buildAllocations(
     }
   }
 
-  // 2. 依資產類別（股票 / ETF / 基金 / 債券 / 加密貨幣 / 其他 / 現金）
+  // 2. 依資產類別（股票 / ETF / 基金 / 債券 / 加密貨幣 / 其他 / 現金，圓餅圖僅計正資產）
   const classMap = new Map<string, number>();
   for (const h of filteredHoldings) {
     const val = getHoldingMarketValueTwd(h);
@@ -1396,6 +1293,7 @@ function buildAllocations(
     const state = acc.id !== undefined ? replayEnd.accountStates[acc.id] : undefined;
     if (!state) continue;
     for (const pool of Object.values(state.cashPools)) {
+      // 圓餅圖僅計正資產，負現金不列入分片
       if (pool.balance <= LEDGER_EPSILON) continue;
       cashTotalForClass += getCashPoolTwdValue(pool, latestFxMap).twdEquivalent;
     }
@@ -1411,7 +1309,7 @@ function buildAllocations(
     })),
   );
 
-  // 3. 依帳戶
+  // 3. 依帳戶（圓餅圖僅計正資產）
   const accountAmountMap = new Map<number, { label: string; amountTwd: number }>();
   for (const acc of targetAccounts) {
     if (acc.id === undefined) continue;
@@ -1419,6 +1317,7 @@ function buildAllocations(
     let cashSum = 0;
     if (state) {
       for (const pool of Object.values(state.cashPools)) {
+        // 圓餅圖僅計正資產，負現金不列入分片
         if (pool.balance <= LEDGER_EPSILON) continue;
         cashSum += getCashPoolTwdValue(pool, latestFxMap).twdEquivalent;
       }
@@ -1439,12 +1338,13 @@ function buildAllocations(
     })),
   );
 
-  // 4. 依幣別（該幣別現金約當 + 該幣別持倉台幣市值）
+  // 4. 依幣別（該幣別正現金約當 + 該幣別持倉台幣市值，圓餅圖僅計正資產）
   const currencyMap = new Map<string, number>();
   for (const acc of targetAccounts) {
     const state = acc.id !== undefined ? replayEnd.accountStates[acc.id] : undefined;
     if (!state) continue;
     for (const pool of Object.values(state.cashPools)) {
+      // 圓餅圖僅計正資產，負現金不列入分片
       if (pool.balance <= LEDGER_EPSILON) continue;
       const val = getCashPoolTwdValue(pool, latestFxMap).twdEquivalent;
       currencyMap.set(pool.currency, (currencyMap.get(pool.currency) ?? 0) + val);
@@ -1673,7 +1573,13 @@ export function generateInvestmentReport(
   );
   const cashByCurrencyMap = new Map<
     string,
-    { balance: number; twdEquivalent: number; weightedRateSum: number }
+    {
+      balance: number;
+      twdEquivalent: number;
+      weightedRateSum: number;
+      absBalanceSum: number;
+      fallbackRate: number;
+    }
   >();
 
   let netCapitalTwd = 0;
@@ -1686,7 +1592,7 @@ export function generateInvestmentReport(
     netCapitalTwd += state.netCapitalTwd;
 
     for (const pool of Object.values(state.cashPools)) {
-      if (pool.balance <= LEDGER_EPSILON) continue;
+      if (Math.abs(pool.balance) <= LEDGER_EPSILON) continue;
       const { fxRate, twdEquivalent } = getCashPoolTwdValue(pool, latestFxMap);
       totalCashTwd += twdEquivalent;
 
@@ -1694,21 +1600,35 @@ export function generateInvestmentReport(
         balance: 0,
         twdEquivalent: 0,
         weightedRateSum: 0,
+        absBalanceSum: 0,
+        fallbackRate: pool.currency === 'TWD' ? 1 : 0,
       };
       cur.balance += pool.balance;
       cur.twdEquivalent += twdEquivalent;
-      cur.weightedRateSum += fxRate * pool.balance;
+      // 以絕對值餘額加權，避免同一幣別同時存在正負餘額時分母抵銷歸零而誤退回 1
+      cur.weightedRateSum += fxRate * Math.abs(pool.balance);
+      cur.absBalanceSum += Math.abs(pool.balance);
+      if (fxRate > 0) {
+        cur.fallbackRate = fxRate;
+      }
       cashByCurrencyMap.set(pool.currency, cur);
     }
   }
 
   const cashBalances: ReportCashBalance[] = Array.from(cashByCurrencyMap.entries())
-    .map(([currency, agg]) => ({
-      currency,
-      balance: agg.balance,
-      fxRateToTwd: agg.balance > LEDGER_EPSILON ? agg.weightedRateSum / agg.balance : 1,
-      twdEquivalent: agg.twdEquivalent,
-    }))
+    .map(([currency, agg]) => {
+      const fallbackRate =
+        currency === 'TWD' ? 1 : (latestFxMap.get(currency)?.rate ?? agg.fallbackRate);
+      return {
+        currency,
+        balance: agg.balance,
+        fxRateToTwd:
+          agg.absBalanceSum > LEDGER_EPSILON
+            ? agg.weightedRateSum / agg.absBalanceSum
+            : fallbackRate,
+        twdEquivalent: agg.twdEquivalent,
+      };
+    })
     .sort((a, b) => (a.currency === 'TWD' ? -1 : b.currency === 'TWD' ? 1 : b.twdEquivalent - a.twdEquivalent));
 
   const filteredHoldings = replayEnd.holdings.filter(

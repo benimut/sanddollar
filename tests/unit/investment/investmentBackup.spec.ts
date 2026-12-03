@@ -532,7 +532,7 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       expect(replay.accountStates[importedAccB!.id!]?.cashPools.TWD.balance).toBeCloseTo(90000, 6);
     });
 
-    it('合併防呆：若與既有事件合併後會造成負現金、超賣或引用不存在買進批次，預覽與匯入皆須阻擋並維持資料庫原狀', async () => {
+    it('合併驗證：與既有事件合併後造成負現金應允許合併匯入並維持負現金餘額；超賣 (OVERSOLD_LOT) 或引用不存在買進批次則仍須嚴格阻擋並維持資料庫原狀', async () => {
       const now = 1700000000000;
       const sharedAccount = {
         name: '防呆測試帳戶',
@@ -563,7 +563,7 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         targetDb,
       );
 
-      // 備份檔在同一帳戶買入 50,000（單獨看合法，但與目標庫合併後餘額為負 -30,000）
+      // 情境 A：備份檔在同一帳戶買入 50,000（合併後餘額為負 -30,000）-> 應允許預覽與合併匯入
       const srcAccId = await addInvestmentAccount(sharedAccount, sourceDb);
       await addInvestmentEvent(
         {
@@ -584,21 +584,64 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         sourceDb,
       );
 
-      const conflictJson = await exportInvestmentBackupData(sourceDb);
+      const negCashJson = await exportInvestmentBackupData(sourceDb);
 
-      const previewRes = await previewInvestmentBackupImport(conflictJson, targetDb);
-      expect(previewRes.success).toBe(false);
-      expect(previewRes.error).toBeTruthy();
+      const previewRes = await previewInvestmentBackupImport(negCashJson, targetDb);
+      expect(previewRes.success).toBe(true);
 
-      const importRes = await importInvestmentBackupData(conflictJson, targetDb);
-      expect(importRes.success).toBe(false);
-      expect(importRes.error).toBeTruthy();
-
-      // 確認沒有局部寫入
+      const importRes = await importInvestmentBackupData(negCashJson, targetDb);
+      expect(importRes.success).toBe(true);
       expect(await targetDb.accounts.count()).toBe(1);
-      expect(await targetDb.events.count()).toBe(1);
+      expect(await targetDb.events.count()).toBe(2);
 
-      // 情境 B：賣出事件引用不存在的 buyEventId
+      const mergedAccounts = await getInvestmentAccounts(targetDb);
+      const mergedEvents = await getInvestmentEvents(targetDb);
+      const mergedReplay = replayLedger(mergedAccounts, mergedEvents);
+      expect(mergedReplay.valid).toBe(true);
+      expect(mergedReplay.accountStates[targetAccId].cashPools.TWD.balance).toBe(-30000);
+
+      // 情境 B：賣出超賣 (OVERSOLD_LOT) 仍必須嚴格阻擋並維持資料庫原狀（仍只有 1 個帳戶、2 筆事件）
+      const oversellPayload = JSON.stringify({
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        data: {
+          accounts: [
+            {
+              id: 55,
+              ...sharedAccount,
+            },
+          ],
+          events: [
+            {
+              id: 555,
+              accountId: 55,
+              date: '2026-01-15',
+              type: 'sell',
+              currency: 'TWD',
+              symbol: '0050',
+              quantity: 500, // 目標庫只有 400 股 -> 超賣 100 股
+              unitPrice: 220,
+              fee: 0,
+              tax: 0,
+              createdAt: now + 300,
+              updatedAt: now + 300,
+            },
+          ],
+          priceSnapshots: [],
+          fxSnapshots: [],
+        },
+      });
+
+      const oversellPreview = await previewInvestmentBackupImport(oversellPayload, targetDb);
+      expect(oversellPreview.success).toBe(false);
+      expect(oversellPreview.error).toBeTruthy();
+
+      const oversellImport = await importInvestmentBackupData(oversellPayload, targetDb);
+      expect(oversellImport.success).toBe(false);
+      expect(await targetDb.accounts.count()).toBe(1);
+      expect(await targetDb.events.count()).toBe(2);
+
+      // 情境 C：賣出事件引用不存在的 buyEventId 仍必須嚴格阻擋並維持資料庫原狀
       const brokenPayload = JSON.stringify({
         version: 1,
         exportedAt: new Date().toISOString(),
@@ -640,7 +683,7 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       const brokenImport = await importInvestmentBackupData(brokenPayload, targetDb);
       expect(brokenImport.success).toBe(false);
       expect(await targetDb.accounts.count()).toBe(1);
-      expect(await targetDb.events.count()).toBe(1);
+      expect(await targetDb.events.count()).toBe(2);
     });
 
     it('importInvestmentBackupData 成功合併後應保留既有投資資料，且日常記帳 db 完全不受任何影響', async () => {

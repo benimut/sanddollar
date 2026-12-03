@@ -5,9 +5,9 @@
  *
  * 核心職責：
  * 1. 入金（deposit）：鎖定僅支援 TWD 新台幣，整合 DailySyncSection 同步建立日常支出。
- * 2. 出金（withdraw）：支援 TWD 與外幣出金，外幣出金強制填寫台幣等值並即時檢核餘額與預覽匯兌損益，整合 DailySyncSection 同步建立日常收入。
+ * 2. 出金（withdraw）：支援 TWD 與外幣出金，外幣出金強制填寫台幣等值並即時計算預估餘額與預覽匯兌損益，整合 DailySyncSection 同步建立日常收入；餘額不足時僅作友善提醒不阻擋寫入。
  * 3. 換匯（fx_exchange）：支援 TWD↔外幣與外幣A↔外幣B，支援任意手續費幣別（feeCurrency），外幣換回台幣時即時預覽已實現匯兌損益。
- * 4. 跨帳戶轉帳（transfer）：鎖定同幣別且目標帳戶不可為來源帳戶，手續費計入轉出帳戶可用餘額檢核。
+ * 4. 跨帳戶轉帳（transfer）：鎖定同幣別且目標帳戶不可為來源帳戶，手續費計入轉出帳戶扣款；餘額不足時僅顯示負餘額提醒不阻擋寫入。
  * 5. 編輯既有已同步入金／出金事件時，連動呼叫 updateSyncedDailyRecord 更新日常帳本紀錄。
  */
 
@@ -366,7 +366,7 @@ const fxPreviewInfo = computed<{
   return null;
 });
 
-/** 餘額不足與欄位檢核錯誤訊息 */
+/** 欄位格式與必要條件檢核錯誤訊息（允許現金池產生負餘額，不因餘額不足阻擋送出） */
 const validationError = computed<string>(() => {
   if (typeof accountId.value !== 'number') return '請選擇投資帳戶';
   if (!date.value) return '請選擇交易日期';
@@ -384,12 +384,6 @@ const validationError = computed<string>(() => {
         return '外幣出金必須填寫大於 0 的台幣等值金額';
       }
     }
-    // 出金模式手續費幣別一律與交易幣別相同，統一檢核該幣別餘額（絕不殘留檢查 TWD）
-    const need = numericAmount.value + numericFee.value;
-    const avail = getPoolBalance(currency.value);
-    if (need - avail > LEDGER_EPSILON) {
-      return `${currency.value} 可用餘額不足（需 ${need}、可用 ${avail}，缺口 ${need - avail}）`;
-    }
   } else if (mode.value === 'fx_exchange') {
     if (fromCurrency.value === toCurrency.value) {
       return '來源幣別與目標幣別不可相同';
@@ -397,35 +391,11 @@ const validationError = computed<string>(() => {
     if (numericFromAmount.value <= 0 || numericToAmount.value <= 0) {
       return '來源金額與目標金額皆必須大於 0';
     }
-    const effectiveFeeCur = feeCurrency.value || fromCurrency.value;
-    const availFrom = getPoolBalance(fromCurrency.value);
-    const needFrom =
-      effectiveFeeCur === fromCurrency.value
-        ? numericFromAmount.value + numericFee.value
-        : numericFromAmount.value;
-    if (needFrom - availFrom > LEDGER_EPSILON) {
-      return `${fromCurrency.value} 可用餘額不足（需 ${needFrom}、可用 ${availFrom}，缺口 ${needFrom - availFrom}）`;
-    }
-    if (
-      numericFee.value > 0 &&
-      effectiveFeeCur !== fromCurrency.value &&
-      effectiveFeeCur !== toCurrency.value
-    ) {
-      const availFee = getPoolBalance(effectiveFeeCur);
-      if (numericFee.value - availFee > LEDGER_EPSILON) {
-        return `手續費幣別 ${effectiveFeeCur} 可用餘額不足`;
-      }
-    }
   } else if (mode.value === 'transfer') {
     if (typeof targetAccountId.value !== 'number' || targetAccountId.value === accountId.value) {
       return '請選擇不同於來源帳戶的目標帳戶';
     }
     if (numericAmount.value <= 0) return '請輸入大於 0 的轉帳金額';
-    const avail = getPoolBalance(currency.value);
-    const need = numericAmount.value + numericFee.value;
-    if (need - avail > LEDGER_EPSILON) {
-      return `${currency.value} 可用餘額不足（需 ${need}、可用 ${avail}，超額缺口 ${need - avail}）`;
-    }
   }
 
   if ((mode.value === 'deposit' || mode.value === 'withdraw') && !isDailySyncValid.value) {
@@ -435,7 +405,82 @@ const validationError = computed<string>(() => {
   return '';
 });
 
-/** 是否允許點選儲存（當表單尚未輸入任何金額時仍可由錯誤訊息引導，但餘額不足或分類未填時阻擋寫入） */
+/**
+ * 格式化單一幣別負餘額非阻斷提醒訊息
+ */
+function formatNegativePoolWarning(
+  cur: string,
+  actionLabel: string,
+  avail: number,
+  need: number,
+): string {
+  const estimated = avail - need;
+  const shortage = need - Math.max(0, avail);
+  return `提醒：本次${actionLabel}後 ${cur} 預估餘額為 ${formatMoney(estimated)}（負餘額，缺口 ${formatMoney(shortage)}），仍可直接儲存記帳。`;
+}
+
+/** 非阻斷負餘額提醒訊息（僅提示，不鎖定儲存／送出按鈕） */
+const cashNegativeWarning = computed<string>(() => {
+  if (typeof accountId.value !== 'number' || !date.value) return '';
+
+  if (mode.value === 'withdraw') {
+    if (numericAmount.value <= 0) return '';
+    const need = numericAmount.value + numericFee.value;
+    const avail = getPoolBalance(currency.value);
+    if (avail - need < -LEDGER_EPSILON) {
+      return formatNegativePoolWarning(currency.value, '出金', avail, need);
+    }
+    return '';
+  }
+
+  if (mode.value === 'fx_exchange') {
+    if (numericFromAmount.value <= 0) return '';
+    const effectiveFeeCur = feeCurrency.value || fromCurrency.value;
+    const availFrom = getPoolBalance(fromCurrency.value);
+    const needFrom =
+      effectiveFeeCur === fromCurrency.value
+        ? numericFromAmount.value + numericFee.value
+        : numericFromAmount.value;
+    if (availFrom - needFrom < -LEDGER_EPSILON) {
+      return formatNegativePoolWarning(fromCurrency.value, '換匯', availFrom, needFrom);
+    }
+    if (
+      numericFee.value > 0 &&
+      effectiveFeeCur !== fromCurrency.value &&
+      effectiveFeeCur !== toCurrency.value
+    ) {
+      const availFee = getPoolBalance(effectiveFeeCur);
+      if (availFee - numericFee.value < -LEDGER_EPSILON) {
+        return formatNegativePoolWarning(effectiveFeeCur, '換匯手續費扣款', availFee, numericFee.value);
+      }
+    }
+    if (
+      numericFee.value > 0 &&
+      effectiveFeeCur === toCurrency.value &&
+      numericToAmount.value < numericFee.value
+    ) {
+      const availTo = getPoolBalance(toCurrency.value);
+      const netNeed = numericFee.value - numericToAmount.value;
+      if (availTo - netNeed < -LEDGER_EPSILON) {
+        return formatNegativePoolWarning(toCurrency.value, '換匯手續費扣款', availTo, netNeed);
+      }
+    }
+    return '';
+  }
+
+  if (mode.value === 'transfer') {
+    if (numericAmount.value <= 0) return '';
+    const avail = getPoolBalance(currency.value);
+    const need = numericAmount.value + numericFee.value;
+    if (avail - need < -LEDGER_EPSILON) {
+      return formatNegativePoolWarning(currency.value, '轉帳', avail, need);
+    }
+  }
+
+  return '';
+});
+
+/** 是否允許點選儲存（僅在載入中、送出中或欄位格式未完整時鎖定，不再因現金負餘額鎖定） */
 const isFormBlocked = computed<boolean>(() => {
   if (isLoading.value || isSubmitting.value) return true;
   return validationError.value !== '';
@@ -1000,6 +1045,15 @@ async function handleSubmit(): Promise<void> {
         class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
       />
     </div>
+
+    <!-- 負餘額非阻斷提醒 -->
+    <p
+      v-if="cashNegativeWarning"
+      role="status"
+      class="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800"
+    >
+      {{ cashNegativeWarning }}
+    </p>
 
     <!-- 即時檢核錯誤或送出錯誤訊息 -->
     <p

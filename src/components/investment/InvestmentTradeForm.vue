@@ -5,9 +5,9 @@
  *
  * 核心職責：
  * 1. 支援買入／賣出切換，以及台股「張／股」切換（1 張 = 1000 股）與美股高精度小數股數（如 0.125 股）。
- * 2. 買入時即時檢核指定日期之帳戶幣別可用餘額，若不足（含手續費與交易稅）則顯示缺口、鎖定儲存並提供引導至資金異動（goToCash）。
+ * 2. 買入時即時計算指定日期之帳戶幣別可用餘額與預估餘額；若將產生負餘額（含手續費與交易稅），顯示非阻斷提醒與缺口並提供引導至資金異動（goToCash），同時仍允許直接送出記帳。
  * 3. 賣出時整合 LotAllocationPicker，支援 FIFO 自動填滿與手動個別辨認批次，並即時預覽結轉成本與預估已實現損益。
- * 4. 儲存前執行 validateLedgerMutation 全時間軸防呆檢核，確保絕不破壞歷史現金或庫存完整性。
+ * 4. 儲存前執行 validateLedgerMutation 全時間軸防呆檢核，確保絕不破壞庫存完整性（允許負現金餘額）。
  */
 
 import { ref, computed, watch, onMounted, useId } from 'vue';
@@ -315,13 +315,26 @@ const availableCashAsOfDate = computed<number>(() => {
   return replay.accountStates[accountId.value]?.cashPools[currency.value]?.balance ?? 0;
 });
 
-/** 買入資金不足缺口（大於 0 代表餘額不足） */
+/** 買入後預估現金餘額（允許負值） */
+const estimatedBalanceAfterBuy = computed<number>(
+  () => availableCashAsOfDate.value - netCashImpact.value,
+);
+
+/** 買入資金不足缺口（大於 0 代表將產生負餘額） */
 const buyCashShortage = computed<number>(() => {
   if (tradeSide.value !== 'buy') return 0;
   if (netCashImpact.value <= 0) return 0;
   const diff = netCashImpact.value - Math.max(0, availableCashAsOfDate.value);
   return diff > LEDGER_EPSILON ? diff : 0;
 });
+
+/** 本次買入是否將使現金池處於負餘額 */
+const willBeNegativeCash = computed<boolean>(
+  () =>
+    tradeSide.value === 'buy' &&
+    netCashImpact.value > 0 &&
+    estimatedBalanceAfterBuy.value < -LEDGER_EPSILON,
+);
 
 /** 賣出可用買進批次清單 */
 const availableLots = computed<OpenLot[]>(() => {
@@ -447,7 +460,7 @@ function buildCandidateEvent(now: number): InvestmentEvent {
   return base;
 }
 
-/** 基本輸入格式是否完整且無阻擋性錯誤 */
+/** 基本輸入格式是否完整且無阻擋性錯誤（允許現金成為負餘額） */
 const canSubmit = computed<boolean>(() => {
   if (isLoading.value || isSubmitting.value) return false;
   if (typeof accountId.value !== 'number') return false;
@@ -456,7 +469,6 @@ const canSubmit = computed<boolean>(() => {
   if (unitPrice.value === '' || !Number.isFinite(Number(unitPrice.value)) || numericUnitPrice.value < 0) {
     return false;
   }
-  if (tradeSide.value === 'buy' && buyCashShortage.value > 0) return false;
   if (tradeSide.value === 'sell' && sellAllocationValidationError.value !== '') return false;
   return true;
 });
@@ -480,9 +492,7 @@ function handleGoToCash(): void {
 async function handleSubmit(): Promise<void> {
   submitError.value = '';
   if (!canSubmit.value) {
-    if (buyCashShortage.value > 0) {
-      submitError.value = `帳戶 ${currency.value} 可用餘額不足，缺口 ${formatMoney(buyCashShortage.value)}`;
-    } else if (sellAllocationValidationError.value) {
+    if (sellAllocationValidationError.value) {
       submitError.value = sellAllocationValidationError.value;
     } else {
       submitError.value = '請確認帳戶、日期、標的代號、數量與單價皆填寫正確。';
@@ -795,13 +805,13 @@ async function handleSubmit(): Promise<void> {
       </div>
     </div>
 
-    <!-- 買入可用餘額摘要與不足引導 -->
+    <!-- 買入可用餘額摘要與負餘額非阻斷提醒 -->
     <div
       v-if="tradeSide === 'buy'"
       class="rounded-xl border p-3 text-xs space-y-2"
       :class="
-        buyCashShortage > 0
-          ? 'border-rose-300 bg-rose-50 text-rose-800'
+        willBeNegativeCash
+          ? 'border-amber-300 bg-amber-50 text-amber-900'
           : 'border-slate-200 bg-slate-50 text-slate-700'
       "
     >
@@ -814,13 +824,13 @@ async function handleSubmit(): Promise<void> {
         <span class="font-bold">{{ currency }} {{ formatMoney(netCashImpact) }}</span>
       </div>
 
-      <div v-if="buyCashShortage > 0" class="pt-1 border-t border-rose-200 space-y-2">
-        <p class="font-bold text-rose-700">
-          資金不足！尚缺 {{ currency }} {{ formatMoney(buyCashShortage) }}（缺口 {{ buyCashShortage }}）
+      <div v-if="willBeNegativeCash" class="pt-1.5 border-t border-amber-200 space-y-2">
+        <p class="font-bold text-amber-800">
+          提醒：本次買入後預估餘額為 {{ currency }} {{ formatMoney(estimatedBalanceAfterBuy) }}（負餘額，資金缺口 {{ currency }} {{ formatMoney(buyCashShortage) }}），仍可直接記帳或先補資金。
         </p>
         <button
           type="button"
-          class="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-rose-700 transition-colors"
+          class="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-700 transition-colors"
           @click="handleGoToCash"
         >
           前往資金異動入金／換匯
