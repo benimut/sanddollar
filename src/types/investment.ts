@@ -147,6 +147,8 @@ export interface InvestmentEvent {
   ratioDenominator?: number;
   /** 使用者自訂備註 */
   note?: string;
+  /** 外部券商原始委託書號或交易識別碼之單向不可逆短雜湊（16 位小寫 hex，僅供精準去重，絕不存明文） */
+  externalRefHash?: string;
   /** 跨帳本同步至日常帳本之紀錄類型（'expense' 支出或 'income' 收入） */
   syncedDailyType?: 'expense' | 'income';
   /** 跨帳本同步至日常帳本之紀錄主鍵 ID */

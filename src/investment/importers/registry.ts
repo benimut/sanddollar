@@ -5,11 +5,13 @@
  */
 
 import type { BrokerImportPlugin } from './types';
+import { cathaySecTwCsvPlugin } from './plugins/cathaySecTwCsvPlugin';
 import { sandDollarCsvPlugin } from './plugins/sandDollarCsvPlugin';
 
-/** 已註冊並凍結之內建外掛清單 */
+/** 已註冊並凍結之內建外掛清單（第 0 筆維持預設 sandDollarCsvPlugin） */
 const FROZEN_BROKER_PLUGINS: readonly BrokerImportPlugin[] = Object.freeze([
   Object.freeze(sandDollarCsvPlugin),
+  Object.freeze(cathaySecTwCsvPlugin),
 ]);
 
 /**

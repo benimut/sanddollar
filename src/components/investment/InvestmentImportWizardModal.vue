@@ -13,20 +13,34 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { db, getCategories, getPaymentMethods } from '@/db';
 import {
+  getAllTrackedAssetsCache,
   getInvestmentAccounts,
   getInvestmentEvents,
+  getInvestmentSymbols,
   investmentDb,
 } from '@/db/investmentDb';
+import { CATHAY_SEC_TW_CSV_PLUGIN_ID } from '@/investment/importers/plugins/cathaySecTwCsvPlugin';
 import { getBrokerImportPluginById, getBrokerImportPlugins } from '@/investment/importers/registry';
 import { commitBrokerImport, previewBrokerImport } from '@/investment/importers/pipeline';
+import { normalizeAssetNameForLookup } from '@/investment/importers/utils';
 import type {
   BrokerImportPreviewResult,
   ImportDailySyncDefaults,
+  SymbolResolutionEntry,
+  UnresolvedSymbolItem,
 } from '@/investment/importers/types';
+import {
+  fetchMarketSplits,
+  fetchTwSymbolDirectory,
+  type SplitLookupAssetInput,
+} from '@/investment/utils/marketApi';
 import { sortStringsNaturally } from '@/utils/sort';
 import {
   getInvestmentEventDisplayLabel,
+  INVESTMENT_ASSET_TYPE_OPTIONS,
   type InvestmentAccount,
+  type InvestmentAssetType,
+  type InvestmentEvent,
   type InvestmentEventType,
 } from '@/types/investment';
 
@@ -52,6 +66,8 @@ const emit = defineEmits<{
 
 /** 原生 <dialog> 元素參照 */
 const dialogRef = ref<HTMLDialogElement | null>(null);
+/** 檔案上傳 <input type="file"> 元素參照（供寫入成功或關閉時強制清空） */
+const fileInputRef = ref<HTMLInputElement | null>(null);
 /** 目前精靈步驟（1: 格式、2: 帳戶、3: 上傳預覽） */
 const currentStep = ref<1 | 2 | 3>(1);
 /** 唯讀內建匯入格式清單 */
@@ -77,6 +93,44 @@ const commitSummary = ref<{ importedCount: number; accountName: string } | null>
 /** 操作錯誤訊息 */
 const actionError = ref('');
 
+/** 預覽清單篩選模式：全部或僅錯誤與重複 */
+const previewFilterMode = ref<'all' | 'issues'>('all');
+
+/** 國泰台股名冊／本機字典股名基礎查表（未含手動覆寫） */
+const baseSymbolLookupMap = ref<Map<string, SymbolResolutionEntry>>(new Map());
+/** 依標的代號儲存之資產類型與市場別中繼資料（供去識別化分割查詢使用） */
+const symbolMetaByCode = ref<
+  Map<string, { assetType?: InvestmentAssetType; market?: 'TWSE' | 'TPEx'; assetName?: string }>
+>(new Map());
+/** 台股名冊離線或連線提醒（非阻斷） */
+const symbolDirectoryNotice = ref('');
+/** 是否已於目前開啟期間載入過三層股名來源 */
+const hasLoadedSymbolDirectory = ref(false);
+/** 使用者手動補填覆寫（key 為 normalizedName，優先序最高） */
+const manualSymbolOverrides = ref<Record<string, SymbolResolutionEntry>>({});
+/** 未對應標的補填面板輸入草稿（key 為 normalizedName） */
+const manualDraftInputs = ref<Record<string, { symbol: string; assetType: InvestmentAssetType }>>({});
+
+/** 歷史股票分割建議項目結構 */
+interface SplitSuggestionItem {
+  key: string;
+  symbol: string;
+  assetName?: string;
+  date: string;
+  actionKind: 'split' | 'reverse_split';
+  ratioNumerator: number;
+  ratioDenominator: number;
+  selected: boolean;
+  nearExistingWarning?: string;
+}
+
+/** 歷史股票分割建議清單 */
+const splitSuggestions = ref<SplitSuggestionItem[]>([]);
+/** 分割查詢非阻斷提醒訊息 */
+const splitLookupMessage = ref('');
+/** 前次已完成查詢的去重標的簽章（避免重複查詢覆蓋使用者微調） */
+const lastSplitLookupKey = ref('');
+
 /** 日常消費同步批次補齊選項與設定（初始必為空字串，避免未選即通過驗證） */
 const dailyExpenseCategories = ref<string[]>([]);
 const dailyPaymentMethods = ref<string[]>([]);
@@ -86,6 +140,8 @@ const batchDailyMerchant = ref('');
 
 /** 預覽請求序號，確保快速變更批次設定時不會以舊預覽結果覆蓋新狀態 */
 let previewRequestSeq = 0;
+/** 歷史分割查詢遞增序號，防止非同步競態覆蓋 */
+let splitLookupSeq = 0;
 
 /** 匯入精靈基礎事件類型繁體中文顯示對照（保留「買進」「現金股利」既有呈現） */
 const EVENT_TYPE_LABELS: Partial<Record<InvestmentEventType, string>> = {
@@ -101,6 +157,20 @@ const EVENT_TYPE_LABELS: Partial<Record<InvestmentEventType, string>> = {
 
 /** 當前選中之外掛 */
 const selectedPlugin = computed(() => getBrokerImportPluginById(selectedPluginId.value));
+
+/** 是否為國泰證券台股 CSV 外掛 */
+const isCathayPluginSelected = computed(
+  () => selectedPluginId.value === CATHAY_SEC_TW_CSV_PLUGIN_ID,
+);
+
+/** 依篩選模式過濾後之預覽交易列 */
+const filteredPreviewRows = computed(() => {
+  const rows = previewResult.value?.rows ?? [];
+  if (previewFilterMode.value === 'issues') {
+    return rows.filter((row) => row.errors.length > 0 || row.isDuplicate);
+  }
+  return rows;
+});
 
 /** 是否存在標記同步至日常消費支出之資料列 */
 const hasDailyExpenseSyncRows = computed(() =>
@@ -156,20 +226,236 @@ async function loadAccounts() {
   }
 }
 
+/** 清除敏感檔案位元組、預覽明細、分割建議與手動對應暫存 */
+function clearSensitiveImportState() {
+  rawFileBytes.value = null;
+  selectedFileName.value = '';
+  if (fileInputRef.value) {
+    fileInputRef.value.value = '';
+  }
+  forceDuplicateIndices.value = [];
+  if (previewResult.value) {
+    previewResult.value = {
+      ...previewResult.value,
+      rows: [],
+      eventsToCommit: [],
+      commitDailySyncMetas: undefined,
+      commitTempIds: undefined,
+    };
+  }
+  previewResult.value = null;
+  previewFilterMode.value = 'all';
+  splitSuggestions.value = [];
+  splitLookupMessage.value = '';
+  lastSplitLookupKey.value = '';
+  manualSymbolOverrides.value = {};
+  manualDraftInputs.value = {};
+  symbolDirectoryNotice.value = '';
+  splitLookupSeq += 1;
+}
+
 /** 重置精靈狀態（重新開啟時呼叫） */
 function resetWizardState() {
   currentStep.value = 1;
   selectedPluginId.value = plugins[0]?.id ?? 'sand_dollar_csv';
-  selectedFileName.value = '';
-  rawFileBytes.value = null;
-  forceDuplicateIndices.value = [];
-  previewResult.value = null;
+  clearSensitiveImportState();
+  baseSymbolLookupMap.value = new Map();
+  symbolMetaByCode.value = new Map();
+  hasLoadedSymbolDirectory.value = false;
   commitSummary.value = null;
   actionError.value = '';
   isProcessing.value = false;
   batchDailyCategory.value = '';
   batchDailyPaymentMethod.value = '';
   batchDailyMerchant.value = '';
+}
+
+/**
+ * 平行載入三層股名對應來源：
+ * 1. Worker 台股名稱對照表
+ * 2. 本機 symbols、trackedAssets、events
+ * （手動補填覆寫於查表時以最高優先序套用）
+ */
+async function loadSymbolDirectorySources(force = false) {
+  if (!isCathayPluginSelected.value) return;
+  if (hasLoadedSymbolDirectory.value && !force) return;
+
+  symbolDirectoryNotice.value = '';
+  const map = new Map<string, SymbolResolutionEntry>();
+  const metaMap = new Map<
+    string,
+    { assetType?: InvestmentAssetType; market?: 'TWSE' | 'TPEx'; assetName?: string }
+  >();
+
+  try {
+    const [dirRes, localSymbols, localTracked, localEvents] = await Promise.all([
+      fetchTwSymbolDirectory().catch(() => ({
+        ok: false as const,
+        statusKind: 'network_error' as const,
+        message: '無法連線取得台股名稱對照表',
+        items: [],
+        errors: [],
+      })),
+      getInvestmentSymbols(investmentDb).catch(() => []),
+      getAllTrackedAssetsCache(investmentDb).catch(() => []),
+      getInvestmentEvents(investmentDb).catch(() => []),
+    ]);
+
+    const registerLookupSource = (
+      rawSym: string | undefined,
+      rawName: string | undefined,
+      assetType?: InvestmentAssetType,
+      market?: 'TWSE' | 'TPEx',
+    ) => {
+      const sym = rawSym?.trim();
+      if (!sym) return;
+      const name = rawName?.trim();
+      const upperSym = sym.toUpperCase();
+      const prevMeta = metaMap.get(upperSym);
+      const mergedAssetType = assetType || prevMeta?.assetType;
+      const mergedMarket = market || prevMeta?.market;
+      const mergedName = name || prevMeta?.assetName;
+
+      metaMap.set(upperSym, {
+        assetType: mergedAssetType,
+        market: mergedMarket,
+        assetName: mergedName,
+      });
+
+      if (name) {
+        const key = normalizeAssetNameForLookup(name);
+        if (key) {
+          map.set(key, {
+            symbol: sym,
+            assetName: name,
+            ...(mergedAssetType ? { assetType: mergedAssetType } : {}),
+            ...(mergedMarket ? { market: mergedMarket } : {}),
+          });
+        }
+      }
+    };
+
+    // 1. Worker 名冊（最低優先序）
+    if (dirRes.ok) {
+      for (const item of dirRes.items) {
+        registerLookupSource(item.symbol, item.name, item.assetType, item.market);
+      }
+    } else {
+      symbolDirectoryNotice.value =
+        dirRes.message || '目前無法取得遠端台股名稱對照表，可於下方手動補填股票代號。';
+    }
+
+    // 2. 本機資料層（歷史事件 -> 追蹤快取 -> 本機字典，依序覆蓋）
+    for (const ev of localEvents) {
+      registerLookupSource(ev.symbol, ev.assetName, ev.assetType);
+    }
+    for (const ta of localTracked) {
+      registerLookupSource(ta.symbol, ta.assetName, (ta.assetType as InvestmentAssetType) || undefined);
+    }
+    for (const symRec of localSymbols) {
+      registerLookupSource(symRec.symbol, symRec.assetName);
+    }
+
+    baseSymbolLookupMap.value = map;
+    symbolMetaByCode.value = metaMap;
+    hasLoadedSymbolDirectory.value = true;
+  } catch {
+    symbolDirectoryNotice.value =
+      '載入股名對照表時發生異常，可於下方手動補填股票代號繼續匯入。';
+  }
+}
+
+/** 合併三層股名對應來源（手動補填 > 本機資料 > Worker 名冊） */
+function buildEffectiveSymbolByNameMap(): Map<string, SymbolResolutionEntry> {
+  const merged = new Map<string, SymbolResolutionEntry>(baseSymbolLookupMap.value);
+  for (const [normKey, entry] of Object.entries(manualSymbolOverrides.value)) {
+    merged.set(normKey, entry);
+  }
+  return merged;
+}
+
+/** 組裝應隨本次匯入寫入／補齊本機字典的項目清單 */
+function buildManualSymbolsToUpsert(): Array<{ symbol: string; assetName?: string }> {
+  return Object.values(manualSymbolOverrides.value)
+    .filter((entry) => Boolean(entry.symbol?.trim()))
+    .map((entry) => ({
+      symbol: entry.symbol.trim(),
+      ...(entry.assetName?.trim() ? { assetName: entry.assetName.trim() } : {}),
+    }));
+}
+
+/** 計算兩個 YYYY-MM-DD 日期之間的天數絕對差 */
+function calcDateDiffDays(dateA: string, dateB: string): number {
+  const msA = Date.parse(`${dateA.trim()}T00:00:00Z`);
+  const msB = Date.parse(`${dateB.trim()}T00:00:00Z`);
+  if (Number.isNaN(msA) || Number.isNaN(msB)) return Number.POSITIVE_INFINITY;
+  return Math.abs(msA - msB) / 86_400_000;
+}
+
+/** 依目前已勾選的分割建議組裝 extraEvents（同日同標的同 actionKind 不重複） */
+function buildExtraEventsFromSplitSuggestions(
+  existingEvents: InvestmentEvent[] = [],
+): Array<Omit<InvestmentEvent, 'id'>> {
+  if (selectedAccountId.value === undefined) return [];
+  const accId = selectedAccountId.value;
+  const now = Date.now();
+  const seenKeys = new Set<string>();
+
+  for (const ev of existingEvents) {
+    if (ev.accountId === accId && ev.type === 'corporate_action' && ev.symbol) {
+      seenKeys.add(
+        `${ev.date.trim()}__${ev.symbol.trim().toUpperCase()}__${ev.actionKind ?? ''}`,
+      );
+    }
+  }
+
+  const extras: Array<Omit<InvestmentEvent, 'id'>> = [];
+  for (let i = 0; i < splitSuggestions.value.length; i += 1) {
+    const item = splitSuggestions.value[i];
+    if (!item.selected) continue;
+    if (
+      !Number.isFinite(item.ratioNumerator) ||
+      item.ratioNumerator <= 0 ||
+      !Number.isFinite(item.ratioDenominator) ||
+      item.ratioDenominator <= 0
+    ) {
+      continue;
+    }
+
+    const dedupKey = `${item.date.trim()}__${item.symbol.trim().toUpperCase()}__${item.actionKind}`;
+    if (seenKeys.has(dedupKey)) continue;
+    seenKeys.add(dedupKey);
+
+    extras.push({
+      accountId: accId,
+      date: item.date,
+      type: 'corporate_action',
+      actionKind: item.actionKind,
+      symbol: item.symbol,
+      ...(item.assetName ? { assetName: item.assetName } : {}),
+      ratioNumerator: Number(item.ratioNumerator),
+      ratioDenominator: Number(item.ratioDenominator),
+      currency: 'TWD',
+      createdAt: now + i,
+      updatedAt: now + i,
+    });
+  }
+  return extras;
+}
+
+/** 同步未對應股名輸入草稿狀態 */
+function syncUnresolvedDraftInputs(unresolved: UnresolvedSymbolItem[] | undefined) {
+  if (!unresolved || unresolved.length === 0) return;
+  const nextDrafts = { ...manualDraftInputs.value };
+  for (const item of unresolved) {
+    if (!nextDrafts[item.normalizedName]) {
+      nextDrafts[item.normalizedName] = {
+        symbol: '',
+        assetType: 'tw_stock',
+      };
+    }
+  }
+  manualDraftInputs.value = nextDrafts;
 }
 
 /** 下載目前選取格式之標準 CSV 範本（含 UTF-8 BOM） */
@@ -189,12 +475,22 @@ function handleDownloadTemplate() {
   URL.revokeObjectURL(url);
 }
 
+/** 切換外掛格式時於背景預載股名來源 */
+function handlePluginSelectionChange() {
+  if (isCathayPluginSelected.value) {
+    void loadSymbolDirectorySources();
+  }
+}
+
 /** 前往下一步 */
 function goToNextStep() {
   if (currentStep.value === 1) {
     currentStep.value = 2;
   } else if (currentStep.value === 2 && selectedAccountId.value !== undefined) {
     currentStep.value = 3;
+    if (isCathayPluginSelected.value) {
+      void loadSymbolDirectorySources();
+    }
   }
 }
 
@@ -207,19 +503,177 @@ function goToPrevStep() {
   }
 }
 
+/**
+ * 針對已完成股名對應的標的執行去識別化歷史股票分割查詢，並套用本機首次買入日過濾與 ±14 天防重檢核
+ */
+async function lookupSplitsIfEligible(
+  result: BrokerImportPreviewResult,
+  latestEvents: InvestmentEvent[],
+): Promise<boolean> {
+  if (!isCathayPluginSelected.value || selectedAccountId.value === undefined) {
+    return false;
+  }
+  if (result.fileErrors.length > 0 || (result.unresolvedSymbols?.length ?? 0) > 0) {
+    return false;
+  }
+
+  const accId = selectedAccountId.value;
+  const firstBuyBySymbol = new Map<string, string>();
+  const assetInputsBySymbol = new Map<string, SplitLookupAssetInput>();
+  const assetNameBySymbol = new Map<string, string>();
+
+  // 1. 收集本機既有買進事件最早買入日期
+  for (const ev of latestEvents) {
+    if (ev.accountId !== accId || ev.type !== 'buy' || !ev.symbol) continue;
+    const upperSym = ev.symbol.trim().toUpperCase();
+    const prevDate = firstBuyBySymbol.get(upperSym);
+    if (!prevDate || ev.date < prevDate) {
+      firstBuyBySymbol.set(upperSym, ev.date);
+    }
+    if (ev.assetName?.trim() && !assetNameBySymbol.has(upperSym)) {
+      assetNameBySymbol.set(upperSym, ev.assetName.trim());
+    }
+  }
+
+  // 2. 收集本次 CSV 解析出之去重標的與買進最早日期
+  for (const row of result.rows) {
+    const ev = row.event;
+    if (!ev || !ev.symbol) continue;
+    const rawSym = ev.symbol.trim();
+    const upperSym = rawSym.toUpperCase();
+
+    if (ev.type === 'buy') {
+      const prevDate = firstBuyBySymbol.get(upperSym);
+      if (!prevDate || ev.date < prevDate) {
+        firstBuyBySymbol.set(upperSym, ev.date);
+      }
+    }
+
+    if (ev.assetName?.trim() && !assetNameBySymbol.has(upperSym)) {
+      assetNameBySymbol.set(upperSym, ev.assetName.trim());
+    }
+
+    if (!assetInputsBySymbol.has(upperSym)) {
+      const dirMeta = symbolMetaByCode.value.get(upperSym);
+      const assetType = ev.assetType ?? dirMeta?.assetType;
+      const market = dirMeta?.market;
+      // 嚴格僅建立白名單欄位 { symbol, assetType?, market? }，絕不傳送任何日期或股數
+      const lookupAsset: SplitLookupAssetInput = {
+        symbol: rawSym,
+        ...(assetType ? { assetType } : {}),
+        ...(market ? { market } : {}),
+      };
+      assetInputsBySymbol.set(upperSym, lookupAsset);
+    }
+  }
+
+  // 僅針對有本次買入或本機已持有買入紀錄之標的進行查詢
+  const eligibleAssets = Array.from(assetInputsBySymbol.entries())
+    .filter(([upperSym]) => firstBuyBySymbol.has(upperSym))
+    .map(([, item]) => item);
+
+  if (eligibleAssets.length === 0) {
+    return false;
+  }
+
+  const signature = eligibleAssets
+    .map((a) => `${a.symbol.toUpperCase()}:${a.assetType ?? ''}:${a.market ?? ''}`)
+    .sort()
+    .join('|');
+  if (signature === lastSplitLookupKey.value) {
+    return false;
+  }
+
+  lastSplitLookupKey.value = signature;
+  const seq = ++splitLookupSeq;
+  splitLookupMessage.value = '';
+
+  const splitRes = await fetchMarketSplits({ assets: eligibleAssets }).catch(() => ({
+    ok: false as const,
+    statusKind: 'network_error' as const,
+    message: '無法連線查詢市場歷史股票分割資料',
+    splits: [],
+    errors: [],
+  }));
+
+  if (seq !== splitLookupSeq) {
+    return false;
+  }
+
+  if (!splitRes.ok) {
+    splitLookupMessage.value =
+      splitRes.message || '目前無法取得歷史股票分割參考資料（不影響手動匯入）。';
+    return false;
+  }
+
+  // 本機篩選：僅保留 split.date > firstBuyDate，並進行 ±14 天同帳戶同標的防重比對
+  const existingCorpActions = latestEvents.filter(
+    (ev) => ev.accountId === accId && ev.type === 'corporate_action' && Boolean(ev.symbol),
+  );
+
+  const suggestions: SplitSuggestionItem[] = [];
+  const seenKeys = new Set<string>();
+
+  for (const sp of splitRes.splits) {
+    const upperSym = sp.symbol.trim().toUpperCase();
+    const firstBuyDate = firstBuyBySymbol.get(upperSym);
+    if (!firstBuyDate || sp.date <= firstBuyDate) {
+      continue;
+    }
+
+    const itemKey = `${upperSym}__${sp.date}__${sp.actionKind}`;
+    if (seenKeys.has(itemKey)) continue;
+    seenKeys.add(itemKey);
+
+    // ±14 天防重檢查（含同日 0 天）
+    const nearestExisting = existingCorpActions.find(
+      (ev) =>
+        ev.symbol?.trim().toUpperCase() === upperSym &&
+        calcDateDiffDays(ev.date, sp.date) <= 14,
+    );
+
+    const nearExistingWarning = nearestExisting
+      ? `±14 天內已存在同標的或鄰近日期（${nearestExisting.date}）分割紀錄，已預設取消勾選以防重複`
+      : undefined;
+
+    suggestions.push({
+      key: itemKey,
+      symbol: sp.symbol.trim(),
+      assetName: assetNameBySymbol.get(upperSym),
+      date: sp.date,
+      actionKind: sp.actionKind,
+      ratioNumerator: sp.ratioNumerator,
+      ratioDenominator: sp.ratioDenominator,
+      selected: !nearestExisting,
+      ...(nearExistingWarning ? { nearExistingWarning } : {}),
+    });
+  }
+
+  splitSuggestions.value = suggestions;
+  return suggestions.some((item) => item.selected);
+}
+
 /** 執行或重新執行預覽管線 */
-async function runPreview() {
+async function runPreview(options: { skipSplitLookup?: boolean } = {}) {
   if (!rawFileBytes.value || selectedAccountId.value === undefined) return;
   const seq = ++previewRequestSeq;
   isProcessing.value = true;
   actionError.value = '';
   try {
+    if (isCathayPluginSelected.value) {
+      await loadSymbolDirectorySources();
+    }
+
     const [latestAccounts, latestEvents] = await Promise.all([
       availableAccounts.value.length > 0
         ? Promise.resolve(availableAccounts.value)
         : getInvestmentAccounts(investmentDb),
       getInvestmentEvents(investmentDb),
     ]);
+
+    const extraEvents = isCathayPluginSelected.value
+      ? buildExtraEventsFromSplitSuggestions(latestEvents)
+      : undefined;
 
     const result = await previewBrokerImport({
       pluginId: selectedPluginId.value,
@@ -229,12 +683,45 @@ async function runPreview() {
       existingEvents: latestEvents,
       forceIncludeDuplicateIndices: forceDuplicateIndices.value,
       dailySyncDefaults: currentDailySyncDefaults.value,
+      ...(isCathayPluginSelected.value
+        ? {
+            symbolByNameMap: buildEffectiveSymbolByNameMap(),
+            symbolsToUpsert: buildManualSymbolsToUpsert(),
+            ...(extraEvents && extraEvents.length > 0 ? { extraEvents } : {}),
+          }
+        : {}),
     });
     if (seq !== previewRequestSeq) return;
     previewResult.value = result;
+    syncUnresolvedDraftInputs(result.unresolvedSymbols);
 
     if (result.rows.some((row) => row.dailySyncMeta?.targetDailyType === 'expense')) {
       await loadDailyExpenseOptions();
+    }
+
+    // 所有未對應標的補齊後，自動查詢市場分割建議並在有預設勾選項目時重算一次預覽
+    if (!options.skipSplitLookup && isCathayPluginSelected.value) {
+      const hasSelectedNewSplits = await lookupSplitsIfEligible(result, latestEvents);
+      if (seq === previewRequestSeq && hasSelectedNewSplits) {
+        const refreshedExtraEvents = buildExtraEventsFromSplitSuggestions(latestEvents);
+        if (refreshedExtraEvents.length > 0) {
+          const refreshedResult = await previewBrokerImport({
+            pluginId: selectedPluginId.value,
+            rawData: rawFileBytes.value,
+            accountId: selectedAccountId.value,
+            existingAccounts: latestAccounts,
+            existingEvents: latestEvents,
+            forceIncludeDuplicateIndices: forceDuplicateIndices.value,
+            dailySyncDefaults: currentDailySyncDefaults.value,
+            symbolByNameMap: buildEffectiveSymbolByNameMap(),
+            symbolsToUpsert: buildManualSymbolsToUpsert(),
+            extraEvents: refreshedExtraEvents,
+          });
+          if (seq === previewRequestSeq) {
+            previewResult.value = refreshedResult;
+          }
+        }
+      }
     }
   } catch (err) {
     if (seq !== previewRequestSeq) return;
@@ -247,9 +734,53 @@ async function runPreview() {
   }
 }
 
+/** 套用使用者手動補填之未對應股票代號並重算預覽 */
+async function applyManualSymbolOverride(item: UnresolvedSymbolItem) {
+  const draft = manualDraftInputs.value[item.normalizedName];
+  const cleanSym = (draft?.symbol ?? '').trim().toUpperCase();
+  if (!cleanSym) return;
+
+  manualSymbolOverrides.value = {
+    ...manualSymbolOverrides.value,
+    [item.normalizedName]: {
+      symbol: cleanSym,
+      assetName: item.rawName,
+      assetType: draft?.assetType || 'tw_stock',
+    },
+  };
+  lastSplitLookupKey.value = '';
+  await runPreview();
+}
+
+/** 切換分割建議勾選狀態並立即重算預覽 */
+async function handleSplitToggle(key: string, event: Event) {
+  const checked = (event.target as HTMLInputElement).checked;
+  splitSuggestions.value = splitSuggestions.value.map((item) =>
+    item.key === key ? { ...item, selected: checked } : item,
+  );
+  await runPreview({ skipSplitLookup: true });
+}
+
+/** 調整分割建議分子或分母數值並立即重算預覽 */
+async function handleSplitRatioChange(
+  key: string,
+  field: 'ratioNumerator' | 'ratioDenominator',
+  event: Event,
+) {
+  const rawVal = Number((event.target as HTMLInputElement).value);
+  splitSuggestions.value = splitSuggestions.value.map((item) => {
+    if (item.key !== key) return item;
+    return {
+      ...item,
+      [field]: Number.isFinite(rawVal) ? rawVal : 0,
+    };
+  });
+  await runPreview({ skipSplitLookup: true });
+}
+
 /** 變更批次日常消費同步設定時重新執行預覽驗證 */
 async function handleBatchDailySettingChange() {
-  await runPreview();
+  await runPreview({ skipSplitLookup: true });
 }
 
 /** 處理 CSV 檔案上傳 */
@@ -260,6 +791,12 @@ async function handleFileSelected(event: Event) {
 
   selectedFileName.value = file.name;
   forceDuplicateIndices.value = [];
+  splitSuggestions.value = [];
+  splitLookupMessage.value = '';
+  lastSplitLookupKey.value = '';
+  manualSymbolOverrides.value = {};
+  manualDraftInputs.value = {};
+  previewFilterMode.value = 'all';
   commitSummary.value = null;
   actionError.value = '';
 
@@ -284,7 +821,7 @@ async function toggleForceDuplicate(rowIndex: number) {
   } else {
     forceDuplicateIndices.value = [...forceDuplicateIndices.value, rowIndex];
   }
-  await runPreview();
+  await runPreview({ skipSplitLookup: true });
 }
 
 /** 執行原子寫入資料庫 */
@@ -316,6 +853,9 @@ async function handleCommitImport() {
       accountName,
     };
 
+    // 寫入完成後立即清理敏感上傳位元組、檔案輸入值與預覽明細暫存
+    clearSensitiveImportState();
+
     emit('imported', {
       importedCount: result.importedCount,
       accountId: selectedAccountId.value,
@@ -342,6 +882,7 @@ function openNativeDialog() {
 
 /** 關閉原生 <dialog> 並通知父元件 */
 function closeNativeDialog() {
+  clearSensitiveImportState();
   const el = dialogRef.value;
   if (!el) {
     emit('close');
@@ -364,6 +905,7 @@ function handleRequestClose() {
 }
 
 function handleDialogClose() {
+  clearSensitiveImportState();
   const el = dialogRef.value;
   if (el) {
     el.returnValue = '';
@@ -395,6 +937,9 @@ watch(
       await loadAccounts();
       openNativeDialog();
     } else {
+      clearSensitiveImportState();
+      commitSummary.value = null;
+      actionError.value = '';
       const el = dialogRef.value;
       if (el && typeof el.close === 'function' && el.open) {
         el.close();
@@ -480,6 +1025,7 @@ onMounted(async () => {
               v-model="selectedPluginId"
               data-testid="import-format-select"
               class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-800 focus:border-teal-500 focus:outline-none"
+              @change="handlePluginSelectionChange"
             >
               <option v-for="plugin in plugins" :key="plugin.id" :value="plugin.id">
                 {{ plugin.name }}
@@ -551,6 +1097,7 @@ onMounted(async () => {
                 選取 CSV 交易檔案（自動支援 UTF-8 / Big5 編碼與民國／西元日期）
               </label>
               <input
+                ref="fileInputRef"
                 id="import-csv-file-input"
                 type="file"
                 accept=".csv,text/csv"
@@ -561,10 +1108,26 @@ onMounted(async () => {
               <p v-if="selectedFileName" class="text-[11px] text-slate-500">
                 已載入檔案：{{ selectedFileName }}
               </p>
+              <p v-if="symbolDirectoryNotice" class="text-[11px] text-amber-700">
+                {{ symbolDirectoryNotice }}
+              </p>
             </div>
 
             <!-- 預覽結果區 -->
             <div v-if="previewResult" class="space-y-3">
+              <!-- 非阻斷性警告橫幅（如國泰 50 筆上限截斷提示） -->
+              <div
+                v-if="previewResult.warnings && previewResult.warnings.length > 0"
+                data-testid="import-warnings-banner"
+                role="status"
+                class="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-1"
+              >
+                <div class="font-bold">匯入提醒</div>
+                <ul class="list-disc pl-4 space-y-0.5">
+                  <li v-for="(warn, idx) in previewResult.warnings" :key="idx">{{ warn }}</li>
+                </ul>
+              </div>
+
               <!-- 檔案級錯誤 -->
               <div
                 v-if="previewResult.fileErrors.length > 0"
@@ -678,14 +1241,169 @@ onMounted(async () => {
                 </div>
               </div>
 
+              <!-- 未對應股名手動補填代號區塊 -->
+              <div
+                v-if="previewResult.unresolvedSymbols && previewResult.unresolvedSymbols.length > 0"
+                data-testid="unresolved-symbols-panel"
+                class="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 space-y-2.5"
+              >
+                <div>
+                  <h2 class="text-xs font-bold text-amber-900">
+                    未自動對應之股票名稱（請手動補填代號）
+                  </h2>
+                  <p class="text-[11px] text-amber-700 mt-0.5">
+                    系統無法於台股名冊或本機字典找到下列股名，請輸入正確股票代號並套用（寫入後將自動存入本機字典）。
+                  </p>
+                </div>
+
+                <div class="space-y-2">
+                  <div
+                    v-for="item in previewResult.unresolvedSymbols"
+                    :key="item.normalizedName"
+                    class="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-white p-2.5 text-xs"
+                  >
+                    <div class="min-w-[120px] flex-1">
+                      <span class="font-bold text-slate-800">{{ item.rawName }}</span>
+                      <span class="ml-1.5 text-[11px] text-slate-500">（{{ item.rowCount }} 筆）</span>
+                    </div>
+                    <input
+                      v-if="manualDraftInputs[item.normalizedName]"
+                      v-model="manualDraftInputs[item.normalizedName].symbol"
+                      type="text"
+                      :data-testid="`unresolved-symbol-input-${item.normalizedName}`"
+                      placeholder="輸入代號，例如 2330"
+                      class="w-32 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
+                    />
+                    <select
+                      v-if="manualDraftInputs[item.normalizedName]"
+                      v-model="manualDraftInputs[item.normalizedName].assetType"
+                      :data-testid="`unresolved-symbol-type-${item.normalizedName}`"
+                      class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
+                    >
+                      <option
+                        v-for="opt in INVESTMENT_ASSET_TYPE_OPTIONS"
+                        :key="opt.value"
+                        :value="opt.value"
+                      >
+                        {{ opt.label }}
+                      </option>
+                    </select>
+                    <button
+                      type="button"
+                      :data-testid="`unresolved-symbol-apply-${item.normalizedName}`"
+                      class="rounded-lg bg-teal-600 px-3 py-1 text-xs font-bold text-white hover:bg-teal-700"
+                      @click="applyManualSymbolOverride(item)"
+                    >
+                      套用
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 歷史股票分割建議面板（僅送出標的代號去識別化查詢，不含日期或股數） -->
+              <div
+                v-if="splitSuggestions.length > 0 || splitLookupMessage"
+                data-testid="split-suggestions-panel"
+                class="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 space-y-2.5"
+              >
+                <div>
+                  <h2 class="text-xs font-bold text-indigo-900">
+                    歷史股票分割／反分割建議
+                  </h2>
+                  <p class="text-[11px] text-indigo-700 mt-0.5">
+                    系統依標的代號查詢持有期間內之市場公開分割事件，勾選並確認比例後可與本次交易一併寫入帳務。
+                  </p>
+                </div>
+
+                <p v-if="splitLookupMessage" class="text-[11px] text-amber-800">
+                  {{ splitLookupMessage }}
+                </p>
+
+                <div v-if="splitSuggestions.length > 0" class="space-y-2">
+                  <div
+                    v-for="item in splitSuggestions"
+                    :key="item.key"
+                    class="rounded-lg border border-indigo-200 bg-white p-2.5 text-xs space-y-1.5"
+                  >
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <label class="inline-flex items-center gap-2 font-semibold text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          :checked="item.selected"
+                          class="rounded border-indigo-400 text-teal-600 focus:ring-teal-500"
+                          @change="handleSplitToggle(item.key, $event)"
+                        />
+                        <span class="font-bold text-teal-700">{{ item.symbol }}</span>
+                        <span v-if="item.assetName" class="text-slate-600">{{ item.assetName }}</span>
+                        <span class="text-slate-400">·</span>
+                        <span>{{ item.date }}</span>
+                        <span class="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                          {{ item.actionKind === 'split' ? '股票分割' : '反分割' }}
+                        </span>
+                      </label>
+
+                      <div class="flex items-center gap-1.5 text-[11px] text-slate-700">
+                        <span>比例：分子</span>
+                        <input
+                          type="number"
+                          min="0.0001"
+                          step="any"
+                          :value="item.ratioNumerator"
+                          class="w-16 rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                          @input="handleSplitRatioChange(item.key, 'ratioNumerator', $event)"
+                          @change="handleSplitRatioChange(item.key, 'ratioNumerator', $event)"
+                        />
+                        <span>/ 分母</span>
+                        <input
+                          type="number"
+                          min="0.0001"
+                          step="any"
+                          :value="item.ratioDenominator"
+                          class="w-16 rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                          @input="handleSplitRatioChange(item.key, 'ratioDenominator', $event)"
+                          @change="handleSplitRatioChange(item.key, 'ratioDenominator', $event)"
+                        />
+                      </div>
+                    </div>
+
+                    <p
+                      v-if="item.nearExistingWarning"
+                      class="text-[11px] font-medium text-amber-800 bg-amber-50 rounded px-2 py-1"
+                    >
+                      {{ item.nearExistingWarning }}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
               <!-- 逐列預覽明細 -->
               <div class="rounded-xl border border-slate-200 overflow-hidden">
-                <div class="bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 border-b border-slate-200">
-                  交易列預覽明細
+                <div class="bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 border-b border-slate-200 flex items-center justify-between gap-2">
+                  <span>交易列預覽明細</span>
+                  <div class="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="preview-filter-all"
+                      class="rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors"
+                      :class="previewFilterMode === 'all' ? 'bg-teal-600 text-white' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'"
+                      @click="previewFilterMode = 'all'"
+                    >
+                      全部
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="preview-filter-issues"
+                      class="rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors"
+                      :class="previewFilterMode === 'issues' ? 'bg-teal-600 text-white' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'"
+                      @click="previewFilterMode = 'issues'"
+                    >
+                      僅錯誤與重複
+                    </button>
+                  </div>
                 </div>
                 <ul class="divide-y divide-slate-100 max-h-60 overflow-y-auto">
                   <li
-                    v-for="row in previewResult.rows"
+                    v-for="row in filteredPreviewRows"
                     :key="row.rowIndex"
                     class="p-3 text-xs space-y-1.5"
                     :class="row.errors.length > 0 ? 'bg-rose-50/50' : row.isDuplicate && !row.included ? 'bg-amber-50/40' : ''"

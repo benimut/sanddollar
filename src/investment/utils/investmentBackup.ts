@@ -176,6 +176,7 @@ function buildEventFingerprint(
     ratioNumerator: normNum(event.ratioNumerator),
     ratioDenominator: normNum(event.ratioDenominator),
     note: normStr(event.note),
+    externalRefHash: normStr(event.externalRefHash).toLowerCase(),
     createdAt: normNum(event.createdAt),
   });
 }
@@ -779,6 +780,7 @@ export function exportInvestmentEventsCsv(
     '比例分子',
     '比例分母',
     '備註',
+    'externalRefHash',
   ];
 
   const rows: string[] = [formatCsvRow(header)];
@@ -824,6 +826,7 @@ export function exportInvestmentEventsCsv(
         ev.ratioNumerator ?? '',
         ev.ratioDenominator ?? '',
         ev.note ?? '',
+        ev.externalRefHash ?? '',
       ]),
     );
   }

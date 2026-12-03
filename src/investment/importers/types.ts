@@ -7,6 +7,7 @@ import type { TrackerDatabase } from '@/db';
 import type { InvestmentDatabase } from '@/db/investmentDb';
 import type {
   InvestmentAccount,
+  InvestmentAssetType,
   InvestmentEvent,
   LedgerIssue,
   LedgerReplayResult,
@@ -16,6 +17,47 @@ import type {
  * 匯入外掛支援之原始輸入資料格式
  */
 export type ImportRawInput = string | ArrayBuffer | Uint8Array;
+
+/**
+ * 股名對應標的代號查找結果項目
+ */
+export interface SymbolResolutionEntry {
+  /** 標的代號 */
+  symbol: string;
+  /** 標的顯示名稱 */
+  assetName?: string;
+  /** 資產類型 */
+  assetType?: InvestmentAssetType;
+  /** 上市／上櫃市場別 */
+  market?: 'TWSE' | 'TPEx';
+}
+
+/**
+ * 股名正規化鍵值對應標的之查找表型別
+ */
+export type SymbolByNameLookupMap =
+  | ReadonlyMap<string, string | SymbolResolutionEntry>
+  | Record<string, string | SymbolResolutionEntry>;
+
+/**
+ * 無法自動對應代號之未解析股名彙總項目
+ */
+export interface UnresolvedSymbolItem {
+  /** 首見之原始股名（已修剪前後空白） */
+  rawName: string;
+  /** 正規化後之股名查找鍵值 */
+  normalizedName: string;
+  /** 出現列數 */
+  rowCount: number;
+}
+
+/**
+ * 券商外掛解析選填參數
+ */
+export interface BrokerPluginParseOptions {
+  /** 股名正規化鍵值 -> 標的代號或完整對應項目查找表 */
+  symbolByNameMap?: SymbolByNameLookupMap;
+}
 
 /**
  * 單列 CSV 解析出之跨帳本日常同步中繼資料
@@ -82,6 +124,10 @@ export interface BrokerPluginParseResult {
   rows: ParsedImportRow[];
   /** 檔案級別或表頭欄位缺失錯誤訊息清單 */
   errors: string[];
+  /** 非阻斷性提醒或截斷警告清單 */
+  warnings?: string[];
+  /** 無法對應標的代號之未解析股名清單 */
+  unresolvedSymbols?: UnresolvedSymbolItem[];
 }
 
 /**
@@ -104,8 +150,12 @@ export interface BrokerImportPlugin {
    * 將原始 CSV 位元組或字串解析為標準化事件列清單
    *
    * @param rawData - 原始檔案內容
+   * @param options - 選填外掛解析參數（如股名對應查表）
    */
-  parse(rawData: ImportRawInput): BrokerPluginParseResult;
+  parse(
+    rawData: ImportRawInput,
+    options?: BrokerPluginParseOptions,
+  ): BrokerPluginParseResult | Promise<BrokerPluginParseResult>;
 }
 
 /**
@@ -150,6 +200,12 @@ export interface PreviewBrokerImportOptions {
   forceIncludeDuplicateIndices?: number[];
   /** 批次補齊日常同步設定預設值（用於補齊 CSV 留空之分類、支付方式或店家） */
   dailySyncDefaults?: ImportDailySyncDefaults;
+  /** 股名對應標的查找表 */
+  symbolByNameMap?: SymbolByNameLookupMap;
+  /** 額外併入本次匯入與重放試算的事件（例如市場建議股票分割公司行動） */
+  extraEvents?: Array<Omit<InvestmentEvent, 'id'>>;
+  /** 隨本次匯入同步更新至本機標的字典之項目清單 */
+  symbolsToUpsert?: Array<{ symbol: string; assetName?: string }>;
 }
 
 /**
@@ -164,6 +220,12 @@ export interface BrokerImportPreviewResult {
   accountId: number;
   /** 檔案級錯誤清單 */
   fileErrors: string[];
+  /** 非阻斷性提醒或截斷警告清單 */
+  warnings?: string[];
+  /** 無法對應標的代號之未解析股名清單 */
+  unresolvedSymbols?: UnresolvedSymbolItem[];
+  /** 隨本次匯入同步寫入或補齊至本機標的字典之項目清單 */
+  symbolsToUpsert?: Array<{ symbol: string; assetName?: string }>;
   /** 逐列預覽清單 */
   rows: PreviewImportRow[];
   /** 偵測為疑似重複的總列數 */
