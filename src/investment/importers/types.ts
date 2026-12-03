@@ -202,6 +202,8 @@ export interface PreviewBrokerImportOptions {
   dailySyncDefaults?: ImportDailySyncDefaults;
   /** 單列逐筆日常同步設定覆寫（key 為 rowIndex，優先序高於 CSV 原值與批次預設） */
   dailySyncOverridesByRowIndex?: Record<number, Partial<ImportRowDailySyncMeta>>;
+  /** 停用日常同步之資料列 rowIndex 清單（列入時僅寫入投資帳本、不雙寫日常帳本） */
+  disabledDailySyncRowIndices?: number[];
   /** 股名對應標的查找表 */
   symbolByNameMap?: SymbolByNameLookupMap;
   /** 額外併入本次匯入與重放試算的事件（例如市場建議股票分割公司行動） */

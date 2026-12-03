@@ -226,10 +226,12 @@ export async function previewBrokerImport(
     forceIncludeDuplicateIndices = [],
     dailySyncDefaults,
     dailySyncOverridesByRowIndex,
+    disabledDailySyncRowIndices = [],
     symbolByNameMap,
     extraEvents = [],
     symbolsToUpsert: inputSymbolsToUpsert = [],
   } = options;
+  const disabledDailySyncSet = new Set(disabledDailySyncRowIndices);
 
   const plugin = getBrokerImportPluginById(pluginId);
   if (!plugin) {
@@ -297,11 +299,14 @@ export async function previewBrokerImport(
       continue;
     }
 
-    const rowOverride = parsedRow.dailySyncMeta
-      ? dailySyncOverridesByRowIndex?.[parsedRow.rowIndex]
-      : undefined;
-    const effectiveRowMeta =
-      parsedRow.dailySyncMeta && rowOverride
+    const isDailySyncDisabled = disabledDailySyncSet.has(parsedRow.rowIndex);
+    const rowOverride =
+      !isDailySyncDisabled && parsedRow.dailySyncMeta
+        ? dailySyncOverridesByRowIndex?.[parsedRow.rowIndex]
+        : undefined;
+    const effectiveRowMeta = isDailySyncDisabled
+      ? undefined
+      : parsedRow.dailySyncMeta && rowOverride
         ? {
             ...parsedRow.dailySyncMeta,
             ...('category' in rowOverride ? { category: rowOverride.category } : {}),
