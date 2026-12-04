@@ -176,7 +176,7 @@ const EVENT_TYPE_LABELS: Partial<Record<InvestmentEventType, string>> = {
   transfer: '跨帳轉帳',
   dividend: '現金股利',
   fx_exchange: '換匯',
-  corporate_action: '公司行動',
+  corporate_action: '股票分割',
   buy: '買進',
   sell: '賣出',
 };
@@ -496,23 +496,6 @@ function syncUnresolvedDraftInputs(unresolved: UnresolvedSymbolItem[] | undefine
     }
   }
   manualDraftInputs.value = nextDrafts;
-}
-
-/** 下載目前選取格式之標準 CSV 範本（含 UTF-8 BOM） */
-function handleDownloadTemplate() {
-  const plugin = selectedPlugin.value;
-  if (!plugin) return;
-
-  const csvContent = plugin.generateTemplateCsv();
-  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `${plugin.id}-template.csv`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
 }
 
 /** 檢查步驟三國泰 CSV 線上查詢所需的 Cloudflare Access 授權狀態 */
@@ -1277,7 +1260,7 @@ onMounted(async () => {
       <header class="flex items-center justify-between bg-teal-700 px-4 py-3.5 text-white shrink-0">
         <div>
           <h1 id="import-wizard-title" class="text-base font-bold">
-            匯入券商 / 標準 CSV 交易紀錄
+            匯入外部交易明細
           </h1>
           <p class="text-[11px] text-teal-100 mt-0.5">
             步驟 {{ currentStep }} / 3
@@ -1338,21 +1321,6 @@ onMounted(async () => {
             <p v-if="selectedPlugin" class="text-xs text-slate-500 leading-relaxed">
               {{ selectedPlugin.description }}
             </p>
-          </div>
-
-          <div class="rounded-xl border border-teal-100 bg-teal-50/70 p-3.5 flex items-center justify-between gap-3">
-            <div class="text-xs text-teal-900 space-y-0.5">
-              <div class="font-bold">需要標準格式範本？</div>
-              <div class="text-teal-700">下載含 UTF-8 BOM 的 CSV 範本檔案，可用 Excel 直接編輯。</div>
-            </div>
-            <button
-              type="button"
-              data-testid="btn-download-csv-template"
-              class="shrink-0 rounded-xl border border-teal-300 bg-white px-3 py-2 text-xs font-bold text-teal-700 hover:bg-teal-50"
-              @click="handleDownloadTemplate"
-            >
-              下載標準範本
-            </button>
           </div>
         </section>
 
@@ -1420,14 +1388,12 @@ onMounted(async () => {
 
             <!-- 檔案上傳區塊 -->
             <div class="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 space-y-2">
-              <label for="import-csv-file-input" class="block text-xs font-bold text-slate-700">
-                選取 CSV 交易檔案（自動支援 UTF-8 / Big5 編碼與民國／西元日期）
-              </label>
               <input
                 ref="fileInputRef"
                 id="import-csv-file-input"
                 type="file"
                 accept=".csv,text/csv"
+                aria-label="上傳外部交易明細 CSV 檔案"
                 data-testid="import-csv-file-input"
                 class="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-teal-600 file:px-3 file:py-2 file:text-xs file:font-bold file:text-white hover:file:bg-teal-700"
                 @change="handleFileSelected"
@@ -1837,7 +1803,7 @@ onMounted(async () => {
                     歷史股票分割／反分割建議
                   </h2>
                   <p class="text-[11px] text-indigo-700 mt-0.5">
-                    系統依標的代號查詢持有期間內之市場公開分割事件，勾選並確認比例後可與本次交易一併寫入帳務。
+                    系統依代號查詢持有期間內之市場公開分割事件，勾選並確認比例後可與本次交易一併寫入帳務。
                   </p>
                 </div>
 

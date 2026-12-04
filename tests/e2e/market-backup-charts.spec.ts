@@ -98,15 +98,14 @@ test.describe('市場行情備份與圖表表格 E2E 驗收', () => {
     expect(backupCalls).toBe(1);
     await page.getByRole('button', { name: /投資/ }).click();
 
-    // 3. 建立帳戶與買入 0050，驗證持倉頁點擊「📈 走勢」跳轉圖表
-    await page.getByRole('button', { name: /新增投資帳戶/ }).click();
-    const accountDialog = page.getByTestId('investment-account-dialog');
-    await expect(accountDialog).toBeVisible();
-    await accountDialog.locator('#inv-account-name').fill('主帳戶');
-    await accountDialog.locator('#inv-account-capital').fill('500000');
-    await accountDialog.locator('#inv-account-date').fill('2026-10-01');
-    await accountDialog.getByRole('button', { name: '儲存' }).click();
-    await expect(accountDialog).toBeHidden();
+    // 3. 改由「管理」頁建立帳戶與買入 0050，驗證持倉頁點擊「📈 走勢」跳轉圖表
+    await page.getByRole('tab', { name: /管理/ }).click();
+    await page.getByTestId('btn-open-add-account').click();
+    await page.getByTestId('input-account-name').fill('主帳戶');
+    await page.getByTestId('input-account-capital').fill('500000');
+    await page.getByTestId('input-account-date').fill('2026-10-01');
+    await page.getByTestId('btn-submit-account').click();
+    await expect(page.getByText('主帳戶')).toBeVisible();
 
     await page.getByRole('tab', { name: /紀錄/ }).click();
     await page.locator('input[name="date"]').fill('2026-11-01');
@@ -121,28 +120,26 @@ test.describe('市場行情備份與圖表表格 E2E 驗收', () => {
     await page.getByRole('tab', { name: /持倉/ }).click();
     await page.getByTestId('btn-holding-chart-0050').click();
 
-    // 應自動切換至報表的「市場行情與價格表」單一標的走勢，並顯示買入標記與明細表
+    // 應自動切換至報表的「行情報表」單一標的走勢，並顯示買入標記與明細表
     await expect(page.getByTestId('market-price-explorer')).toBeVisible();
+    await expect(page.getByTestId('market-price-explorer')).toContainText('行情報表');
     await expect(page.getByTestId('trade-markers-legend')).toContainText('買入 1 日');
     await expect(page.getByTestId('single-price-table')).toContainText('180,255');
 
-    // 4. 切至「⚙️ 管理」複選 Prefer 追蹤標的
+    // 4. 切至「⚙️ 管理」於投資標的管理複選偏好標的（公開行情追蹤清單不再有偏好星號）
     await page.getByRole('tab', { name: /管理/ }).click();
-    await page.getByTestId('btn-prefer-tracked-0050').click();
-    await page.getByTestId('btn-prefer-tracked-VOO').click();
-    await expect(page.getByTestId('tracked-assets-section')).toContainText('已選 2 檔');
+    await page.getByTestId('btn-prefer-symbol-0050').click();
+    await expect(page.locator('[data-testid^="btn-prefer-tracked-"]')).toHaveCount(0);
 
-    // 5. 從底部導覽進入「📊 報表」→「市場行情與價格表」，確認預設不預選標的且無額外 backup 呼叫
+    // 5. 從底部導覽進入「📊 報表」→「行情報表」，確認預設不預選標的且無額外 backup 呼叫
     const backupBeforeChart = backupCalls;
     await page.getByRole('tab', { name: /報表/ }).click();
     await page.getByTestId('report-subtab-market').click();
     await expect(page.getByTestId('single-empty-prompt')).toBeVisible();
 
     await page.getByTestId('market-mode-multi').click();
-    await expect(page.getByTestId('multi-empty-prompt')).toBeVisible();
-    await page.getByTestId('btn-apply-preferred-targets').click();
+    await expect(page.getByTestId('btn-apply-preferred-targets')).toHaveCount(0);
     await expect(page.getByTestId('multi-price-table')).toContainText('0050');
-    await expect(page.getByTestId('multi-price-table')).toContainText('VOO');
     expect(backupCalls).toBe(backupBeforeChart);
   });
 });

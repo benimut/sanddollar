@@ -2631,6 +2631,41 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         expect(promptEl, '步驟三應顯示 Cloudflare Access 登入提示卡片').not.toBeNull();
         expect(loginBtn, '步驟三應提供前往 Cloudflare Access 登入按鈕').not.toBeNull();
       });
+
+      it('管理 #4：精靈標題為「匯入外部交易明細」，步驟 1 不含範本下載且步驟 3 不含編碼提示副標', async () => {
+        const accountId = await addInvestmentAccount(
+          {
+            name: '精靈文案帳戶',
+            initialCapitalTwd: 500000,
+            initialCapitalDate: '2025-01-01',
+            createdAt: Date.now(),
+            updatedAt: Date.now(),
+          },
+          investmentDb,
+        );
+        const accounts = await investmentDb.accounts.toArray();
+
+        const mountRes = mountControllableWizardModal({ accounts });
+        activeCleanups.push(mountRes.cleanup);
+        await flushAsync(80);
+
+        expect(mountRes.container.textContent).toContain('匯入外部交易明細');
+        expect(mountRes.container.textContent).not.toContain('需要標準格式範本');
+        expect(
+          mountRes.container.querySelector('[data-testid="btn-download-csv-template"]'),
+        ).toBeNull();
+
+        await advanceWizardToUploadStep(
+          mountRes.container,
+          accountId,
+          'sand_dollar_csv',
+        );
+        await flushAsync(60);
+
+        expect(mountRes.container.textContent).not.toContain(
+          '選取 CSV 交易檔案（自動支援 UTF-8 / Big5 編碼與民國／西元日期）',
+        );
+      });
     });
   });
 });

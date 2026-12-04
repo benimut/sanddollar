@@ -236,7 +236,7 @@ onMounted(() => {
       <!-- 頂部標題列 -->
       <header class="flex items-center justify-between bg-cyan-900 px-4 py-3.5 text-white shrink-0">
         <h1 id="manual-price-dialog-title" class="text-base font-bold">
-          {{ isFxMode ? '手動更新參考匯率' : '手動更新標的價格' }}
+          {{ isFxMode ? '手動更新參考匯率' : '手動修改市價' }}
         </h1>
         <button
           type="button"
@@ -283,7 +283,7 @@ onMounted(() => {
           <label for="manual-price-value" class="block text-xs font-bold text-slate-700">
             {{
               target.mode === 'price'
-                ? `最新市價／單價（${target.currency}）`
+                ? `市價（${target.currency}）`
                 : `參考匯率（${target.baseCurrency} → ${target.quoteCurrency}）`
             }}
             <span class="text-rose-500">*</span>

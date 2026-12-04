@@ -31,6 +31,10 @@ import {
   getInvestmentEvents,
 } from '@/db/investmentDb';
 import { replayLedger } from '@/investment/engine/ledgerEngine';
+import {
+  INVESTMENT_PREFERRED_SYMBOLS_STORAGE_KEY,
+  useInvestmentPreferences,
+} from '@/investment/composables/useInvestmentPreferences';
 import type { InvestmentEvent, OpenLot, LotAllocationItem } from '@/types/investment';
 
 // 待實作模組（PR 3 公開契約）
@@ -881,6 +885,57 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         cleanup();
       }
     });
+
+    it('當日常分類／支付方式／收入來源清單為空時自動展開內嵌新增區，仍須顯示「取消」按鈕並可操作關閉', async () => {
+      await db.categories.clear();
+      await db.paymentMethods.clear();
+      await db.incomeSources.clear();
+
+      // 支出模式
+      const expMount = mountComponent(DailySyncSection, {
+        syncType: 'expense',
+        modelValue: { enabled: false, category: '', paymentMethod: '' },
+      });
+      try {
+        await flushAsync();
+        const toggle = expMount.container.querySelector<HTMLInputElement>('input[type="checkbox"]');
+        await setCheckboxChecked(toggle!, true);
+        await flushAsync(80);
+
+        const cancelButtons = Array.from(expMount.container.querySelectorAll('button')).filter(
+          (b) => b.textContent?.trim() === '取消',
+        );
+        expect(cancelButtons.length, '清單為空自動展開新增區時仍須顯示取消按鈕').toBeGreaterThanOrEqual(2);
+        cancelButtons[0].click();
+        await flushAsync(40);
+        expect(
+          expMount.container.querySelector('[data-testid="input-daily-sync-new-category"]'),
+        ).toBeNull();
+      } finally {
+        expMount.cleanup();
+      }
+
+      // 收入模式
+      const incMount = mountComponent(DailySyncSection, {
+        syncType: 'income',
+        modelValue: { enabled: false, category: '', incomeSource: '' },
+      });
+      try {
+        await flushAsync();
+        const toggle = incMount.container.querySelector<HTMLInputElement>('input[type="checkbox"]');
+        await setCheckboxChecked(toggle!, true);
+        await flushAsync(80);
+
+        const cancelButtons = Array.from(incMount.container.querySelectorAll('button')).filter(
+          (b) => b.textContent?.trim() === '取消',
+        );
+        expect(cancelButtons.length, '收入清單為空自動展開新增區時仍須顯示取消按鈕').toBeGreaterThanOrEqual(1);
+        cancelButtons[0].click();
+        await flushAsync(40);
+      } finally {
+        incMount.cleanup();
+      }
+    });
   });
 
   // ==========================================================================
@@ -1182,9 +1237,13 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(container.textContent).toMatch(/9,000|9000/);
         expect(container.textContent).toMatch(/3,000|3000/);
 
-        // 點擊 [⚡ 依 FIFO 填滿]：應自動變成批 A = 100、批 B = 20（結轉成本 = 6600，預估損益 = 5400）
-        const fifoBtn = findButtonByText(container, /依\s*FIFO\s*填滿/);
-        expect(fifoBtn, '應提供 [⚡ 依 FIFO 填滿] 按鈕').not.toBeNull();
+        // 點擊「依先後順序填入」：應自動變成批 A = 100、批 B = 20（結轉成本 = 6600，預估損益 = 5400）
+        expect(container.textContent).toContain('選擇賣出庫存');
+        expect(container.textContent).not.toContain('沖銷買進批次配對');
+        expect(container.textContent).not.toContain('FIFO 先進先出');
+        const fifoBtn = findButtonByText(container, /依先後順序填入/);
+        expect(fifoBtn, '應提供「依先後順序填入」按鈕').not.toBeNull();
+        expect(findButtonByText(container, /依\s*FIFO\s*填滿/)).toBeNull();
         fifoBtn!.click();
         await flushAsync(50);
 
@@ -1265,7 +1324,8 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
 
       try {
         await flushAsync();
-        const fifoBtn = findButtonByText(container, /依\s*FIFO\s*填滿/);
+        expect(container.textContent).not.toContain('FIFO 先進先出');
+        const fifoBtn = findButtonByText(container, /依先後順序填入/);
         expect(fifoBtn).not.toBeNull();
         fifoBtn!.click();
         await flushAsync();
@@ -1376,6 +1436,10 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
             findButtonByText(editMount.container, /新股抽籤\s*70\s*元/),
             '編輯既有 IPO 事件時應直接載入 IPO 模式並顯示快選按鈕',
           ).not.toBeNull();
+          expect(
+            editMount.container.querySelector('[data-testid="ipo-external-funding-checkbox"]'),
+            '編輯既有 IPO 時不應顯示「來自外部資金」核取方塊',
+          ).toBeNull();
 
           const editTaxInput = findControlByLabel<HTMLInputElement>(
             editMount.container,
@@ -1407,6 +1471,230 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         }
       } finally {
         cleanup();
+      }
+    });
+
+    it('買入、IPO 與賣出皆於代號下方顯示偏好標的列；賣出輸入既有代號（含小寫）自動帶入名稱且即時更新可用買進批次', async () => {
+      const accountId = await seedAccount('偏好與自動帶入帳戶', 500000, '2026-01-01');
+      await seedEvent({
+        accountId,
+        date: '2026-01-05',
+        type: 'buy',
+        currency: 'TWD',
+        symbol: '2330',
+        assetName: '台積電',
+        assetType: 'tw_stock',
+        quantity: 100,
+        unitPrice: 800,
+        fee: 0,
+      });
+      await seedEvent({
+        accountId,
+        date: '2026-01-10',
+        type: 'buy',
+        currency: 'USD',
+        symbol: 'AAPL',
+        assetName: 'Apple Inc.',
+        assetType: 'us_stock',
+        quantity: 10,
+        unitPrice: 200,
+        fee: 0,
+      });
+
+      localStorage.setItem(INVESTMENT_PREFERRED_SYMBOLS_STORAGE_KEY, JSON.stringify(['2330', 'AAPL']));
+      useInvestmentPreferences().setPreferredSymbols(['2330', 'AAPL']);
+
+      const { container, cleanup } = mountComponent(InvestmentTradeForm, {
+        initialAccountId: accountId,
+      });
+
+      try {
+        await flushAsync(80);
+
+        // 1. 買入模式：顯示偏好標的列，點選後帶入代號與名稱
+        let prefBar = container.querySelector('[data-testid="trade-preferred-symbols"]');
+        expect(prefBar, '買入模式應顯示偏好標的列').not.toBeNull();
+        const pref2330Btn = findButtonByText(prefBar as HTMLElement, /2330/);
+        expect(pref2330Btn).not.toBeNull();
+        pref2330Btn!.click();
+        await flushAsync(40);
+
+        const symbolInput = findControlByLabel<HTMLInputElement>(container, /^代號$|代號|symbol/i, 'input')!;
+        const nameInput = findControlByLabel<HTMLInputElement>(container, /^名稱$|名稱|assetName/i, 'input')!;
+        expect(symbolInput.value).toBe('2330');
+        expect(nameInput.value).toBe('台積電');
+
+        // 2. IPO 模式：同樣顯示偏好標的列
+        findButtonByText(container, /IPO\s*申購/)!.click();
+        await flushAsync(40);
+        prefBar = container.querySelector('[data-testid="trade-preferred-symbols"]');
+        expect(prefBar, 'IPO 模式應顯示偏好標的列').not.toBeNull();
+
+        // 3. 賣出模式：顯示偏好標的列；輸入小寫 aapl 自動帶入 Apple Inc. 並即時更新庫存批次
+        findButtonByText(container, /^賣出$/)!.click();
+        await flushAsync(40);
+        prefBar = container.querySelector('[data-testid="trade-preferred-symbols"]');
+        expect(prefBar, '賣出模式應顯示偏好標的列').not.toBeNull();
+
+        const sellSymbolInput = findControlByLabel<HTMLInputElement>(container, /^代號$|代號|symbol/i, 'input')!;
+        const sellNameInput = findControlByLabel<HTMLInputElement>(container, /^名稱$|名稱|assetName/i, 'input')!;
+
+        await setInputValue(sellSymbolInput, 'aapl');
+        await flushAsync(60);
+        expect(sellNameInput.value).toBe('Apple Inc.');
+        expect(container.textContent).toContain('選擇賣出庫存');
+        expect(container.textContent).toContain('2026-01-10');
+
+        // 切換至另一個有記錄的代號 2330：名稱應正確更新為「台積電」，不殘留舊名稱，且庫存更新為 2026-01-05
+        await setInputValue(sellSymbolInput, '2330');
+        await flushAsync(60);
+        expect(sellNameInput.value).toBe('台積電');
+        expect(container.textContent).toContain('2026-01-05');
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('IPO 申購「來自外部資金」：TWD 自動補建同日等額 deposit，外幣須填等值 TWD 才可送出，且不寫入日常帳本', async () => {
+      const accountId = await seedAccount('IPO外部資金帳戶', 1000, '2026-01-01');
+
+      // 情境 A：TWD 勾選來自外部資金
+      const mountA = mountComponent(InvestmentTradeForm, {
+        initialAccountId: accountId,
+      });
+      try {
+        await flushAsync(80);
+        findButtonByText(mountA.container, /IPO\s*申購/)!.click();
+        await flushAsync(40);
+
+        const extCheckbox = mountA.container.querySelector<HTMLInputElement>(
+          '[data-testid="ipo-external-funding-checkbox"]',
+        );
+        expect(extCheckbox, '新增 IPO 模式應顯示「來自外部資金」核取方塊').not.toBeNull();
+
+        findButtonByText(mountA.container, /^股$/)?.click();
+        await flushAsync(20);
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(mountA.container, /日期|date/i, 'input')!,
+          '2026-04-01',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(mountA.container, /^代號$|代號|symbol/i, 'input')!,
+          '9910',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(mountA.container, /數量|股數|張數|quantity/i, 'input')!,
+          '1000',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(mountA.container, /單價|價格|成交價|price/i, 'input')!,
+          '50',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(mountA.container, /手續費|fee/i, 'input')!,
+          '70',
+        );
+        await flushAsync(40);
+
+        // 未勾選時帳戶餘額 1000 < 50070，應顯示負餘額提醒；勾選後不應顯示負餘額提醒
+        await setCheckboxChecked(extCheckbox!, true);
+        await flushAsync(40);
+        expect(mountA.container.textContent).not.toMatch(/餘額不足|負現金|資金不足/);
+
+        findButtonByText(mountA.container, /儲存|送出|確認|新增/)!.click();
+        await flushAsync(80);
+
+        const eventsA = (await getInvestmentEvents()) as SyncedInvestmentEvent[];
+        const depositA = eventsA.find((e) => e.type === 'deposit' && e.date === '2026-04-01');
+        const ipoA = eventsA.find((e) => e.type === 'buy' && e.tradeKind === 'ipo' && e.symbol === '9910');
+        expect(depositA).toBeDefined();
+        expect(depositA!.currency).toBe('TWD');
+        expect(depositA!.amount).toBe(50070);
+        expect(ipoA).toBeDefined();
+
+        // 帳戶原有現金餘額應維持 1,000 TWD，且日常帳本筆數為 0
+        const accState = replayLedger(await investmentDb.accounts.toArray(), eventsA).accountStates[
+          accountId
+        ];
+        expect(accState?.cashPools['TWD']?.balance).toBe(1000);
+        expect(await getExpenses()).toHaveLength(0);
+        expect(await getIncomes()).toHaveLength(0);
+      } finally {
+        mountA.cleanup();
+      }
+
+      // 情境 B：外幣 USD IPO 勾選來自外部資金
+      const mountB = mountComponent(InvestmentTradeForm, {
+        initialAccountId: accountId,
+      });
+      try {
+        await flushAsync(80);
+        findButtonByText(mountB.container, /IPO\s*申購/)!.click();
+        await flushAsync(40);
+
+        const currencySelect = findControlByLabel<HTMLSelectElement>(
+          mountB.container,
+          /幣別|currency/i,
+          'select',
+        )!;
+        await setSelectValue(currencySelect, 'USD');
+        await flushAsync(30);
+
+        const extCheckbox = mountB.container.querySelector<HTMLInputElement>(
+          '[data-testid="ipo-external-funding-checkbox"]',
+        )!;
+        await setCheckboxChecked(extCheckbox, true);
+        await flushAsync(30);
+
+        const twdInput = mountB.container.querySelector<HTMLInputElement>(
+          '[data-testid="ipo-external-twd-input"]',
+        );
+        expect(twdInput, '外幣 IPO 勾選外部資金時應顯示等值 TWD 輸入框').not.toBeNull();
+
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(mountB.container, /日期|date/i, 'input')!,
+          '2026-04-05',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(mountB.container, /^代號$|代號|symbol/i, 'input')!,
+          'USIPO',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(mountB.container, /數量|股數|張數|quantity/i, 'input')!,
+          '10',
+        );
+        await setInputValue(
+          findControlByLabel<HTMLInputElement>(mountB.container, /單價|價格|成交價|price/i, 'input')!,
+          '25',
+        );
+        await flushAsync(40);
+
+        // 未填等值 TWD 不可送出
+        const submitBtn = findButtonByText(mountB.container, /儲存|送出|確認|新增/)!;
+        const countBefore = (await getInvestmentEvents()).length;
+        submitBtn.click();
+        await flushAsync(60);
+        expect((await getInvestmentEvents()).length).toBe(countBefore);
+
+        // 填入正數等值 TWD 8,200 後送出
+        await setInputValue(twdInput!, '8200');
+        await flushAsync(30);
+        submitBtn.click();
+        await flushAsync(80);
+
+        const eventsB = (await getInvestmentEvents()) as SyncedInvestmentEvent[];
+        const depositB = eventsB.find((e) => e.type === 'deposit' && e.date === '2026-04-05');
+        const ipoB = eventsB.find((e) => e.type === 'buy' && e.tradeKind === 'ipo' && e.symbol === 'USIPO');
+        expect(depositB).toBeDefined();
+        expect(depositB!.currency).toBe('TWD');
+        expect(depositB!.amount).toBe(8200);
+        expect(ipoB).toBeDefined();
+        expect(ipoB!.currency).toBe('USD');
+        expect(await getExpenses()).toHaveLength(0);
+        expect(await getIncomes()).toHaveLength(0);
+      } finally {
+        mountB.cleanup();
       }
     });
   });
@@ -2313,10 +2601,17 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       try {
         await flushAsync(80);
 
+        // 驗證標籤為「類型」（不再為「行動類型」）與「代號」（不再為「標的代號」）
+        const labelTexts = Array.from(container.querySelectorAll('label')).map((l) => l.textContent || '');
+        expect(labelTexts.some((t) => t.includes('行動類型'))).toBe(false);
+        expect(labelTexts.some((t) => t.includes('標的代號'))).toBe(false);
+        expect(labelTexts.some((t) => t.includes('類型'))).toBe(true);
+        expect(labelTexts.some((t) => t.includes('代號'))).toBe(true);
+
         // 驗證僅存在分割 (split) 與反分割 (reverse_split)，絕不出現現金減資
         const actionKindSelect = findControlByLabel<HTMLSelectElement>(
           container,
-          /行動類型|類型|actionKind/i,
+          /^類型$|類型|actionKind/i,
           'select',
         );
         if (actionKindSelect) {
@@ -2735,12 +3030,13 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         const tradeTab = findButtonByText(shellMount.container, /買賣交易/);
         const cashTab = findButtonByText(shellMount.container, /資金異動/);
         const divTab = findButtonByText(shellMount.container, /現金配息/);
-        const corpTab = findButtonByText(shellMount.container, /公司行動/);
+        const corpTab = findButtonByText(shellMount.container, /股票分割/);
 
         expect(tradeTab).not.toBeNull();
         expect(cashTab).not.toBeNull();
         expect(divTab).not.toBeNull();
         expect(corpTab).not.toBeNull();
+        expect(findButtonByText(shellMount.container, /公司行動/)).toBeNull();
 
         // preset 應預填 2330 並處於賣出模式（可見可用批次或賣出相關文字）
         const symbolEl = findControlByLabel<HTMLInputElement | HTMLSelectElement>(
@@ -2836,13 +3132,15 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
   // 7. InvestmentTransactionList.vue & LotReallocateModal.vue 測試
   // ==========================================================================
   describe('7. InvestmentTransactionList.vue & LotReallocateModal.vue 篩選、批次重配與刪除保護', () => {
-    it('應支援帳戶、月份切換 (< YYYY-MM > + 全部時間)、類別膠囊與關鍵字篩選', async () => {
-      const accA = await seedAccount('帳戶甲', 200000, '2026-01-01');
-      const accB = await seedAccount('帳戶乙', 200000, '2026-01-01');
+    it('應支援帳戶、6 顆區間快選按鈕與自訂起訖日期、類別膠囊（「股票分割」）與關鍵字篩選', async () => {
+      const accA = await seedAccount('帳戶甲', 200000, '2025-01-01');
+      const accB = await seedAccount('帳戶乙', 200000, '2025-01-01');
+
+      const todayStr = new Date().toISOString().slice(0, 10);
 
       await seedEvent({
         accountId: accA,
-        date: '2026-02-10',
+        date: '2025-06-10',
         type: 'buy',
         currency: 'TWD',
         symbol: '2330',
@@ -2853,7 +3151,7 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       });
       await seedEvent({
         accountId: accB,
-        date: '2026-03-15',
+        date: todayStr,
         type: 'dividend',
         currency: 'TWD',
         symbol: '0050',
@@ -2863,41 +3161,53 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       });
       await seedEvent({
         accountId: accA,
-        date: '2026-03-20',
+        date: todayStr,
         type: 'deposit',
         currency: 'TWD',
         amount: 50000,
       });
 
-      const { container, cleanup } = mountComponent(InvestmentTransactionList, {
-        initialMonth: '2026-03',
-      });
+      const { container, cleanup } = mountComponent(InvestmentTransactionList);
 
       try {
         await flushAsync(100);
 
-        // 預設顯示 2026-03
+        // 驗證 6 顆區間快選按鈕存在
+        for (const label of ['近 1 月', '近 3 月', '近 6 月', '近 1 年', '今年', '全部']) {
+          expect(findButtonByText(container, new RegExp(`^${label}$`)), `應顯示「${label}」按鈕`).not.toBeNull();
+        }
+
+        // 預設為「近 1 月」，應顯示今日 0050，不顯示去年 2330
         expect(container.textContent).toContain('0050');
         expect(container.textContent).not.toContain('2330');
 
-        // 點擊上個月按鈕 `<` 應切換至 2026-02 並顯示 2330
-        const prevBtn = findButtonByText(container, /^<$|上個月|‹/);
-        expect(prevBtn, '應提供上月切換按鈕').not.toBeNull();
-        prevBtn!.click();
+        // 應具備自訂起訖日期輸入框，設定 2025-06-01 ~ 2025-06-30 應只顯示 2330
+        const dateInputs = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="date"]'));
+        expect(dateInputs.length).toBeGreaterThanOrEqual(2);
+        await setInputValue(dateInputs[0], '2025-06-01');
+        await setInputValue(dateInputs[1], '2025-06-30');
         await flushAsync(60);
 
-        expect(container.textContent).toContain('2026-02');
         expect(container.textContent).toContain('2330');
         expect(container.textContent).not.toContain('0050');
 
-        // 點擊「全部時間」應顯示所有月份
-        const allTimeBtn = findButtonByText(container, /全部時間|不限月份/);
-        expect(allTimeBtn, '應提供「全部時間」切換按鈕').not.toBeNull();
+        // 點擊「全部」應顯示所有紀錄
+        const allTimeBtn = findButtonByText(container, /^全部$/);
+        expect(allTimeBtn, '應提供「全部」切換按鈕').not.toBeNull();
         allTimeBtn!.click();
         await flushAsync(60);
 
         expect(container.textContent).toContain('2330');
         expect(container.textContent).toContain('0050');
+
+        // 帳戶篩選標籤應為「帳戶」（不再為「投資帳戶篩選」）
+        const labelsText = Array.from(container.querySelectorAll('label')).map((l) => l.textContent || '').join(' ');
+        expect(labelsText).toContain('帳戶');
+        expect(labelsText).not.toContain('投資帳戶篩選');
+
+        // 類型膠囊應為「股票分割」（不再為「公司行動」）
+        expect(findButtonByText(container, /^股票分割$/)).not.toBeNull();
+        expect(findButtonByText(container, /公司行動/)).toBeNull();
 
         // 依帳戶篩選「帳戶乙」
         const accountFilter = findControlByLabel<HTMLSelectElement>(
@@ -2920,7 +3230,7 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(container.textContent).not.toContain('0050');
 
         // 切回全部類別並輸入關鍵字「台積電」
-        findButtonByText(container, /^全部$|^全部類型$/)?.click();
+        findButtonByText(container, /^全部類型$|^全部$/)?.click();
         await flushAsync(30);
         const searchInput = findControlByLabel<HTMLInputElement>(
           container,
@@ -2936,9 +3246,9 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       }
     });
 
-    it('買入顯示剩餘未沖銷量、賣出顯示已實現損益與標籤，點擊「調整批次」開啟 LotReallocateModal（超額／總和不符阻擋，合法重配成功更新）', async () => {
+    it('買入顯示「未賣出」剩餘量、賣出顯示已實現損益與標籤，且賣出列不再存在「調整批次」按鈕', async () => {
       const accountId = await seedAccount('批次測試帳戶', 100000, '2026-01-01');
-      const buyAId = await seedEvent({
+      await seedEvent({
         accountId,
         date: '2026-01-10',
         type: 'buy',
@@ -2949,7 +3259,7 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         unitPrice: 100,
         fee: 0,
       });
-      const buyBId = await seedEvent({
+      await seedEvent({
         accountId,
         date: '2026-01-20',
         type: 'buy',
@@ -2960,7 +3270,7 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         unitPrice: 200,
         fee: 0,
       });
-      const sellId = await seedEvent({
+      await seedEvent({
         accountId,
         date: '2026-02-01',
         type: 'sell',
@@ -2981,53 +3291,13 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       try {
         await flushAsync(100);
 
-        // 賣出採 FIFO 沖銷買進 A 50 股：剩餘 50 股；賣出損益 = 50*(250-100) = +7,500，標籤為 FIFO 預設
-        expect(container.textContent).toMatch(/剩餘.*50|未沖銷.*50/);
+        // 賣出採 FIFO 沖銷買進 A 50 股：顯示「未賣出」（不再出現「剩餘未沖銷」）；賣出損益 = +7,500
+        expect(container.textContent).toContain('未賣出');
+        expect(container.textContent).not.toContain('剩餘未沖銷');
         expect(container.textContent).toMatch(/7,500|7500/);
-        expect(container.textContent).toContain('FIFO 預設');
 
-        // 點擊「調整批次」按鈕開啟 LotReallocateModal
-        const reallocateBtn = findButtonByText(container, /調整批次/);
-        expect(reallocateBtn, '賣出紀錄應提供「調整批次」按鈕').not.toBeNull();
-        reallocateBtn!.click();
-        await flushAsync(60);
-
-        const lotInputs = Array.from(
-          document.body.querySelectorAll<HTMLInputElement>(
-            '[data-lot-buy-id], input[data-testid^="lot-qty-"]',
-          ),
-        );
-        expect(lotInputs.length).toBe(2);
-
-        // 錯誤測試 1：總和超額（給買進 B 填 60 > 賣出總數 50）-> 阻擋儲存
-        await setInputValue(lotInputs[0], '0');
-        await setInputValue(lotInputs[1], '60');
-        await flushAsync(40);
-
-        const saveModalBtn = findButtonByText(document.body, /儲存重配|確認調整|儲存批次|確定/);
-        expect(saveModalBtn).not.toBeNull();
-        if (!saveModalBtn!.disabled) {
-          saveModalBtn!.click();
-          await flushAsync(60);
-        }
-        const unchangedSell = (await getInvestmentEvents()).find((e) => e.id === sellId);
-        expect(unchangedSell?.allocationMode).toBe('fifo');
-
-        // 合法重配：改為指定買進 B 沖銷 50 股
-        await setInputValue(lotInputs[0], '0');
-        await setInputValue(lotInputs[1], '50');
-        await flushAsync(40);
-
-        saveModalBtn!.click();
-        await flushAsync(100);
-
-        const updatedSell = (await getInvestmentEvents()).find((e) => e.id === sellId);
-        expect(updatedSell?.allocationMode).toBe('manual');
-        expect(updatedSell?.lotAllocations).toEqual([{ buyEventId: buyBId, quantity: 50 }]);
-
-        // 更新後畫面標籤變為「指定批次」，已實現損益改為 50*(250-200) = 2500
-        expect(container.textContent).toContain('指定批次');
-        expect(container.textContent).toMatch(/2,500|2500/);
+        // 賣出列不再存在「調整批次」按鈕
+        expect(findButtonByText(container, /調整批次/)).toBeNull();
       } finally {
         cleanup();
       }
@@ -3375,8 +3645,8 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(container.textContent).not.toContain('9901');
         expect(container.textContent).not.toContain('9902');
 
-        // 切回全部後驗證關鍵字搜尋
-        findButtonByText(container, /^全部$|^全部類型$/)?.click();
+        // 切回全部後驗證關鍵字搜尋（限定於類型膠囊列內尋找，避免誤點區間「全部」按鈕）
+        findButtonByText(ipoFilterBtn!.parentElement!, /^全部$|^全部類型$/)?.click();
         await flushAsync(30);
         const searchInput = findControlByLabel<HTMLInputElement>(
           container,

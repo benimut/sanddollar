@@ -217,7 +217,7 @@ function formatShares(val: number): string {
 async function handleSubmit(): Promise<void> {
   submitError.value = '';
   if (!canSubmit.value) {
-    submitError.value = '請確認帳戶、生效日期、標的代號與有效比例皆填寫正確。';
+    submitError.value = '請確認帳戶、生效日期、代號與有效比例皆填寫正確。';
     return;
   }
 
@@ -266,7 +266,7 @@ async function handleSubmit(): Promise<void> {
     await loadLedgerData();
     emit('saved', savedEvent);
   } catch (err) {
-    submitError.value = err instanceof Error ? err.message : '儲存公司行動時發生錯誤';
+    submitError.value = err instanceof Error ? err.message : '儲存股票分割時發生錯誤';
   } finally {
     isSubmitting.value = false;
   }
@@ -312,7 +312,7 @@ async function handleSubmit(): Promise<void> {
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
       <div class="space-y-1">
         <label :for="`corp-kind-${uid}`" class="block text-xs font-semibold text-slate-700">
-          行動類型
+          類型
         </label>
         <select
           :id="`corp-kind-${uid}`"
@@ -327,7 +327,7 @@ async function handleSubmit(): Promise<void> {
 
       <div class="space-y-1">
         <label :for="`corp-symbol-${uid}`" class="block text-xs font-semibold text-slate-700">
-          標的代號
+          代號
         </label>
         <input
           :id="`corp-symbol-${uid}`"
@@ -434,7 +434,7 @@ async function handleSubmit(): Promise<void> {
         v-model="note"
         type="text"
         name="note"
-        placeholder="輸入公司行動備註"
+        placeholder="輸入股票分割備註"
         class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
       />
     </div>
@@ -461,7 +461,7 @@ async function handleSubmit(): Promise<void> {
         :disabled="!canSubmit"
         class="flex-1 rounded-xl bg-teal-600 py-2.5 text-sm font-bold text-white shadow-xs transition-colors hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-50"
       >
-        {{ isEditMode ? '儲存更新' : '確認新增公司行動' }}
+        {{ isEditMode ? '儲存更新' : '確認新增股票分割' }}
       </button>
     </div>
   </form>

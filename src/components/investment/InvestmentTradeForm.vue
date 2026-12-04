@@ -12,6 +12,7 @@
 
 import { ref, computed, watch, onMounted, useId } from 'vue';
 import {
+  investmentDb,
   getInvestmentAccounts,
   getInvestmentEvents,
   getInvestmentSymbols,
@@ -19,6 +20,7 @@ import {
   addInvestmentEvent,
   updateInvestmentEvent,
 } from '@/db/investmentDb';
+import { useInvestmentPreferences } from '@/investment/composables/useInvestmentPreferences';
 import {
   replayLedger,
   validateLedgerMutation,
@@ -69,6 +71,7 @@ const emit = defineEmits<{
 }>();
 
 const uid = useId();
+const { preferredSymbols } = useInvestmentPreferences();
 
 /** 是否處於編輯模式 */
 const isEditMode = computed(() => Boolean(props.editEvent?.id));
@@ -85,19 +88,35 @@ const submitError = ref('');
 /** 表單欄位狀態 */
 const tradeMode = ref<TradeFormMode>('buy');
 const tradeSide = computed<'buy' | 'sell'>(() => (tradeMode.value === 'sell' ? 'sell' : 'buy'));
-const accountId = ref<number | ''>('');
+const accountId = ref<number | string>('');
+const numericAccountId = computed<number | null>(() => {
+  if (typeof accountId.value === 'number') {
+    return Number.isFinite(accountId.value) ? accountId.value : null;
+  }
+  if (typeof accountId.value === 'string' && accountId.value.trim() !== '') {
+    const parsed = Number(accountId.value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+});
 const assetType = ref<InvestmentAssetType>('tw_stock');
 const currency = ref<string>('TWD');
 const currencyManuallyChanged = ref(false);
 const date = ref<string>(getTodayDateString());
 const symbol = ref<string>('');
 const assetName = ref<string>('');
+const lastAutoFilledName = ref<string>('');
+const isInitializingFromProps = ref(false);
 const unitMode = ref<'share' | 'lot'>('share');
 const rawQuantity = ref<string>('');
 const unitPrice = ref<string>('');
 const fee = ref<string>('0');
 const tax = ref<string>('0');
 const note = ref<string>('');
+
+/** IPO 申購外部資金選項（僅新增 IPO 模式使用） */
+const useExternalFunding = ref<boolean>(false);
+const externalFundingTwd = ref<string>('');
 
 /** 賣出批次配對狀態 */
 const allocationMode = ref<LotAllocationMode>('fifo');
@@ -126,6 +145,18 @@ const symbolModalItems = computed<SelectItem<InvestmentSymbolRecord>[]>(() => {
   }));
 });
 
+/**
+ * 依標的代號大小寫無關比對資料庫與歷史事件，解析對應標的名稱
+ */
+function resolveAssetNameForSymbol(sym: string): string {
+  const normalized = sym.trim().toUpperCase();
+  if (!normalized) return '';
+  const matched = symbolModalItems.value.find(
+    (it) => it.name.trim().toUpperCase() === normalized,
+  );
+  return matched?.detail?.trim() ?? '';
+}
+
 /** 開啟全螢幕標的挑選彈窗 */
 function openSymbolModal(): void {
   isSymbolModalOpen.value = true;
@@ -133,25 +164,33 @@ function openSymbolModal(): void {
 
 /** 處理全螢幕彈窗選定標的（同步帶入代號與對應名稱） */
 function handleSelectSymbolItem(item: SelectItem<InvestmentSymbolRecord>): void {
-  symbol.value = item.raw?.symbol ?? item.name;
-  if (item.raw?.assetName) {
-    assetName.value = item.raw.assetName;
+  const nextSymbol = item.raw?.symbol ?? item.name;
+  symbol.value = nextSymbol;
+  const resolved = item.raw?.assetName?.trim() || resolveAssetNameForSymbol(nextSymbol);
+  if (resolved) {
+    assetName.value = resolved;
+    lastAutoFilledName.value = resolved;
   }
   isSymbolModalOpen.value = false;
 }
 
-/** 點擊快捷持倉代號時同步嘗試帶入資料庫標的名稱 */
+/** 點擊快捷或偏好標的代號時同步嘗試帶入資料庫標的名稱 */
 function applyQuickSymbol(sym: string): void {
   symbol.value = sym;
-  const matched = symbolModalItems.value.find((it) => it.name === sym);
-  if (matched?.detail && !assetName.value.trim()) {
-    assetName.value = matched.detail;
+  const resolved = resolveAssetNameForSymbol(sym);
+  if (resolved) {
+    assetName.value = resolved;
+    lastAutoFilledName.value = resolved;
   }
 }
 
 /** 切換交易模式（買入 / 賣出 / IPO 申購）並套用模式預設費用規則 */
 function selectTradeMode(mode: TradeFormMode): void {
   tradeMode.value = mode;
+  if (mode !== 'ipo') {
+    useExternalFunding.value = false;
+    externalFundingTwd.value = '';
+  }
   if (mode === 'ipo') {
     tax.value = '0';
     if (!isEditMode.value) {
@@ -164,58 +203,67 @@ function selectTradeMode(mode: TradeFormMode): void {
 
 /** 依據既有事件或預設參數初始化表單欄位 */
 function initFromProps(): void {
-  const ev = props.editEvent;
-  if (ev) {
-    tradeMode.value = ev.type === 'sell' ? 'sell' : ev.tradeKind === 'ipo' ? 'ipo' : 'buy';
-    accountId.value = ev.accountId;
-    assetType.value = ev.assetType ?? 'tw_stock';
-    currency.value = ev.currency || 'TWD';
-    currencyManuallyChanged.value = true;
-    date.value = ev.date || getTodayDateString();
-    symbol.value = ev.symbol ?? '';
-    assetName.value = ev.assetName ?? '';
-    unitMode.value = 'share';
-    rawQuantity.value = ev.quantity !== undefined ? String(ev.quantity) : '';
-    unitPrice.value = ev.unitPrice !== undefined ? String(ev.unitPrice) : '';
-    fee.value = ev.fee !== undefined ? String(ev.fee) : '0';
-    tax.value = tradeMode.value === 'ipo' ? '0' : (ev.tax !== undefined ? String(ev.tax) : '0');
-    note.value = ev.note ?? '';
-    allocationMode.value = ev.allocationMode ?? 'fifo';
-    lotAllocations.value = ev.lotAllocations ? ev.lotAllocations.map((a) => ({ ...a })) : [];
-    return;
-  }
+  isInitializingFromProps.value = true;
+  try {
+    useExternalFunding.value = false;
+    externalFundingTwd.value = '';
+    const ev = props.editEvent;
+    if (ev) {
+      tradeMode.value = ev.type === 'sell' ? 'sell' : ev.tradeKind === 'ipo' ? 'ipo' : 'buy';
+      accountId.value = ev.accountId;
+      assetType.value = ev.assetType ?? 'tw_stock';
+      currency.value = ev.currency || 'TWD';
+      currencyManuallyChanged.value = true;
+      date.value = ev.date || getTodayDateString();
+      symbol.value = ev.symbol ?? '';
+      assetName.value = ev.assetName ?? '';
+      lastAutoFilledName.value = ev.assetName ?? '';
+      unitMode.value = 'share';
+      rawQuantity.value = ev.quantity !== undefined ? String(ev.quantity) : '';
+      unitPrice.value = ev.unitPrice !== undefined ? String(ev.unitPrice) : '';
+      fee.value = ev.fee !== undefined ? String(ev.fee) : '0';
+      tax.value = tradeMode.value === 'ipo' ? '0' : (ev.tax !== undefined ? String(ev.tax) : '0');
+      note.value = ev.note ?? '';
+      allocationMode.value = ev.allocationMode ?? 'fifo';
+      lotAllocations.value = ev.lotAllocations ? ev.lotAllocations.map((a) => ({ ...a })) : [];
+      return;
+    }
 
-  const p = props.preset;
-  const resolvedTradeKind = p?.tradeKind ?? props.initialTradeKind;
-  if (resolvedTradeKind === 'ipo' && (p?.tradeSide ?? props.initialSide ?? 'buy') !== 'sell') {
-    tradeMode.value = 'ipo';
-  } else {
-    tradeMode.value = p?.tradeSide ?? props.initialSide ?? 'buy';
+    const p = props.preset;
+    const resolvedTradeKind = p?.tradeKind ?? props.initialTradeKind;
+    if (resolvedTradeKind === 'ipo' && (p?.tradeSide ?? props.initialSide ?? 'buy') !== 'sell') {
+      tradeMode.value = 'ipo';
+    } else {
+      tradeMode.value = p?.tradeSide ?? props.initialSide ?? 'buy';
+    }
+    if (p?.accountId !== undefined) {
+      accountId.value = p.accountId;
+    } else if (props.initialAccountId !== undefined) {
+      accountId.value = props.initialAccountId;
+    }
+    assetType.value = p?.assetType ?? 'tw_stock';
+    if (p?.currency) {
+      currency.value = p.currency;
+      currencyManuallyChanged.value = true;
+    } else {
+      currency.value = assetType.value === 'us_stock' || assetType.value === 'us_etf' ? 'USD' : 'TWD';
+      currencyManuallyChanged.value = false;
+    }
+    date.value = getTodayDateString();
+    symbol.value = p?.symbol ?? '';
+    assetName.value = p?.assetName ?? '';
+    lastAutoFilledName.value = p?.assetName ?? '';
+    unitMode.value = 'share';
+    rawQuantity.value = '';
+    unitPrice.value = '';
+    fee.value = '0';
+    tax.value = '0';
+    note.value = '';
+    allocationMode.value = 'fifo';
+    lotAllocations.value = [];
+  } finally {
+    isInitializingFromProps.value = false;
   }
-  if (p?.accountId !== undefined) {
-    accountId.value = p.accountId;
-  } else if (props.initialAccountId !== undefined) {
-    accountId.value = props.initialAccountId;
-  }
-  assetType.value = p?.assetType ?? 'tw_stock';
-  if (p?.currency) {
-    currency.value = p.currency;
-    currencyManuallyChanged.value = true;
-  } else {
-    currency.value = assetType.value === 'us_stock' || assetType.value === 'us_etf' ? 'USD' : 'TWD';
-    currencyManuallyChanged.value = false;
-  }
-  date.value = getTodayDateString();
-  symbol.value = p?.symbol ?? '';
-  assetName.value = p?.assetName ?? '';
-  unitMode.value = 'share';
-  rawQuantity.value = '';
-  unitPrice.value = '';
-  fee.value = '0';
-  tax.value = '0';
-  note.value = '';
-  allocationMode.value = 'fifo';
-  lotAllocations.value = [];
 }
 
 /** 載入投資帳戶、所有投資事件與已管理標的字典 */
@@ -231,8 +279,15 @@ async function loadLedgerData(): Promise<void> {
     allEvents.value = evList;
     managedSymbols.value = symList;
 
-    if (accountId.value === '' && accList.length > 0 && accList[0].id !== undefined) {
+    if (numericAccountId.value === null && accList.length > 0 && accList[0].id !== undefined) {
       accountId.value = accList[0].id;
+    }
+    if (symbol.value.trim() && !assetName.value.trim()) {
+      const resolved = resolveAssetNameForSymbol(symbol.value);
+      if (resolved) {
+        assetName.value = resolved;
+        lastAutoFilledName.value = resolved;
+      }
     }
   } finally {
     isLoading.value = false;
@@ -248,6 +303,32 @@ watch(
   () => [props.editEvent, props.preset, props.initialAccountId, props.initialSide, props.initialTradeKind] as const,
   () => {
     initFromProps();
+  },
+);
+
+/** 當輸入已知標的代號時自動帶入／切換對應名稱（不覆蓋使用者手動輸入的自訂名稱） */
+watch(symbol, (nextSym) => {
+  if (isInitializingFromProps.value) return;
+  const resolved = resolveAssetNameForSymbol(nextSym);
+  const currentName = assetName.value.trim();
+  if (resolved) {
+    if (!currentName || currentName === lastAutoFilledName.value) {
+      assetName.value = resolved;
+      lastAutoFilledName.value = resolved;
+    }
+  } else if (currentName === lastAutoFilledName.value && lastAutoFilledName.value !== '') {
+    assetName.value = '';
+    lastAutoFilledName.value = '';
+  }
+});
+
+/** 帳戶、標的代號、日期或買賣方向變動時，重設賣出批次配對狀態以即時刷新可用庫存 */
+watch(
+  () => [numericAccountId.value, symbol.value.trim().toUpperCase(), date.value, tradeSide.value] as const,
+  () => {
+    if (isInitializingFromProps.value) return;
+    lotAllocations.value = [];
+    allocationMode.value = 'fifo';
   },
 );
 
@@ -326,7 +407,7 @@ const currencyOptions = computed<string[]>(() => {
 
 /** 計算截至選取交易日期（依同日確定性優先序排除晚於該交易類型）的帳戶現金可用餘額 */
 const availableCashAsOfDate = computed<number>(() => {
-  if (typeof accountId.value !== 'number' || !date.value) return 0;
+  if (numericAccountId.value === null || !date.value) return 0;
   const targetPrio = EVENT_TYPE_PRIORITY[tradeSide.value];
   const filtered = allEvents.value.filter((ev) => {
     if (isEditMode.value && ev.id === props.editEvent?.id) return false;
@@ -336,7 +417,22 @@ const availableCashAsOfDate = computed<number>(() => {
   });
 
   const replay = replayLedger(accounts.value, filtered);
-  return replay.accountStates[accountId.value]?.cashPools[currency.value]?.balance ?? 0;
+  return replay.accountStates[numericAccountId.value]?.cashPools[currency.value]?.balance ?? 0;
+});
+
+/** 是否啟用 IPO 申購「來自外部資金」 */
+const isIpoExternalFunding = computed<boolean>(
+  () => !isEditMode.value && tradeMode.value === 'ipo' && useExternalFunding.value,
+);
+
+/** IPO 外部資金對應之等值新台幣金額 */
+const externalFundingTwdAmount = computed<number>(() => {
+  if (!isIpoExternalFunding.value) return 0;
+  if (currency.value === 'TWD') {
+    return netCashImpact.value;
+  }
+  const parsed = Number(externalFundingTwd.value);
+  return Number.isFinite(parsed) ? parsed : 0;
 });
 
 /** 買入後預估現金餘額（允許負值） */
@@ -346,7 +442,7 @@ const estimatedBalanceAfterBuy = computed<number>(
 
 /** 買入資金不足缺口（大於 0 代表將產生負餘額） */
 const buyCashShortage = computed<number>(() => {
-  if (tradeSide.value !== 'buy') return 0;
+  if (tradeSide.value !== 'buy' || isIpoExternalFunding.value) return 0;
   if (netCashImpact.value <= 0) return 0;
   const diff = netCashImpact.value - Math.max(0, availableCashAsOfDate.value);
   return diff > LEDGER_EPSILON ? diff : 0;
@@ -356,6 +452,7 @@ const buyCashShortage = computed<number>(() => {
 const willBeNegativeCash = computed<boolean>(
   () =>
     tradeSide.value === 'buy' &&
+    !isIpoExternalFunding.value &&
     netCashImpact.value > 0 &&
     estimatedBalanceAfterBuy.value < -LEDGER_EPSILON,
 );
@@ -364,11 +461,11 @@ const willBeNegativeCash = computed<boolean>(
 const availableLots = computed<OpenLot[]>(() => {
   if (tradeSide.value !== 'sell') return [];
   const cleanSymbol = symbol.value.trim();
-  if (typeof accountId.value !== 'number' || !cleanSymbol || !date.value) return [];
+  if (numericAccountId.value === null || !cleanSymbol || !date.value) return [];
   return getAvailableLotsForSell(
     accounts.value,
     allEvents.value,
-    accountId.value,
+    numericAccountId.value,
     cleanSymbol,
     date.value,
     props.editEvent?.id,
@@ -377,18 +474,43 @@ const availableLots = computed<OpenLot[]>(() => {
 
 /** 該帳戶在目標日期的所有可用標的清單（供快速點選帶入） */
 const holdingSymbolsHint = computed<string[]>(() => {
-  if (tradeSide.value !== 'sell' || typeof accountId.value !== 'number' || !date.value) return [];
+  if (tradeSide.value !== 'sell' || numericAccountId.value === null || !date.value) return [];
   const filtered = allEvents.value.filter(
     (ev) => ev.date <= date.value && ev.id !== props.editEvent?.id,
   );
   const res = replayLedger(accounts.value, filtered);
   const set = new Set<string>();
   for (const lot of res.openLots) {
-    if (lot.accountId === accountId.value && lot.remainingQuantity > LEDGER_EPSILON) {
+    if (lot.accountId === numericAccountId.value && lot.remainingQuantity > LEDGER_EPSILON) {
       set.add(lot.symbol);
     }
   }
   return Array.from(set);
+});
+
+/** 偏好標的與持倉快捷標的合併清單（賣出時與持有標的去重並列，偏好標的標示 ★） */
+const quickSymbolChips = computed<Array<{ symbol: string; isPreferred: boolean }>>(() => {
+  const seen = new Set<string>();
+  const chips: Array<{ symbol: string; isPreferred: boolean }> = [];
+  for (const sym of preferredSymbols.value) {
+    const clean = sym.trim();
+    if (!clean) continue;
+    const key = clean.toUpperCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    chips.push({ symbol: clean, isPreferred: true });
+  }
+  if (tradeSide.value === 'sell') {
+    for (const sym of holdingSymbolsHint.value) {
+      const clean = sym.trim();
+      if (!clean) continue;
+      const key = clean.toUpperCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      chips.push({ symbol: clean, isPreferred: false });
+    }
+  }
+  return chips;
 });
 
 /** 賣出實際生效的沖銷批次（若尚未手動指定且模式為 fifo，使用 FIFO 試算） */
@@ -457,7 +579,7 @@ function buildCandidateEvent(now: number): InvestmentEvent {
   const eventType: 'buy' | 'sell' = tradeSide.value;
   const base: InvestmentEvent = {
     ...(isEditMode.value && props.editEvent?.id !== undefined ? { id: props.editEvent.id } : {}),
-    accountId: Number(accountId.value),
+    accountId: numericAccountId.value ?? 0,
     date: date.value,
     type: eventType,
     ...(eventType === 'buy'
@@ -491,11 +613,16 @@ function buildCandidateEvent(now: number): InvestmentEvent {
 /** 基本輸入格式是否完整且無阻擋性錯誤（允許現金成為負餘額） */
 const canSubmit = computed<boolean>(() => {
   if (isLoading.value || isSubmitting.value) return false;
-  if (typeof accountId.value !== 'number') return false;
+  if (numericAccountId.value === null) return false;
   if (!date.value || !symbol.value.trim()) return false;
   if (actualQuantity.value <= 0) return false;
   if (unitPrice.value === '' || !Number.isFinite(Number(unitPrice.value)) || numericUnitPrice.value < 0) {
     return false;
+  }
+  if (isIpoExternalFunding.value && currency.value !== 'TWD') {
+    if (!Number.isFinite(externalFundingTwdAmount.value) || externalFundingTwdAmount.value <= 0) {
+      return false;
+    }
   }
   if (tradeSide.value === 'sell' && sellAllocationValidationError.value !== '') return false;
   return true;
@@ -510,7 +637,7 @@ function formatMoney(val: number): string {
 /** 引導前往資金異動頁籤入金 */
 function handleGoToCash(): void {
   emit('goToCash', {
-    accountId: typeof accountId.value === 'number' ? accountId.value : 0,
+    accountId: numericAccountId.value ?? 0,
     currency: currency.value,
     shortage: buyCashShortage.value,
   });
@@ -522,14 +649,67 @@ async function handleSubmit(): Promise<void> {
   if (!canSubmit.value) {
     if (sellAllocationValidationError.value) {
       submitError.value = sellAllocationValidationError.value;
+    } else if (isIpoExternalFunding.value && currency.value !== 'TWD' && externalFundingTwdAmount.value <= 0) {
+      submitError.value = '請輸入大於 0 的外部資金等值新台幣金額。';
     } else {
-      submitError.value = '請確認帳戶、日期、標的代號、數量與單價皆填寫正確。';
+      submitError.value = '請確認帳戶、日期、代號、數量與單價皆填寫正確。';
     }
     return;
   }
 
   const now = Date.now();
   const candidate = buildCandidateEvent(now);
+
+  if (isIpoExternalFunding.value) {
+    const cleanSymbol = candidate.symbol ?? '';
+    const cleanName = candidate.assetName ?? '';
+    const depositCandidate: InvestmentEvent = {
+      accountId: candidate.accountId,
+      date: candidate.date,
+      type: 'deposit',
+      currency: 'TWD',
+      amount: externalFundingTwdAmount.value,
+      note: `IPO 申購外部資金（${cleanSymbol}${cleanName ? ` ${cleanName}` : ''}）`,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const batchValidation = validateLedgerMutation(accounts.value, allEvents.value, {
+      kind: 'batch_import_events',
+      events: [depositCandidate, candidate],
+    });
+    if (!batchValidation.valid) {
+      submitError.value = batchValidation.issues.map((i) => i.message).join('；');
+      return;
+    }
+
+    isSubmitting.value = true;
+    try {
+      const { id: _unusedDep, ...depositPayload } = depositCandidate;
+      const { id: _unusedIpo, ...ipoPayload } = candidate;
+      let savedIpoId = 0;
+
+      await investmentDb.transaction('rw', [investmentDb.events, investmentDb.symbols], async () => {
+        await addInvestmentEvent(depositPayload);
+        savedIpoId = await addInvestmentEvent(ipoPayload);
+        if (candidate.symbol) {
+          await upsertInvestmentSymbol({
+            symbol: candidate.symbol,
+            assetName: candidate.assetName,
+          });
+        }
+      });
+
+      const savedEvent: InvestmentEvent = { ...candidate, id: savedIpoId };
+      await loadLedgerData();
+      emit('saved', savedEvent);
+    } catch (err) {
+      submitError.value = err instanceof Error ? err.message : '儲存交易時發生未知錯誤';
+    } finally {
+      isSubmitting.value = false;
+    }
+    return;
+  }
 
   // 全時間軸防呆試算檢核
   const validation = validateLedgerMutation(accounts.value, allEvents.value, {
@@ -693,11 +873,11 @@ async function handleSubmit(): Promise<void> {
       </div>
     </div>
 
-    <!-- 標的代號與名稱 -->
+    <!-- 代號與名稱 -->
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
       <div class="space-y-1">
         <label :for="`trade-symbol-${uid}`" class="block text-xs font-semibold text-slate-700">
-          標的代號
+          代號
         </label>
         <div class="flex gap-1.5">
           <input
@@ -718,22 +898,31 @@ async function handleSubmit(): Promise<void> {
             選擇
           </button>
         </div>
-        <div v-if="holdingSymbolsHint.length > 0" class="flex flex-wrap gap-1 pt-0.5">
+        <div
+          v-if="quickSymbolChips.length > 0"
+          data-testid="trade-preferred-symbols"
+          class="flex flex-wrap gap-1 pt-0.5"
+        >
           <button
-            v-for="sym in holdingSymbolsHint"
-            :key="sym"
+            v-for="chip in quickSymbolChips"
+            :key="chip.symbol"
             type="button"
-            class="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-teal-100 hover:text-teal-800"
-            @click="applyQuickSymbol(sym)"
+            class="rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors"
+            :class="
+              chip.isPreferred
+                ? 'bg-amber-50 border border-amber-200 text-amber-800 hover:bg-amber-100'
+                : 'bg-slate-100 text-slate-700 hover:bg-teal-100 hover:text-teal-800'
+            "
+            @click="applyQuickSymbol(chip.symbol)"
           >
-            {{ sym }}
+            {{ chip.isPreferred ? `★ ${chip.symbol}` : chip.symbol }}
           </button>
         </div>
       </div>
 
       <div class="space-y-1">
         <label :for="`trade-asset-name-${uid}`" class="block text-xs font-semibold text-slate-700">
-          標的名稱（選填）
+          名稱（選填）
         </label>
         <input
           :id="`trade-asset-name-${uid}`"
@@ -749,7 +938,7 @@ async function handleSubmit(): Promise<void> {
     <SelectModal
       :is-open="isSymbolModalOpen"
       title="選擇投資標的"
-      placeholder="搜尋標的代號或名稱..."
+      placeholder="搜尋代號或名稱..."
       :items="symbolModalItems"
       @select="handleSelectSymbolItem"
       @close="isSymbolModalOpen = false"
@@ -861,6 +1050,38 @@ async function handleSubmit(): Promise<void> {
       </div>
     </div>
 
+    <!-- IPO 申購「來自外部資金」選項（僅新增 IPO 模式顯示） -->
+    <div
+      v-if="!isEditMode && tradeMode === 'ipo'"
+      class="rounded-xl border border-cyan-200 bg-cyan-50/50 p-3 space-y-2.5"
+    >
+      <label class="flex items-center gap-2 text-xs font-bold text-cyan-950 cursor-pointer">
+        <input
+          v-model="useExternalFunding"
+          type="checkbox"
+          data-testid="ipo-external-funding-checkbox"
+          class="h-4 w-4 rounded border-slate-300 text-teal-600 focus:ring-teal-500"
+        />
+        <span>來自外部資金</span>
+      </label>
+
+      <div v-if="useExternalFunding && currency !== 'TWD'" class="space-y-1">
+        <label :for="`ipo-external-twd-${uid}`" class="block text-xs font-semibold text-slate-700">
+          外部資金金額等值 TWD <span class="text-rose-500">*</span>
+        </label>
+        <input
+          :id="`ipo-external-twd-${uid}`"
+          v-model="externalFundingTwd"
+          type="number"
+          step="any"
+          min="0"
+          data-testid="ipo-external-twd-input"
+          placeholder="請輸入等值新台幣金額"
+          class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
+        />
+      </div>
+    </div>
+
     <!-- 買入可用餘額摘要與負餘額非阻斷提醒 -->
     <div
       v-if="tradeSide === 'buy'"
@@ -880,7 +1101,14 @@ async function handleSubmit(): Promise<void> {
         <span class="font-bold">{{ currency }} {{ formatMoney(netCashImpact) }}</span>
       </div>
 
-      <div v-if="willBeNegativeCash" class="pt-1.5 border-t border-amber-200 space-y-2">
+      <p
+        v-if="isIpoExternalFunding"
+        class="pt-1.5 border-t border-cyan-200 text-cyan-900 font-semibold"
+      >
+        已勾選來自外部資金：送出時將同日建立等額 TWD 入金（TWD {{ formatMoney(externalFundingTwdAmount) }}），不影響現有現金餘額，且不寫入日常帳本。
+      </p>
+
+      <div v-else-if="willBeNegativeCash" class="pt-1.5 border-t border-amber-200 space-y-2">
         <p class="font-bold text-amber-800">
           提醒：本次買入後預估餘額為 {{ currency }} {{ formatMoney(estimatedBalanceAfterBuy) }}（負餘額，資金缺口 {{ currency }} {{ formatMoney(buyCashShortage) }}），仍可直接記帳或先補資金。
         </p>

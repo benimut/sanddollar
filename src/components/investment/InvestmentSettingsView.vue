@@ -168,7 +168,24 @@ async function loadInvestmentOverview() {
   eventCount.value = loadedEvents.length;
   snapshotCount.value = priceCnt + fxCnt;
   syncMeta.value = meta;
-  managedSymbols.value = loadedSymbols;
+
+  const symbolMap = new Map<string, InvestmentSymbolRecord>();
+  for (const rec of loadedSymbols) {
+    symbolMap.set(rec.symbol.trim().toUpperCase(), rec);
+  }
+  for (const ev of loadedEvents) {
+    const cleanSym = ev.symbol?.trim();
+    if (!cleanSym) continue;
+    const key = cleanSym.toUpperCase();
+    if (!symbolMap.has(key)) {
+      symbolMap.set(key, {
+        symbol: cleanSym,
+        assetName: ev.assetName?.trim() || undefined,
+        updatedAt: ev.updatedAt ?? ev.createdAt,
+      });
+    }
+  }
+  managedSymbols.value = Array.from(symbolMap.values());
 }
 
 /** 新增投資標的至字典資料庫 */
@@ -913,35 +930,71 @@ onMounted(async () => {
             class="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2"
           >
             <div class="grid grid-cols-1 gap-2">
-              <input
-                v-model="editAccountForm.name"
-                type="text"
-                data-testid="input-edit-account-name"
-                placeholder="帳戶名稱"
-                class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800"
-              />
-              <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label
+                  :for="`edit-account-name-${acc.id}`"
+                  class="block text-[11px] font-semibold text-slate-600 mb-1"
+                >
+                  帳戶名稱
+                </label>
                 <input
-                  v-model="editAccountForm.initialCapitalTwd"
-                  type="number"
-                  min="0"
-                  step="1"
-                  data-testid="input-edit-account-capital"
-                  class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800"
-                />
-                <input
-                  v-model="editAccountForm.initialCapitalDate"
-                  type="date"
-                  data-testid="input-edit-account-date"
+                  :id="`edit-account-name-${acc.id}`"
+                  v-model="editAccountForm.name"
+                  type="text"
+                  data-testid="input-edit-account-name"
+                  placeholder="帳戶名稱"
                   class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800"
                 />
               </div>
-              <input
-                v-model="editAccountForm.note"
-                type="text"
-                placeholder="備註（選填）"
-                class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800"
-              />
+              <div class="grid grid-cols-2 gap-2">
+                <div>
+                  <label
+                    :for="`edit-account-capital-${acc.id}`"
+                    class="block text-[11px] font-semibold text-slate-600 mb-1"
+                  >
+                    起始資金 (TWD)
+                  </label>
+                  <input
+                    :id="`edit-account-capital-${acc.id}`"
+                    v-model="editAccountForm.initialCapitalTwd"
+                    type="number"
+                    min="0"
+                    step="1"
+                    data-testid="input-edit-account-capital"
+                    class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800"
+                  />
+                </div>
+                <div>
+                  <label
+                    :for="`edit-account-date-${acc.id}`"
+                    class="block text-[11px] font-semibold text-slate-600 mb-1"
+                  >
+                    起始基準日
+                  </label>
+                  <input
+                    :id="`edit-account-date-${acc.id}`"
+                    v-model="editAccountForm.initialCapitalDate"
+                    type="date"
+                    data-testid="input-edit-account-date"
+                    class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800"
+                  />
+                </div>
+              </div>
+              <div>
+                <label
+                  :for="`edit-account-note-${acc.id}`"
+                  class="block text-[11px] font-semibold text-slate-600 mb-1"
+                >
+                  備註（選填）
+                </label>
+                <input
+                  :id="`edit-account-note-${acc.id}`"
+                  v-model="editAccountForm.note"
+                  type="text"
+                  placeholder="備註（選填）"
+                  class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800"
+                />
+              </div>
             </div>
             <div class="flex justify-end gap-2">
               <button
@@ -965,7 +1018,44 @@ onMounted(async () => {
       </ul>
     </section>
 
-    <!-- 1.5 投資標的管理（代號與選填名稱，修改同步歷史事件、刪除不影響歷史） -->
+    <!-- 2. 盈虧顯示設定 -->
+    <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-2.5">
+      <div>
+        <h2 class="text-sm font-bold text-slate-800">盈虧顯示</h2>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          data-testid="pnl-scheme-green-up"
+          :aria-pressed="pnlScheme === 'green_up'"
+          class="rounded-xl border px-3 py-2.5 text-xs font-bold transition-colors"
+          :class="
+            pnlScheme === 'green_up'
+              ? 'border-teal-600 bg-teal-50 text-teal-800'
+              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+          "
+          @click="setPnlScheme('green_up')"
+        >
+          綠賺紅賠
+        </button>
+        <button
+          type="button"
+          data-testid="pnl-scheme-red-up"
+          :aria-pressed="pnlScheme === 'red_up'"
+          class="rounded-xl border px-3 py-2.5 text-xs font-bold transition-colors"
+          :class="
+            pnlScheme === 'red_up'
+              ? 'border-teal-600 bg-teal-50 text-teal-800'
+              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+          "
+          @click="setPnlScheme('red_up')"
+        >
+          紅賺綠賠
+        </button>
+      </div>
+    </section>
+
+    <!-- 3. 投資標的管理（代號與選填名稱，修改同步歷史事件、刪除不影響歷史） -->
     <section
       data-testid="investment-symbols-section"
       class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3"
@@ -973,7 +1063,7 @@ onMounted(async () => {
       <div>
         <h2 class="text-sm font-bold text-slate-800">投資標的管理</h2>
         <p class="text-[11px] text-slate-500">
-          統一管理標的代號與標的名稱（選填）；修改標的將同步更新歷史交易紀錄，刪除不影響既有紀錄
+          統一管理代號與名稱（選填）；修改標的將同步更新歷史交易紀錄，刪除不影響既有紀錄
         </p>
       </div>
 
@@ -996,7 +1086,7 @@ onMounted(async () => {
           v-model="newSymbolInput"
           type="text"
           data-testid="input-new-symbol-code"
-          placeholder="標的代號（如 0050、2330）"
+          placeholder="代號（如 0050、2330）"
           class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800"
           @keyup.enter="handleAddManagedSymbol"
         />
@@ -1004,7 +1094,7 @@ onMounted(async () => {
           v-model="newAssetNameInput"
           type="text"
           data-testid="input-new-symbol-name"
-          placeholder="標的名稱（選填，如 元大台灣50）"
+          placeholder="名稱（選填，如 元大台灣50）"
           class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800"
           @keyup.enter="handleAddManagedSymbol"
         />
@@ -1038,7 +1128,7 @@ onMounted(async () => {
                 v-model="editSymbolInput"
                 type="text"
                 data-testid="input-edit-symbol-code"
-                placeholder="標的代號"
+                placeholder="代號"
                 class="rounded-lg border border-teal-500 bg-white px-2.5 py-1 text-xs text-slate-800"
                 @keyup.enter="handleSaveManagedSymbol(sym.id!)"
               />
@@ -1046,7 +1136,7 @@ onMounted(async () => {
                 v-model="editAssetNameInput"
                 type="text"
                 data-testid="input-edit-symbol-name"
-                placeholder="標的名稱（選填）"
+                placeholder="名稱（選填）"
                 class="rounded-lg border border-teal-500 bg-white px-2.5 py-1 text-xs text-slate-800"
                 @keyup.enter="handleSaveManagedSymbol(sym.id!)"
               />
@@ -1072,11 +1162,28 @@ onMounted(async () => {
 
           <div v-else class="flex items-center justify-between gap-2 text-xs">
             <div class="min-w-0 flex items-center gap-2">
+              <button
+                type="button"
+                :data-testid="`btn-prefer-symbol-${sym.symbol}`"
+                :aria-pressed="isPreferredSymbol(sym.symbol)"
+                :title="isPreferredSymbol(sym.symbol) ? '目前常用' : '設為常用'"
+                :aria-label="isPreferredSymbol(sym.symbol) ? '目前常用' : '設為常用'"
+                class="px-1.5 py-1 rounded-lg transition-colors text-sm leading-none shrink-0"
+                :class="
+                  isPreferredSymbol(sym.symbol)
+                    ? 'text-amber-500 bg-amber-50/70'
+                    : 'text-slate-300 hover:text-amber-500 hover:bg-amber-50'
+                "
+                @click="togglePreferredSymbol(sym.symbol)"
+              >
+                {{ isPreferredSymbol(sym.symbol) ? '★' : '☆' }}
+              </button>
               <span class="font-bold text-slate-900">{{ sym.symbol }}</span>
               <span v-if="sym.assetName" class="text-slate-500 truncate">{{ sym.assetName }}</span>
             </div>
             <div class="flex items-center gap-1 shrink-0">
               <button
+                v-if="sym.id !== undefined"
                 type="button"
                 :data-testid="`btn-edit-symbol-${sym.symbol}`"
                 class="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-teal-50 hover:text-teal-700"
@@ -1085,6 +1192,7 @@ onMounted(async () => {
                 編輯
               </button>
               <button
+                v-if="sym.id !== undefined"
                 type="button"
                 :data-testid="`btn-delete-symbol-${sym.symbol}`"
                 class="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-400 hover:bg-rose-50 hover:text-rose-600"
@@ -1098,125 +1206,7 @@ onMounted(async () => {
       </ul>
     </section>
 
-    <!-- 2. 盈虧配色偏好設定 -->
-    <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-2.5">
-      <div>
-        <h2 class="text-sm font-bold text-slate-800">盈虧顯示色系偏好</h2>
-        <p class="text-[11px] text-slate-500">依個人投資習慣設定漲跌與損益正負色系</p>
-      </div>
-      <div class="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          data-testid="pnl-scheme-green-up"
-          :aria-pressed="pnlScheme === 'green_up'"
-          class="rounded-xl border px-3 py-2.5 text-xs font-bold transition-colors"
-          :class="
-            pnlScheme === 'green_up'
-              ? 'border-teal-600 bg-teal-50 text-teal-800'
-              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-          "
-          @click="setPnlScheme('green_up')"
-        >
-          綠賺紅賠（國際習慣）
-        </button>
-        <button
-          type="button"
-          data-testid="pnl-scheme-red-up"
-          :aria-pressed="pnlScheme === 'red_up'"
-          class="rounded-xl border px-3 py-2.5 text-xs font-bold transition-colors"
-          :class="
-            pnlScheme === 'red_up'
-              ? 'border-teal-600 bg-teal-50 text-teal-800'
-              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-          "
-          @click="setPnlScheme('red_up')"
-        >
-          紅賺綠賠（台股習慣）
-        </button>
-      </div>
-    </section>
-
-    <!-- 3. 交易匯入、獨立備份還原與 CSV 匯出 -->
-    <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-      <div>
-        <h2 class="text-sm font-bold text-slate-800">資料匯入、備份與匯出</h2>
-        <p class="text-[11px] text-slate-500">
-          投資資料獨立存放於本機 SandDollarInvestmentDB（目前共 {{ eventCount }} 筆交易事件）
-        </p>
-      </div>
-
-      <!-- 備份操作回饋 -->
-      <div
-        v-if="backupFeedback"
-        role="alert"
-        class="rounded-xl border p-2.5 text-xs font-medium"
-        :class="
-          backupFeedback.type === 'error'
-            ? 'border-rose-200 bg-rose-50 text-rose-700'
-            : 'border-emerald-200 bg-emerald-50 text-emerald-700'
-        "
-      >
-        {{ backupFeedback.message }}
-      </div>
-
-      <!-- 券商 CSV 匯入精靈觸發 -->
-      <button
-        type="button"
-        data-testid="btn-open-import-wizard"
-        class="w-full rounded-xl border border-teal-200 bg-teal-50 px-3 py-2.5 text-xs font-bold text-teal-800 hover:bg-teal-100"
-        @click="isWizardOpen = true"
-      >
-        匯入券商 / 標準 CSV 交易紀錄
-      </button>
-
-      <!-- 獨立 JSON 備份匯出與合併還原 -->
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-        <button
-          type="button"
-          data-testid="btn-export-inv-backup"
-          class="rounded-xl bg-slate-800 px-3 py-2.5 text-xs font-bold text-white hover:bg-slate-900"
-          @click="handleExportInvestmentBackup"
-        >
-          匯出投資備份 (JSON)
-        </button>
-
-        <label
-          class="cursor-pointer rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-center text-xs font-bold text-slate-700 hover:bg-slate-50"
-        >
-          <span>匯入投資備份（安全合併）</span>
-          <input
-            ref="backupFileInputRef"
-            type="file"
-            accept=".json,application/json"
-            data-testid="input-import-inv-backup"
-            class="sr-only"
-            @change="handleSelectBackupFile"
-          />
-        </label>
-      </div>
-
-      <!-- CSV 報表匯出 -->
-      <div class="grid grid-cols-2 gap-2 pt-1">
-        <button
-          type="button"
-          data-testid="btn-export-events-csv"
-          class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-          @click="handleExportEventsCsv"
-        >
-          匯出交易明細 CSV
-        </button>
-        <button
-          type="button"
-          data-testid="btn-export-pnl-csv"
-          class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-          @click="handleExportRealizedPnlCsv"
-        >
-          匯出已實現損益 CSV
-        </button>
-      </div>
-    </section>
-
-    <!-- 4. 公開行情追蹤清單（Supabase 排程用，支援設定 Prefer 複選與切換開關） -->
+    <!-- 4. 公開行情追蹤清單（Supabase 排程用） -->
     <section
       data-testid="tracked-assets-section"
       class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3"
@@ -1225,7 +1215,7 @@ onMounted(async () => {
         <div>
           <h2 class="text-sm font-bold text-slate-800">公開行情追蹤清單（Supabase 排程用）</h2>
           <p class="text-[11px] text-slate-500">
-            支援複選常用追蹤標的（已選 {{ preferredSymbols.length }} 檔）及調整排程開關
+            管理自動抓取報價之排程追蹤標的與啟用狀態
           </p>
         </div>
         <button
@@ -1271,22 +1261,6 @@ onMounted(async () => {
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0 space-y-0.5">
               <div class="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  :data-testid="`btn-prefer-tracked-${item.symbol}`"
-                  :aria-pressed="isPreferredSymbol(item.symbol)"
-                  :title="isPreferredSymbol(item.symbol) ? '目前常用' : '設為常用'"
-                  :aria-label="isPreferredSymbol(item.symbol) ? '目前常用' : '設為常用'"
-                  class="px-1.5 py-1 rounded-lg transition-colors text-sm leading-none"
-                  :class="
-                    isPreferredSymbol(item.symbol)
-                      ? 'text-amber-500 bg-amber-50/70'
-                      : 'text-slate-300 hover:text-amber-500 hover:bg-amber-50'
-                  "
-                  @click="togglePreferredSymbol(item.symbol)"
-                >
-                  {{ isPreferredSymbol(item.symbol) ? '★' : '☆' }}
-                </button>
                 <span class="text-xs font-extrabold text-slate-900">{{ item.symbol }}</span>
                 <span v-if="item.assetName" class="text-xs font-medium text-slate-600 truncate">
                   {{ item.assetName }}
@@ -1352,61 +1326,153 @@ onMounted(async () => {
       </ul>
     </section>
 
-    <!-- 5. 快取管理與危險清空操作區 -->
-    <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+    <!-- 5. 資料維護（匯入、匯出、備份、本機快取與危險操作區） -->
+    <section
+      data-testid="data-maintenance-section"
+      class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-4"
+    >
       <div>
-        <h2 class="text-sm font-bold text-slate-800">本機快取與資料維護</h2>
-        <p class="text-[11px] text-slate-500">目前本機暫存 {{ snapshotCount }} 筆市場股價與匯率快照</p>
-        <p v-if="syncMeta?.lastSyncedAt" class="text-[11px] text-slate-400">
-          最後雲端備份同步：{{ new Date(syncMeta.lastSyncedAt).toLocaleString('zh-TW') }}
+        <h2 class="text-sm font-bold text-slate-800">資料維護</h2>
+        <p class="text-[11px] text-slate-500">
+          投資資料獨立存放於本機 SandDollarInvestmentDB（目前共 {{ eventCount }} 筆交易事件）
         </p>
       </div>
 
-      <button
-        type="button"
-        data-testid="btn-sync-market-backup"
-        :disabled="isSyncingBackup"
-        class="w-full rounded-xl border border-cyan-300 bg-cyan-50 px-3 py-2.5 text-xs font-bold text-cyan-900 hover:bg-cyan-100 disabled:opacity-50"
-        @click="handleManualBackupSync"
-      >
-        {{ isSyncingBackup ? '檢查與同步中...' : '立即檢查並同步 Supabase 行情備份' }}
-      </button>
-
-      <button
-        type="button"
-        data-testid="btn-clear-market-cache"
-        class="w-full rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs font-bold text-amber-900 hover:bg-amber-100"
-        @click="handleClearMarketCache"
-      >
-        清除本機行情快取（保留帳戶與交易）
-      </button>
-
+      <!-- 備份操作回饋 -->
       <div
-        v-if="cacheFeedback"
-        class="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-xs font-medium text-emerald-700"
+        v-if="backupFeedback"
+        role="alert"
+        class="rounded-xl border p-2.5 text-xs font-medium"
+        :class="
+          backupFeedback.type === 'error'
+            ? 'border-rose-200 bg-rose-50 text-rose-700'
+            : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+        "
       >
-        {{ cacheFeedback }}
+        {{ backupFeedback.message }}
       </div>
 
-      <!-- 危險清空區 -->
-      <div class="rounded-xl border border-rose-200 bg-rose-50/60 p-3 space-y-2">
-        <div class="text-xs font-bold text-rose-800">危險操作區</div>
-        <p class="text-[11px] text-rose-700 leading-relaxed">
-          清空投資資料庫將永久刪除所有投資帳戶、交易事件與行情快照，絕不會影響您的日常收支記帳資料。
-        </p>
+      <!-- ① 資料匯入 -->
+      <div class="space-y-2">
+        <div class="text-xs font-bold text-slate-700">資料匯入</div>
         <button
           type="button"
-          data-testid="btn-clear-inv-data"
-          class="w-full rounded-xl bg-rose-600 px-3 py-2.5 text-xs font-bold text-white hover:bg-rose-700"
-          @click="openClearConfirmStep1"
+          data-testid="btn-open-import-wizard"
+          class="w-full rounded-xl border border-teal-200 bg-teal-50 px-3 py-2.5 text-xs font-bold text-teal-800 hover:bg-teal-100"
+          @click="isWizardOpen = true"
         >
-          清空所有投資資料
+          匯入外部交易明細
         </button>
-        <div
-          v-if="dangerFeedback"
-          class="rounded-lg border border-emerald-200 bg-white p-2 text-xs font-medium text-emerald-700"
+      </div>
+
+      <!-- ② 匯出 -->
+      <div class="space-y-2 pt-2 border-t border-slate-100">
+        <div class="text-xs font-bold text-slate-700">匯出</div>
+        <div class="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            data-testid="btn-export-events-csv"
+            class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            @click="handleExportEventsCsv"
+          >
+            匯出交易明細 CSV
+          </button>
+          <button
+            type="button"
+            data-testid="btn-export-pnl-csv"
+            class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            @click="handleExportRealizedPnlCsv"
+          >
+            匯出已實現損益 CSV
+          </button>
+        </div>
+      </div>
+
+      <!-- ③ 備份 -->
+      <div class="space-y-2 pt-2 border-t border-slate-100">
+        <div class="text-xs font-bold text-slate-700">備份</div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <button
+            type="button"
+            data-testid="btn-export-inv-backup"
+            class="rounded-xl bg-slate-800 px-3 py-2.5 text-xs font-bold text-white hover:bg-slate-900"
+            @click="handleExportInvestmentBackup"
+          >
+            匯出投資備份 (JSON)
+          </button>
+
+          <label
+            class="cursor-pointer rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-center text-xs font-bold text-slate-700 hover:bg-slate-50"
+          >
+            <span>匯入投資備份（安全合併）</span>
+            <input
+              ref="backupFileInputRef"
+              type="file"
+              accept=".json,application/json"
+              data-testid="input-import-inv-backup"
+              class="sr-only"
+              @change="handleSelectBackupFile"
+            />
+          </label>
+        </div>
+      </div>
+
+      <!-- ④ 本機快取與資料維護 -->
+      <div class="space-y-3 pt-2 border-t border-slate-100">
+        <div>
+          <div class="text-xs font-bold text-slate-700">本機快取與資料維護</div>
+          <p class="text-[11px] text-slate-500">目前本機暫存 {{ snapshotCount }} 筆市場股價與匯率快照</p>
+          <p v-if="syncMeta?.lastSyncedAt" class="text-[11px] text-slate-400">
+            最後雲端備份同步：{{ new Date(syncMeta.lastSyncedAt).toLocaleString('zh-TW') }}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          data-testid="btn-sync-market-backup"
+          :disabled="isSyncingBackup"
+          class="w-full rounded-xl border border-cyan-300 bg-cyan-50 px-3 py-2.5 text-xs font-bold text-cyan-900 hover:bg-cyan-100 disabled:opacity-50"
+          @click="handleManualBackupSync"
         >
-          {{ dangerFeedback }}
+          {{ isSyncingBackup ? '檢查與同步中...' : '立即檢查並同步 Supabase 行情備份' }}
+        </button>
+
+        <button
+          type="button"
+          data-testid="btn-clear-market-cache"
+          class="w-full rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs font-bold text-amber-900 hover:bg-amber-100"
+          @click="handleClearMarketCache"
+        >
+          清除本機行情快取（保留帳戶與交易）
+        </button>
+
+        <div
+          v-if="cacheFeedback"
+          class="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-xs font-medium text-emerald-700"
+        >
+          {{ cacheFeedback }}
+        </div>
+
+        <!-- 危險清空區 -->
+        <div class="rounded-xl border border-rose-200 bg-rose-50/60 p-3 space-y-2">
+          <div class="text-xs font-bold text-rose-800">危險操作區</div>
+          <p class="text-[11px] text-rose-700 leading-relaxed">
+            清空投資資料庫將永久刪除所有投資帳戶、交易事件與行情快照，絕不會影響您的日常收支記帳資料。
+          </p>
+          <button
+            type="button"
+            data-testid="btn-clear-inv-data"
+            class="w-full rounded-xl bg-rose-600 px-3 py-2.5 text-xs font-bold text-white hover:bg-rose-700"
+            @click="openClearConfirmStep1"
+          >
+            清空所有投資資料
+          </button>
+          <div
+            v-if="dangerFeedback"
+            class="rounded-lg border border-emerald-200 bg-white p-2 text-xs font-medium text-emerald-700"
+          >
+            {{ dangerFeedback }}
+          </div>
         </div>
       </div>
     </section>

@@ -1184,11 +1184,12 @@ export function getAvailableLotsForSell(
     return ev.type !== 'withdraw';
   });
 
+  const normalizedSymbol = symbol.trim().toUpperCase();
   const result = replayLedger(accounts, filteredEvents);
   return result.openLots.filter(
     (lot) =>
       lot.accountId === accountId &&
-      lot.symbol === symbol &&
+      lot.symbol.trim().toUpperCase() === normalizedSymbol &&
       lot.remainingQuantity > LEDGER_EPSILON,
   );
 }

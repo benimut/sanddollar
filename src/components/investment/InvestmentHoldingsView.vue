@@ -69,12 +69,12 @@ interface AggregatedCashPool {
 }
 
 const emit = defineEmits<{
-  (e: 'goToTrade', payload?: { mode: 'buy' | 'sell'; accountId?: number; symbol?: string }): void;
+  (e: 'goToTrade', payload?: { mode: 'buy' | 'sell'; accountId?: number; symbol?: string; assetName?: string }): void;
   (e: 'goToImport'): void;
   (e: 'goToMarketChart', payload: { symbol: string }): void;
 }>();
 
-const { pnlScheme, togglePnlScheme } = useInvestmentPreferences();
+const { pnlScheme } = useInvestmentPreferences();
 
 /** 原始資料庫狀態 */
 const accounts = ref<InvestmentAccount[]>([]);
@@ -95,6 +95,7 @@ const expandedLotKeys = ref<Record<string, boolean>>({});
 const isSyncingQuotes = ref(false);
 const quoteNoticeMessage = ref('');
 const quoteNoticeKind = ref<'info' | 'warning' | 'error'>('info');
+const quoteAuthRequired = ref(false);
 
 /** 格式化本機行情最新資料時間（取遠端資料更新時間，無則退回本機快照最新日期） */
 const latestDataTimeLabel = computed<string>(() => {
@@ -439,19 +440,19 @@ function toggleLotAccordion(holding: HoldingSummary): void {
 }
 
 /**
- * 開啟新增投資帳戶彈窗
- */
-function openCreateAccountModal(): void {
-  editingAccount.value = null;
-  isAccountModalOpen.value = true;
-}
-
-/**
  * 開啟編輯目前選取帳戶彈窗
  */
 function openEditAccountModal(account: InvestmentAccount): void {
   editingAccount.value = account;
   isAccountModalOpen.value = true;
+}
+
+/**
+ * 導向 Cloudflare Access 登入頁面以取得有效工作階段
+ */
+function handleAccessLogin(): void {
+  const returnTo = `${window.location.pathname}${window.location.search}`;
+  window.location.assign(`/api/auth?returnTo=${encodeURIComponent(returnTo)}`);
 }
 
 /**
@@ -512,10 +513,12 @@ async function handlePriceSaved(): Promise<void> {
 async function handleRefreshQuotes(): Promise<void> {
   if (isSyncingQuotes.value) return;
   isSyncingQuotes.value = true;
+  quoteAuthRequired.value = false;
   try {
     const backupRes = await checkAndSyncMarketBackup();
     if (!backupRes.ok) {
       await loadPortfolioData();
+      quoteAuthRequired.value = backupRes.statusKind === 'auth_required';
       quoteNoticeKind.value = backupRes.statusKind === 'offline' ? 'warning' : 'error';
       quoteNoticeMessage.value =
         backupRes.message || '同步最新報價失敗，已退回顯示本機快取資料。';
@@ -546,6 +549,7 @@ async function handleRefreshQuotes(): Promise<void> {
       await loadPortfolioData();
 
       if (!quoteRes.ok) {
+        quoteAuthRequired.value = quoteRes.statusKind === 'auth_required';
         quoteNoticeKind.value = quoteRes.statusKind === 'offline' ? 'warning' : 'error';
         quoteNoticeMessage.value =
           quoteRes.message || '補抓新持倉報價失敗，已退回顯示本機快取資料。';
@@ -596,81 +600,18 @@ onMounted(() => {
       載入投資持倉資料中...
     </div>
 
-    <!-- 無帳戶空狀態：2 步驟引導 -->
+    <!-- 無帳戶空狀態：簡潔提示卡片 -->
     <section
       v-else-if="accounts.length === 0"
       data-testid="investment-empty-onboarding"
-      class="rounded-2xl border border-cyan-200 bg-white p-5 shadow-xs space-y-4"
+      class="rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xs"
     >
-      <div class="space-y-1">
-        <span class="inline-block rounded-full bg-cyan-100 px-2.5 py-0.5 text-[11px] font-bold text-cyan-900">
-          開始使用投資模組
-        </span>
-        <h2 class="text-lg font-extrabold text-slate-800">
-          只需 2 步驟，開始追蹤獨立投資帳本
-        </h2>
-        <p class="text-xs text-slate-500 leading-relaxed">
-          投資紀錄保存於獨立本機資料庫，與日常記帳完全隔離，支援多幣別換匯均價與個別辨認賣出損益。
-        </p>
-      </div>
-
-      <ol class="space-y-3">
-        <li class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
-          <div class="flex items-start gap-2.5">
-            <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-cyan-900 text-xs font-bold text-white">
-              1
-            </span>
-            <div class="space-y-0.5">
-              <div class="text-sm font-bold text-slate-800">建立第一個投資帳戶</div>
-              <p class="text-xs text-slate-500">
-                設定帳戶名稱（如台股主帳戶、複委託）與新台幣（TWD）起始資金及基準日期。
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            class="w-full min-h-[42px] rounded-xl bg-cyan-800 px-4 py-2 text-xs font-bold text-white shadow-xs transition-colors hover:bg-cyan-900"
-            @click="openCreateAccountModal"
-          >
-            ＋ 新增投資帳戶
-          </button>
-        </li>
-
-        <li class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
-          <div class="flex items-start gap-2.5">
-            <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-700 text-xs font-bold text-white">
-              2
-            </span>
-            <div class="space-y-0.5">
-              <div class="text-sm font-bold text-slate-800">記一筆交易或匯入明細</div>
-              <p class="text-xs text-slate-500">
-                建立帳戶後，可手動輸入買賣／換匯，或由標準 CSV 一次匯入歷史成交紀錄。
-              </p>
-            </div>
-          </div>
-          <div class="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              class="min-h-[40px] rounded-xl border border-cyan-200 bg-white px-3 py-2 text-xs font-bold text-cyan-800 hover:bg-cyan-50"
-              @click="emit('goToTrade', { mode: 'buy' })"
-            >
-              ✍️ 記一筆交易
-            </button>
-            <button
-              type="button"
-              class="min-h-[40px] rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
-              @click="emit('goToImport')"
-            >
-              📥 匯入交易明細
-            </button>
-          </div>
-        </li>
-      </ol>
+      <p class="text-sm font-bold text-slate-700">尚未建立帳戶</p>
     </section>
 
     <!-- 已有帳戶：持倉總覽主畫面 -->
     <template v-else>
-      <!-- 頂部控制列：帳戶篩選、新增／編輯帳戶、行情更新與配色切換 -->
+      <!-- 頂部控制列：帳戶篩選、編輯帳戶與行情更新 -->
       <section class="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs space-y-2.5">
         <div class="flex items-center gap-2">
           <select
@@ -692,38 +633,28 @@ onMounted(() => {
           >
             ✏️ 編輯帳戶
           </button>
-
-          <button
-            type="button"
-            class="shrink-0 rounded-xl border border-cyan-200 bg-cyan-50 px-2.5 py-2 text-xs font-bold text-cyan-900 hover:bg-cyan-100"
-            @click="openCreateAccountModal"
-          >
-            ＋ 帳戶
-          </button>
         </div>
 
-        <div class="flex items-center justify-between gap-2 text-xs">
+        <div class="flex flex-wrap items-center gap-2 text-xs">
           <button
             type="button"
             :disabled="isSyncingQuotes"
             class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
             @click="handleRefreshQuotes"
           >
-            {{ isSyncingQuotes ? '🔄 同步最新報價中...' : '🔄 同步最新報價' }}<span v-if="latestDataTimeLabel" class="ml-1 text-slate-400 tabular-nums">({{ latestDataTimeLabel }})</span>
+            {{ isSyncingQuotes ? '🔄 同步最新報價中...' : '🔄 同步最新報價' }}
           </button>
-
-          <button
-            type="button"
-            class="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-100"
-            @click="togglePnlScheme"
+          <span
+            v-if="latestDataTimeLabel"
+            class="text-[10px] text-slate-400 tabular-nums"
           >
-            {{ pnlScheme === 'green_up' ? '配色：綠漲紅跌' : '配色：紅漲綠跌' }}
-          </button>
+            最新資料：{{ latestDataTimeLabel }}
+          </span>
         </div>
 
-        <p
+        <div
           v-if="quoteNoticeMessage"
-          class="rounded-lg px-2.5 py-1.5 text-[11px]"
+          class="rounded-lg px-2.5 py-1.5 text-[11px] space-y-1.5"
           :class="
             quoteNoticeKind === 'error'
               ? 'bg-rose-50 text-rose-700 border border-rose-200'
@@ -732,8 +663,17 @@ onMounted(() => {
                 : 'bg-cyan-50/70 text-cyan-800'
           "
         >
-          {{ quoteNoticeMessage }}
-        </p>
+          <p>{{ quoteNoticeMessage }}</p>
+          <button
+            v-if="quoteAuthRequired"
+            type="button"
+            data-testid="btn-holdings-access-login"
+            class="inline-flex items-center rounded-md bg-rose-700 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-800"
+            @click="handleAccessLogin"
+          >
+            前往 Cloudflare Access 登入
+          </button>
+        </div>
       </section>
 
       <!-- 總資產核心卡片 -->
@@ -905,30 +845,11 @@ onMounted(() => {
         <!-- 無持倉標的提示（已有帳戶但尚未買入任何部位） -->
         <div
           v-if="displayedHoldings.length === 0"
-          class="rounded-2xl border border-slate-200 bg-white p-6 text-center space-y-3 shadow-xs"
+          class="rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xs"
         >
           <p class="text-sm font-bold text-slate-700">
             {{ accountFilteredHoldings.length === 0 ? '目前尚無持有標的' : '此分類下尚無持有標的' }}
           </p>
-          <p class="text-xs text-slate-500">
-            可前往「✍️ 紀錄」登錄買進成交，或透過標準 CSV 匯入交易紀錄。
-          </p>
-          <div v-if="accountFilteredHoldings.length === 0" class="flex justify-center gap-2">
-            <button
-              type="button"
-              class="rounded-xl bg-cyan-800 px-4 py-2 text-xs font-bold text-white hover:bg-cyan-900"
-              @click="emit('goToTrade', { mode: 'buy', accountId: selectedAccountId === 'all' ? undefined : selectedAccountId })"
-            >
-              ✍️ 記一筆買入
-            </button>
-            <button
-              type="button"
-              class="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
-              @click="emit('goToImport')"
-            >
-              📥 匯入明細
-            </button>
-          </div>
         </div>
 
         <!-- 持有標的卡片清單 -->
@@ -1046,7 +967,7 @@ onMounted(() => {
             </div>
           </div>
 
-          <!-- 卡片操作列：[✏️ 改價]、[📈 走勢] 與 [批次 ▾] -->
+          <!-- 卡片操作列：[✏️ 手動修改市價]、[📈 走勢] 與 [交易紀錄 ▾] -->
           <div class="flex items-center justify-between gap-2 pt-0.5">
             <div class="flex items-center gap-1.5">
               <button
@@ -1054,7 +975,7 @@ onMounted(() => {
                 class="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                 @click="openManualPriceModal(holding)"
               >
-                ✏️ 改價
+                ✏️ 手動修改市價
               </button>
               <button
                 type="button"
@@ -1071,17 +992,17 @@ onMounted(() => {
               class="rounded-xl border border-cyan-200 bg-cyan-50/70 px-3 py-1.5 text-xs font-bold text-cyan-900 hover:bg-cyan-100"
               @click="toggleLotAccordion(holding)"
             >
-              批次 ({{ getLotsForHolding(holding).length }}) {{ isLotExpanded(holding) ? '▴' : '▾' }}
+              交易紀錄 ({{ getLotsForHolding(holding).length }}) {{ isLotExpanded(holding) ? '▴' : '▾' }}
             </button>
           </div>
 
-          <!-- 手風琴展開：該標的未沖銷買進批次明細 -->
+          <!-- 手風琴展開：該標的未賣出持倉明細 -->
           <div
             v-if="isLotExpanded(holding)"
             class="rounded-xl border border-cyan-100 bg-cyan-50/40 p-3 space-y-2.5"
           >
             <div class="flex items-center justify-between">
-              <span class="text-xs font-bold text-cyan-950">未沖銷買進批次（個別辨認）</span>
+              <span class="text-xs font-bold text-cyan-950">未賣出持倉</span>
               <button
                 type="button"
                 class="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-700"
@@ -1090,10 +1011,11 @@ onMounted(() => {
                     mode: 'sell',
                     accountId: holding.accountId,
                     symbol: holding.symbol,
+                    assetName: holding.assetName,
                   })
                 "
               >
-                賣出此標的
+                賣出
               </button>
             </div>
 
