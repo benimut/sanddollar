@@ -130,11 +130,21 @@ const targetMap = computed(() => {
   return map;
 });
 
-/** 單一標的檢索過濾後清單（保留已選項目以免下拉值消失） */
+/** 單一標的清單（不依常用標的排序，依類型與代號自然排序） */
+const singleTargets = computed<SelectableMarketTarget[]>(() => {
+  return [...selectableTargets.value].sort((a, b) => {
+    if (a.kind !== b.kind) {
+      return a.kind === 'asset' ? -1 : 1;
+    }
+    return a.symbol.localeCompare(b.symbol);
+  });
+});
+
+/** 單一標的檢索過濾後清單（保留已選項目以免下拉值消失，不依常用標的排序） */
 const filteredSingleTargets = computed<SelectableMarketTarget[]>(() => {
   const q = singleSearchQuery.value.trim().toLowerCase();
-  if (!q) return selectableTargets.value;
-  return selectableTargets.value.filter(
+  if (!q) return singleTargets.value;
+  return singleTargets.value.filter(
     (t) =>
       t.key === singleSelectedKey.value ||
       t.symbol.toLowerCase().includes(q) ||
@@ -158,11 +168,6 @@ const multiSearchMatches = computed<SelectableMarketTarget[]>(() => {
       t.symbol.toLowerCase().includes(q) ||
       (t.name ?? '').toLowerCase().includes(q),
   );
-});
-
-/** 本機實際存在於可選清單中的常用標的 */
-const availablePreferredKeys = computed<string[]>(() => {
-  return selectableTargets.value.filter((t) => t.isPreferred).map((t) => t.key);
 });
 
 /** 計算套用至引擎的有效起訖日 */
@@ -305,11 +310,6 @@ function toggleMultiTarget(key: string) {
   }
 }
 
-/** 套用所有已設定的 Prefer 標的至多標的比較 */
-function applyPreferredToMulti() {
-  multiSelectedKeys.value = [...availablePreferredKeys.value];
-}
-
 /** 清除多標的選取 */
 function clearMultiSelection() {
   multiSelectedKeys.value = [];
@@ -363,6 +363,7 @@ function renderChart() {
         spanGaps: true,
         fill: true,
         tension: 0.15,
+        order: 1,
       },
     ];
 
@@ -376,6 +377,7 @@ function renderChart() {
         pointRadius: 7,
         pointHoverRadius: 9,
         showLine: false,
+        order: 3,
       });
     }
 
@@ -389,6 +391,7 @@ function renderChart() {
         pointRadius: 7,
         pointHoverRadius: 9,
         showLine: false,
+        order: 2,
       });
     }
 
@@ -590,7 +593,7 @@ onUnmounted(() => {
     <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
       <div class="flex items-center justify-between gap-2">
         <div>
-          <h3 class="text-sm font-bold text-slate-800">市場行情與價格表</h3>
+          <h3 class="text-sm font-bold text-slate-800">行情報表</h3>
           <p class="text-[11px] text-slate-500">
             離線讀取本機完整備份（{{ priceSnapshots.length }} 筆股價 / {{ fxSnapshots.length }} 筆匯率）
           </p>
@@ -687,13 +690,13 @@ onUnmounted(() => {
       <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
         <div class="space-y-2">
           <label for="single-target-select" class="block text-xs font-bold text-slate-700">
-            選擇追蹤標的（★ 為常用標的）
+            選擇追蹤標的
           </label>
           <input
             v-model="singleSearchQuery"
             type="search"
             data-testid="input-single-market-search"
-            placeholder="檢索標的代號或名稱..."
+            placeholder="檢索代號或名稱..."
             aria-label="檢索追蹤標的"
             class="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-800 focus:border-cyan-700 focus:bg-white focus:outline-none"
           />
@@ -709,7 +712,7 @@ onUnmounted(() => {
               :key="t.key"
               :value="t.key"
             >
-              {{ t.isPreferred ? '★ ' : '' }}{{ t.symbol }}{{ t.name ? ` · ${t.name}` : '' }}（{{ t.pointCount }} 筆）
+              {{ t.symbol }}{{ t.name ? ` · ${t.name}` : '' }}（{{ t.pointCount }} 筆）
             </option>
           </select>
         </div>
@@ -866,15 +869,6 @@ onUnmounted(() => {
           </span>
           <div class="flex gap-1.5">
             <button
-              v-if="availablePreferredKeys.length > 0"
-              type="button"
-              data-testid="btn-apply-preferred-targets"
-              class="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-100"
-              @click="applyPreferredToMulti"
-            >
-              ★ 套用常用（{{ availablePreferredKeys.length }}）
-            </button>
-            <button
               v-if="multiSelectedKeys.length > 0"
               type="button"
               class="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
@@ -891,7 +885,7 @@ onUnmounted(() => {
             v-model="multiSearchQuery"
             type="search"
             data-testid="input-multi-market-search"
-            placeholder="搜尋標的代號或名稱以加入比較..."
+            placeholder="搜尋代號或名稱以加入比較..."
             aria-label="搜尋加入比較標的"
             class="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-800 focus:border-cyan-700 focus:bg-white focus:outline-none"
           />

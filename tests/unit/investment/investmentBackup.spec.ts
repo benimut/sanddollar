@@ -1366,6 +1366,15 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       editBtn!.click();
       await flushAsync(40);
 
+      // 管理 #1：行內編輯表單必須包含 4 個對應 <label>
+      const editLabelsText = Array.from(container.querySelectorAll('label'))
+        .map((l) => l.textContent?.trim() || '')
+        .join(' | ');
+      expect(editLabelsText).toContain('帳戶名稱');
+      expect(editLabelsText).toContain('起始資金 (TWD)');
+      expect(editLabelsText).toContain('起始基準日');
+      expect(editLabelsText).toContain('備註（選填）');
+
       const editNameInput = (container.querySelector('[data-testid="input-edit-account-name"]') ||
         container.querySelector('[data-testid="input-account-name"]') ||
         container.querySelector('input[type="text"]')) as HTMLInputElement | null;
@@ -1589,6 +1598,11 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       const redUpBtn1 = findRedUpControl(mount1.container);
       expect(greenUpBtn1, '必須提供「綠賺紅賠」盈虧配色切換控制項').toBeDefined();
       expect(redUpBtn1, '必須提供「紅賺綠賠」盈虧配色切換控制項').toBeDefined();
+
+      // 管理 #3：標題為「盈虧顯示」，按鈕文字不含括號
+      expect(mount1.container.textContent).toContain('盈虧顯示');
+      expect(greenUpBtn1!.textContent?.trim()).toBe('綠賺紅賠');
+      expect(redUpBtn1!.textContent?.trim()).toBe('紅賺綠賠');
 
       expect(isSchemeSelected(greenUpBtn1!), '未設定 localStorage 時預設應選取「綠賺紅賠」').toBe(true);
       expect(isSchemeSelected(redUpBtn1!), '未設定 localStorage 時不應預設選取「紅賺綠賠 / 紅漲綠跌」').toBe(false);
@@ -1827,6 +1841,84 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       // 日常記帳 db 資料必須 100% 保留
       expect(await getExpenses()).toHaveLength(1);
       expect(await getIncomes()).toHaveLength(1);
+    });
+
+    it('管理 #2 & #4 & #5：整頁區塊順序、資料維護內部按鈕順序與星號偏好位置應符合規格', async () => {
+      const accId = await addInvestmentAccount(
+        {
+          name: '順序測試帳戶',
+          initialCapitalTwd: 100000,
+          initialCapitalDate: '2026-01-01',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        investmentDb,
+      );
+      await addInvestmentEvent(
+        {
+          accountId: accId,
+          date: '2026-01-05',
+          type: 'buy',
+          currency: 'TWD',
+          symbol: '2330',
+          assetName: '台積電',
+          assetType: 'tw_stock',
+          quantity: 10,
+          unitPrice: 900,
+          fee: 0,
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        },
+        investmentDb,
+      );
+
+      const { container, cleanup } = mountSettingsView();
+      activeCleanups.push(cleanup);
+      await flushAsync(80);
+
+      const fullText = container.textContent ?? '';
+
+      // 1. 整頁五大區塊出現順序：投資帳戶管理 → 盈虧顯示 → 投資標的管理 → 公開行情追蹤清單 → 資料維護
+      const sectionTitles = [
+        '投資帳戶管理',
+        '盈虧顯示',
+        '投資標的管理',
+        '公開行情追蹤清單',
+        '資料維護',
+      ];
+      let prevIdx = -1;
+      for (const title of sectionTitles) {
+        const idx = fullText.indexOf(title);
+        expect(idx, `頁面應包含「${title}」區塊`).toBeGreaterThan(-1);
+        expect(idx, `「${title}」應排在前一個區塊之後`).toBeGreaterThan(prevIdx);
+        prevIdx = idx;
+      }
+
+      // 2. 星號偏好鈕僅存在於「投資標的管理」，公開行情追蹤清單不應有 btn-prefer-tracked-*
+      const symbolsSection = container.querySelector('[data-testid="investment-symbols-section"]');
+      expect(symbolsSection).not.toBeNull();
+      expect(symbolsSection!.querySelector('[data-testid="btn-prefer-symbol-2330"]')).not.toBeNull();
+      expect(container.querySelector('[data-testid^="btn-prefer-tracked-"]')).toBeNull();
+
+      // 3. 資料維護區塊內部按鈕順序
+      const maintenanceStart = fullText.indexOf('資料維護');
+      const maintenanceText = fullText.slice(maintenanceStart);
+      const expectedButtonsOrder = [
+        '匯入外部交易明細',
+        '匯出交易明細 CSV',
+        '匯出已實現損益 CSV',
+        '匯出投資備份',
+        '匯入投資備份',
+        '立即檢查並同步 Supabase 行情備份',
+        '清除本機行情快取',
+      ];
+      let prevBtnIdx = -1;
+      for (const btnLabel of expectedButtonsOrder) {
+        const idx = maintenanceText.indexOf(btnLabel);
+        expect(idx, `資料維護區塊應包含「${btnLabel}」`).toBeGreaterThan(-1);
+        expect(idx, `「${btnLabel}」應位於前項按鈕之後`).toBeGreaterThan(prevBtnIdx);
+        prevBtnIdx = idx;
+      }
     });
   });
 });

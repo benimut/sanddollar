@@ -43,6 +43,7 @@ import {
 import InvestmentAccountModal from '@/components/investment/InvestmentAccountModal.vue';
 import ManualPriceModal from '@/components/investment/ManualPriceModal.vue';
 import InvestmentHoldingsView from '@/components/investment/InvestmentHoldingsView.vue';
+import * as marketApi from '@/investment/utils/marketApi';
 
 // ============================================================================
 // 測試輔助工具
@@ -653,9 +654,18 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      expect(getVisibleText(container)).toContain('2330');
+      const visibleText = getVisibleText(container);
+      expect(visibleText).toContain('2330');
+      expect(visibleText).toContain('手動修改市價');
+      expect(visibleText).not.toContain('手動更新標的價格');
 
-      const priceInput = findControlByLabel(container, /單價|價格|市價|收盤價/) as HTMLInputElement;
+      const labelsText = Array.from(container.querySelectorAll('label'))
+        .map((el) => el.textContent || '')
+        .join(' ');
+      expect(labelsText).toContain('市價（');
+      expect(labelsText).not.toContain('最新市價／單價');
+
+      const priceInput = findControlByLabel(container, /市價（|單價|價格|市價|收盤價/) as HTMLInputElement;
       expect(priceInput).toBeDefined();
       expect(Number(priceInput.value)).toBe(950);
 
@@ -894,7 +904,7 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       return { twAccountId, usAccountId };
     }
 
-    it('無帳戶時應顯示 2 步驟引導空狀態，支援從空狀態建立帳戶並提供匯入引導 emit', async () => {
+    it('無帳戶時只顯示「尚未建立帳戶」，不再渲染 2 步驟引導按鈕', async () => {
       const onGoToTrade = vi.fn();
       const onGoToImport = vi.fn();
 
@@ -906,39 +916,36 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       await flushAsync();
 
       const emptyText = getVisibleText(container);
-      // 驗證 2 步驟引導存在（步驟 1 建立帳戶、步驟 2 記一筆交易或匯入明細）
-      expect(emptyText).toMatch(/建立.*帳戶|新增.*帳戶/);
-      expect(emptyText).toMatch(/匯入|買入|記一筆/);
+      expect(emptyText).toContain('尚未建立帳戶');
+      expect(findButtonByText(container, /新增投資帳戶|建立.*帳戶/)).toBeUndefined();
+      expect(findButtonByText(container, /匯入交易明細|匯入明細/)).toBeUndefined();
+    });
 
-      // 點擊匯入引導應觸發 goToImport
-      const importGuideBtn = findButtonByText(container, /匯入/);
-      expect(importGuideBtn).toBeDefined();
-      importGuideBtn!.click();
-      await flushAsync();
-      expect(onGoToImport).toHaveBeenCalledTimes(1);
+    it('有帳戶但無持有標的時只顯示「目前尚無持有標的」，不再渲染引導文字與按鈕', async () => {
+      const now = Date.now();
+      await addInvestmentAccount(
+        {
+          name: '空倉帳戶',
+          initialCapitalTwd: 100000,
+          initialCapitalDate: '2026-01-01',
+          createdAt: now,
+          updatedAt: now,
+        },
+        investmentDb,
+      );
 
-      // 點擊建立帳戶按鈕應開啟 InvestmentAccountModal，建立完成後應更新顯示新帳戶
-      const createAccountBtn = findButtonByText(container, /建立.*帳戶|新增.*帳戶/);
-      expect(createAccountBtn).toBeDefined();
-      createAccountBtn!.click();
-      await flushAsync();
-
-      const nameInput = findControlByLabel(container, /帳戶名稱|名稱/) as HTMLInputElement;
-      const capitalInput = findControlByLabel(container, /起始資金|初始資金|起始本金|資金/) as HTMLInputElement;
-      const dateInput = findControlByLabel(container, /起始日期|基準日期|日期/) as HTMLInputElement;
-      expect(nameInput).toBeDefined();
-
-      await setControlValue(nameInput, '我的第一個投資帳戶');
-      await setControlValue(capitalInput, '100000');
-      await setControlValue(dateInput, '2026-01-01');
-
-      const saveBtn = findButtonByText(container, /儲存|建立|確定/)!;
-      saveBtn.click();
+      const { container, cleanup } = mountComponent(InvestmentHoldingsView, {
+        onGoToTrade: vi.fn(),
+        onGoToImport: vi.fn(),
+      });
+      activeCleanups.push(cleanup);
       await flushAsync();
 
-      const accounts = await getInvestmentAccounts(investmentDb);
-      expect(accounts).toHaveLength(1);
-      expect(getVisibleText(container)).toContain('我的第一個投資帳戶');
+      const emptyText = getVisibleText(container);
+      expect(emptyText).toContain('目前尚無持有標的');
+      expect(emptyText).not.toContain('可前往『✍️ 紀錄』');
+      expect(findButtonByText(container, /記一筆買入/)).toBeUndefined();
+      expect(findButtonByText(container, /匯入明細/)).toBeUndefined();
     });
 
     it('應顯示總資產核心卡，並支援帳戶篩選下拉在「全部帳戶」與「單一帳戶」間切換', async () => {
@@ -1136,7 +1143,7 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       expect(restoredText).toContain('AAPL');
     });
 
-    it('手風琴 [批次 ▾] 展開後應顯示各買進批次明細，點擊「賣出此標的」應 emit goToTrade', async () => {
+    it('手風琴 [交易紀錄 ▾] 展開後應顯示「未賣出持倉」，點擊「賣出」應 emit goToTrade 並帶入 assetName', async () => {
       const { twAccountId } = await seedMultiAccountPortfolio();
       const onGoToTrade = vi.fn();
 
@@ -1147,34 +1154,41 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      // 先點擊 2330 對應的 [批次 ▾] 展開按鈕
-      const lotBtn = findButtonByText(container, /批次/);
+      // 先點擊 2330 對應的 [交易紀錄 (2) ▾] 展開按鈕
+      const lotBtn = findButtonByText(container, /交易紀錄\s*\(2\)/);
       expect(lotBtn).toBeDefined();
+      expect(findButtonByText(container, /批次\s*\(2\)/)).toBeUndefined();
       lotBtn!.click();
       await flushAsync();
 
-      // 展開後應可看見兩個買進批次的日期與個別數量
+      // 展開後應可看見「未賣出持倉」及兩個買進批次的日期與個別數量
       const expandedText = getVisibleText(container);
+      expect(expandedText).toContain('未賣出持倉');
+      expect(expandedText).not.toContain('未沖銷買進批次（個別辨認）');
       expect(expandedText).toContain('2026-01-05');
       expect(expandedText).toContain('2026-02-05');
       expect(expandedText).toContain('300');
       expect(expandedText).toContain('200');
 
-      // 點擊「賣出此標的」按鈕應觸發 goToTrade({ mode: 'sell', accountId, symbol })
-      const sellBtn = findButtonByText(container, /賣出此標的/);
+      // 點擊「賣出」按鈕應觸發 goToTrade({ mode: 'sell', accountId, symbol, assetName })
+      expect(findButtonByText(container, /賣出此標的/)).toBeUndefined();
+      const sellBtn = findButtonByText(container, /^賣出$/);
       expect(sellBtn).toBeDefined();
       sellBtn!.click();
       await flushAsync();
 
       expect(onGoToTrade).toHaveBeenCalledTimes(1);
-      expect(onGoToTrade).toHaveBeenCalledWith({
-        mode: 'sell',
-        accountId: twAccountId,
-        symbol: '2330',
-      });
+      expect(onGoToTrade).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mode: 'sell',
+          accountId: twAccountId,
+          symbol: '2330',
+          assetName: '台積電',
+        }),
+      );
     });
 
-    it('點擊 [✏️ 改價] 開啟 ManualPriceModal，更新價格後應持久化並即時重算市值與未實現損益', async () => {
+    it('點擊「手動修改市價」開啟 ManualPriceModal，更新價格後應持久化並即時重算市值與未實現損益', async () => {
       await seedMultiAccountPortfolio();
 
       const { container, cleanup } = mountComponent(InvestmentHoldingsView, {
@@ -1187,12 +1201,12 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       // 修改前 2330 現價為 1000，500 股成本 420,000，未實現損益 +80,000
       expect(getVisibleText(container)).toContain('80,000');
 
-      const editPriceBtn = findButtonByText(container, /改價/);
+      const editPriceBtn = findButtonByText(container, /手動修改市價/);
       expect(editPriceBtn).toBeDefined();
       editPriceBtn!.click();
       await flushAsync();
 
-      const priceInput = findControlByLabel(container, /單價|價格|市價|收盤價/) as HTMLInputElement;
+      const priceInput = findControlByLabel(container, /市價（|單價|價格|市價|收盤價/) as HTMLInputElement;
       expect(priceInput).toBeDefined();
       await setControlValue(priceInput, '1200');
 
@@ -1211,7 +1225,7 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       expect(tsmcSnap?.source).toBe('手動輸入');
     });
 
-    it('切換漲跌配色偏好後，損益文字顏色類別應即時切換並持久化至 localStorage', async () => {
+    it('頂部列不應存在「＋ 帳戶」與「配色：」切換按鈕，且透過偏好設定切換漲跌配色後損益顏色類別應即時更新', async () => {
       await seedMultiAccountPortfolio();
 
       const { container, cleanup } = mountComponent(InvestmentHoldingsView, {
@@ -1221,18 +1235,51 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       activeCleanups.push(cleanup);
       await flushAsync();
 
+      // 持倉 #3：頂部列不應存在「＋ 帳戶」與「配色：綠漲紅跌 / 紅漲綠跌」切換按鈕
+      expect(findButtonByText(container, /＋\s*帳戶/)).toBeUndefined();
+      expect(findButtonByText(container, /配色：|紅漲綠跌|綠漲紅跌/)).toBeUndefined();
+
       // 預設 green_up：正損益應有 text-emerald-600
       expect(container.querySelector('.text-emerald-600')).not.toBeNull();
 
-      // 找到漲跌配色切換按鈕並點擊
-      const schemeBtn = findButtonByText(container, /紅漲綠跌|綠漲紅跌|配色/);
-      expect(schemeBtn).toBeDefined();
-      schemeBtn!.click();
+      // 透過偏好設定切換為 red_up 後，正損益應即時改為 text-rose-600
+      const { setPnlScheme } = useInvestmentPreferences();
+      setPnlScheme('red_up');
       await flushAsync();
 
       expect(localStorage.getItem(INVESTMENT_PNL_SCHEME_STORAGE_KEY)).toBe('red_up');
-      // 切換為 red_up 後，正損益應改為 text-rose-600
       expect(container.querySelector('.text-rose-600')).not.toBeNull();
+    });
+
+    it('「同步最新報價」按鈕內不包含時間文字，且回傳 auth_required 時應顯示「前往 Cloudflare Access 登入」按鈕', async () => {
+      await seedMultiAccountPortfolio();
+
+      vi.spyOn(marketApi, 'checkAndSyncMarketBackup').mockResolvedValue({
+        updated: false,
+        statusKind: 'auth_required',
+        message: '需要 Cloudflare Access 驗證',
+      } as any);
+
+      const { container, cleanup } = mountComponent(InvestmentHoldingsView, {
+        onGoToTrade: vi.fn(),
+        onGoToImport: vi.fn(),
+      });
+      activeCleanups.push(cleanup);
+      await flushAsync();
+
+      const syncBtn = findButtonByText(container, /同步最新報價/);
+      expect(syncBtn).toBeDefined();
+      // 按鈕內部不應包含時間文字（如 HH:mm 或 更新時間）
+      expect(syncBtn!.textContent).not.toMatch(/\d{2}:\d{2}|更新於|最後同步|最新資料/);
+
+      syncBtn!.click();
+      await flushAsync();
+
+      const accessLoginBtn = container.querySelector(
+        '[data-testid="btn-holdings-access-login"]',
+      ) as HTMLButtonElement | null;
+      expect(accessLoginBtn).not.toBeNull();
+      expect(accessLoginBtn!.textContent).toContain('前往 Cloudflare Access 登入');
     });
   });
 

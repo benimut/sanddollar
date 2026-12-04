@@ -602,7 +602,7 @@ export const INVESTMENT_EVENT_TYPE_LABELS: Record<InvestmentEventType, string> =
   fx_exchange: '換匯',
   transfer: '轉帳',
   dividend: '配息',
-  corporate_action: '公司行動',
+  corporate_action: '股票分割',
 };
 
 /**

@@ -1145,6 +1145,14 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
       expect(text).toContain('美股複委託');
       expect(text.replace(/,/g, '')).toContain('329866');
       expect(text.replace(/,/g, '')).toContain('300000');
+
+      // 報表 #1 & #2 & #3：移除年化報酬率/XIRR 與最大回撤；卡片標題「資產走勢」；子頁籤「行情報表」
+      expect(text).not.toContain('年化報酬率');
+      expect(text).not.toContain('XIRR');
+      expect(text).toContain('資產走勢');
+      expect(text).not.toContain('最大回撤');
+      expect(text).toContain('行情報表');
+      expect(text).not.toContain('市場行情與價格表');
     } finally {
       cleanup();
     }
@@ -1225,7 +1233,8 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
       expect(startInput!.value).toBe('2026-01-01');
       const overviewText = container.querySelector('[data-testid="inv-overview-card"]')?.textContent ?? '';
       expect(overviewText).toContain('當前總資產');
-      expect(overviewText).toContain('N/A');
+      expect(overviewText).not.toContain('年化報酬率');
+      expect(overviewText).not.toContain('XIRR');
 
       // 4. 全部
       const allBtn = findButton('全部');
@@ -1348,7 +1357,9 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
       tsmcTrigger!.click();
       await flushAsyncWork();
 
-      const text = (container.textContent ?? '').replace(/,/g, '');
+      const rawText = container.textContent ?? '';
+      expect(rawText).toContain('未賣出持倉明細');
+      const text = rawText.replace(/,/g, '');
       // 展開後應可見 2330 剩餘批次明細：買進日 2026-01-05、剩餘 30 股、單位成本 1001
       expect(text).toContain('2026-01-05');
       expect(text).toContain('30');

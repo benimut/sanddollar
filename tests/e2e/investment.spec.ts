@@ -289,39 +289,33 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
     await expect(investNav.getByRole('tab', { name: /報表/ })).toBeVisible();
     await expect(investNav.getByRole('tab', { name: /管理/ })).toBeVisible();
 
-    // 無帳戶時應顯示 2 步驟引導空狀態
-    const emptyGuide = page.getByTestId('investment-empty-onboarding');
-    await expect(emptyGuide).toBeVisible();
-    await expect(emptyGuide.getByRole('button', { name: /新增投資帳戶/ })).toBeVisible();
+    // 無帳戶時只顯示「尚未建立帳戶」，不再渲染 2 步驟引導按鈕
+    await expect(page.getByText('尚未建立帳戶')).toBeVisible();
+    await expect(page.getByRole('button', { name: /新增投資帳戶/ })).toHaveCount(0);
   });
 
-  test('2. 建立投資帳戶並設定新台幣起始資金', async () => {
-    // 建立第一個帳戶：「永豐台股」，起始資金 100000
-    await page.getByRole('button', { name: /新增投資帳戶/ }).click();
-    const accountDialog = page.getByTestId('investment-account-dialog');
-    await expect(accountDialog).toBeVisible();
-
-    await accountDialog.locator('#inv-account-name').fill('永豐台股');
-    await accountDialog.locator('#inv-account-capital').fill('100000');
-    await accountDialog.locator('#inv-account-date').fill('2026-01-01');
-    await accountDialog.getByRole('button', { name: '儲存' }).click();
-    await expect(accountDialog).toBeHidden();
-
-    // 應離開空狀態並顯示總資產 NT$ 100,000
-    const summaryCard = page.getByTestId('portfolio-summary-card');
-    await expect(summaryCard).toBeVisible();
-    await expect(summaryCard).toContainText('100,000');
+  test('2. 透過管理頁建立投資帳戶並設定新台幣起始資金', async () => {
+    // 改由「⚙️ 管理」建立第一個帳戶：「永豐台股」，起始資金 100000
+    await goToInvestmentTab(/管理/);
+    await page.getByTestId('btn-open-add-account').click();
+    await page.getByTestId('input-account-name').fill('永豐台股');
+    await page.getByTestId('input-account-capital').fill('100000');
+    await page.getByTestId('input-account-date').fill('2026-01-01');
+    await page.getByTestId('btn-submit-account').click();
+    await expect(page.getByText('永豐台股')).toBeVisible();
 
     // 建立第二個帳戶：「複委託美股」，起始資金 200000
-    await page.getByRole('button', { name: '＋ 帳戶' }).click();
-    await expect(accountDialog).toBeVisible();
-    await accountDialog.locator('#inv-account-name').fill('複委託美股');
-    await accountDialog.locator('#inv-account-capital').fill('200000');
-    await accountDialog.locator('#inv-account-date').fill('2026-01-01');
-    await accountDialog.getByRole('button', { name: '儲存' }).click();
-    await expect(accountDialog).toBeHidden();
+    await page.getByTestId('btn-open-add-account').click();
+    await page.getByTestId('input-account-name').fill('複委託美股');
+    await page.getByTestId('input-account-capital').fill('200000');
+    await page.getByTestId('input-account-date').fill('2026-01-01');
+    await page.getByTestId('btn-submit-account').click();
+    await expect(page.getByText('複委託美股')).toBeVisible();
 
-    // 確認帳戶下拉選單包含兩個帳戶，且全部帳戶合計可用現金為 NT$ 300,000
+    // 切回「💼 持倉」確認帳戶下拉選單包含兩個帳戶，且全部帳戶合計可用現金為 NT$ 300,000
+    await goToInvestmentTab(/持倉/);
+    const summaryCard = page.getByTestId('portfolio-summary-card');
+    await expect(summaryCard).toBeVisible();
     const accountSelect = page.getByLabel('選擇投資帳戶');
     await expect(accountSelect).toContainText('永豐台股');
     await expect(accountSelect).toContainText('複委託美股');
@@ -422,7 +416,7 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
 
     // 清理該筆負現金測試買單，保持後續測試 5~8 之永豐台股初始基準為 150,000
     await goToInvestmentTab(/明細/);
-    await page.getByRole('button', { name: '全部時間' }).click();
+    await page.getByRole('button', { name: '全部', exact: true }).click();
     const testBuyItem = page.locator('li[data-event-type="buy"]').filter({ hasText: '2330' }).first();
     await expect(testBuyItem).toBeVisible();
     await testBuyItem.getByRole('button', { name: '刪除' }).click();
@@ -491,8 +485,8 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
     await expect(vooCard).toContainText('530');
     await expect(vooCard).toContainText('Yahoo Finance');
 
-    // 點擊 2330 卡片之「✏️ 改價」，手動修改為 950 並確認重算
-    await tsmcCard.getByRole('button', { name: /改價/ }).click();
+    // 點擊 2330 卡片之「手動修改市價」，手動修改為 950 並確認重算
+    await tsmcCard.getByRole('button', { name: /手動修改市價/ }).click();
     const priceDialog = page.getByTestId('manual-price-dialog');
     await expect(priceDialog).toBeVisible();
     await priceDialog.locator('#manual-price-value').fill('950');
@@ -505,11 +499,11 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
     await expect(tsmcCard).toContainText('+TWD 60,000');
   });
 
-  test('6. 個別辨認賣出與明細批次重配', async () => {
-    // 透過持倉卡片展開「批次 (2)」，點擊「賣出此標的」進入賣出表單
+  test('6. 個別辨認賣出與明細確認（無調整批次按鈕）', async () => {
+    // 透過持倉卡片展開「交易紀錄 (2)」，點擊「賣出」進入賣出表單
     const tsmcCard = page.locator('article').filter({ hasText: '2330' }).first();
-    await tsmcCard.getByRole('button', { name: /批次\s*\(2\)/ }).click();
-    await tsmcCard.getByRole('button', { name: '賣出此標的' }).click();
+    await tsmcCard.getByRole('button', { name: /交易紀錄\s*\(2\)/ }).click();
+    await tsmcCard.getByRole('button', { name: '賣出', exact: true }).click();
 
     // 確認進入「✍️ 紀錄」賣出模式並帶入 2330
     await expect(page.locator('input[name="symbol"]')).toHaveValue('2330');
@@ -529,27 +523,15 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
     await expect(page.getByText(/\+TWD\s*10,000/)).toBeVisible();
     await page.getByRole('button', { name: '確認賣出' }).click();
 
-    // 前往「📋 明細」，點擊「全部時間」顯示 2026-01 交易
+    // 前往「📋 明細」，點擊「全部」顯示 2026-01 交易
     await goToInvestmentTab(/明細/);
-    await page.getByRole('button', { name: '全部時間' }).click();
+    await page.getByRole('button', { name: '全部', exact: true }).click();
 
     const sellItem = page.locator('li[data-event-type="sell"]').filter({ hasText: '2330' }).first();
     await expect(sellItem).toBeVisible();
     await expect(sellItem).toContainText('指定批次');
     await expect(sellItem).toContainText('+TWD 10,000');
-
-    // 開啟「調整批次」重配彈窗並一鍵依 FIFO 填滿（沖銷第一批 @ 600 -> 已實現損益 +15,000）
-    await sellItem.getByRole('button', { name: '調整批次' }).click();
-    const reallocateDialog = page.getByTestId('lot-reallocate-dialog');
-    await expect(reallocateDialog).toBeVisible();
-
-    await reallocateDialog.getByRole('button', { name: /依 FIFO 填滿/ }).click();
-    await reallocateDialog.getByRole('button', { name: '儲存重配' }).click();
-    await expect(reallocateDialog).toBeHidden();
-
-    // 驗證重配後標籤更新為「FIFO 預設」且已實現損益變為 +TWD 15,000
-    await expect(sellItem).toContainText('FIFO 預設');
-    await expect(sellItem).toContainText('+TWD 15,000');
+    await expect(sellItem.getByRole('button', { name: '調整批次' })).toHaveCount(0);
   });
 
   test('7. 標準 CSV 匯入精靈、公開行情追蹤清單管理與獨立 JSON 備份合併預覽', async () => {
@@ -650,12 +632,13 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
   test('8. 投資六大報表檢視（總覽/XIRR、3 圖表、區間快選與批次明細展開）', async () => {
     await goToInvestmentTab(/報表/);
 
-    // 驗證總覽與 XIRR 卡片可見
+    // 驗證總覽卡片可見（移除年化報酬率/XIRR 與最大回撤）
     const overviewCard = page.getByTestId('inv-overview-card');
     await expect(overviewCard).toBeVisible();
     await expect(overviewCard).toContainText('當前總資產');
     await expect(overviewCard).toContainText('累積淨投入');
-    await expect(overviewCard).toContainText('年化報酬率 (XIRR)');
+    await expect(overviewCard).not.toContainText('年化報酬率');
+    await expect(overviewCard).not.toContainText('XIRR');
 
     // 驗證 3 個 Chart.js Canvas（日線、圓餅、柱狀）皆渲染
     const canvases = page.locator('canvas');
@@ -691,7 +674,7 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
     await tsmcRow.click();
     const tsmcLots = page.getByTestId('ranking-lots-2330');
     await expect(tsmcLots).toBeVisible();
-    await expect(tsmcLots).toContainText('未沖銷買進批次明細');
+    await expect(tsmcLots).toContainText('未賣出持倉明細');
   });
 
   test('9. 切回日常模式確認跨帳本同步紀錄存在且投資交易零干擾', async () => {

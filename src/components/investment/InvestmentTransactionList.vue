@@ -4,10 +4,10 @@
  * @description 投資明細管理列表元件
  *
  * 核心職責：
- * 1. 提供多維度篩選：投資帳戶下拉、月份切換（< YYYY-MM > 與「全部時間」切換）、事件類別膠囊與關鍵字搜尋。
+ * 1. 提供多維度篩選：投資帳戶下拉、區間快選（近 1 月／近 3 月／近 6 月／近 1 年／今年／全部）與自訂起訖日期、事件類別膠囊與關鍵字搜尋。
  * 2. 結合帳務引擎重放結果呈現：
- *    - 買入紀錄顯示「剩餘未沖銷股數」。
- *    - 賣出紀錄顯示「已實現損益」、配對標籤（「FIFO 預設」或「指定批次」）與「調整批次」按鈕（開啟 LotReallocateModal）。
+ *    - 買入紀錄顯示「未賣出股數」。
+ *    - 賣出紀錄顯示「已實現損益」、配對標籤（「FIFO 預設」或「指定批次」）。
  * 3. 刪除前執行 validateLedgerMutation 檢核，若會導致後續現金為負或庫存超賣則阻擋刪除並提示衝突日期與缺口。
  * 4. 刪除已同步日常帳本之投資事件時，開啟原生 <dialog> 連動確認視窗（預設勾選一併刪除日常紀錄），確認後安全執行同步刪除。
  */
@@ -24,7 +24,11 @@ import {
   LEDGER_EPSILON,
 } from '@/investment/engine/ledgerEngine';
 import { deleteSyncedDailyRecord } from '@/investment/utils/dailySync';
-import { getCurrentMonthString, shiftMonth } from '@/utils/date';
+import {
+  getTodayDateString,
+  shiftDateByMonths,
+  shiftDateByYears,
+} from '@/utils/date';
 import {
   getInvestmentEventDisplayLabel,
   type InvestmentAccount,
@@ -34,17 +38,16 @@ import {
   type OpenLot,
   type RealizedTrade,
 } from '@/types/investment';
-import LotReallocateModal from './LotReallocateModal.vue';
 
 const props = withDefaults(
   defineProps<{
-    /** 預設顯示月份（格式 YYYY-MM） */
+    /** 預設顯示月份（保留向下相容 prop，改版後由區間快選控制） */
     initialMonth?: string;
     /** 預設是否顯示全部時間 */
     initialShowAllTime?: boolean;
   }>(),
   {
-    initialMonth: () => getCurrentMonthString(),
+    initialMonth: '',
     initialShowAllTime: false,
   },
 );
@@ -65,15 +68,24 @@ const isLoading = ref(false);
 
 /** 篩選條件狀態 */
 type TransactionFilterType = 'all' | InvestmentEventType | 'ipo' | 'securities_lending' | 'interest';
+type QuickRangeKey = 'month' | '3m' | '6m' | '1y' | 'ytd' | 'all';
 
-const selectedMonth = ref<string>(props.initialMonth);
-const showAllTime = ref<boolean>(props.initialShowAllTime);
+const QUICK_RANGE_OPTIONS: ReadonlyArray<{ key: QuickRangeKey; label: string }> = [
+  { key: 'month', label: '近 1 月' },
+  { key: '3m', label: '近 3 月' },
+  { key: '6m', label: '近 6 月' },
+  { key: '1y', label: '近 1 年' },
+  { key: 'ytd', label: '今年' },
+  { key: 'all', label: '全部' },
+];
+
+const today = getTodayDateString();
+const activeQuickRange = ref<QuickRangeKey | 'custom'>(props.initialShowAllTime ? 'all' : 'month');
+const startDate = ref<string>(props.initialShowAllTime ? '' : shiftDateByMonths(today, -1));
+const endDate = ref<string>(props.initialShowAllTime ? '' : today);
 const selectedAccountId = ref<string>('');
 const selectedType = ref<TransactionFilterType>('all');
 const searchKeyword = ref<string>('');
-
-/** 批次重配彈窗狀態 */
-const reallocatingSellEvent = ref<InvestmentEvent | null>(null);
 
 /** 刪除保護與連動確認彈窗狀態 */
 const deleteBlockedError = ref<string>('');
@@ -94,8 +106,66 @@ const typeCapsules: ReadonlyArray<{ value: TransactionFilterType; label: string 
   { value: 'dividend', label: '配息' },
   { value: 'securities_lending', label: '借券費' },
   { value: 'interest', label: '存款息' },
-  { value: 'corporate_action', label: '公司行動' },
+  { value: 'corporate_action', label: '股票分割' },
 ];
+
+/**
+ * 取得所有帳戶與事件之最早與最晚日期邊界
+ */
+function resolveAllTimeBounds(): { minDate: string; maxDate: string } {
+  const nowStr = getTodayDateString();
+  const candidates: string[] = [];
+  for (const acc of accounts.value) {
+    if (acc.initialCapitalDate) candidates.push(acc.initialCapitalDate);
+  }
+  for (const ev of events.value) {
+    if (ev.date) candidates.push(ev.date);
+  }
+  if (candidates.length === 0) {
+    return { minDate: `${nowStr.slice(0, 4)}-01-01`, maxDate: nowStr };
+  }
+  candidates.sort();
+  let maxDate = nowStr;
+  for (const ev of events.value) {
+    if (ev.date > maxDate) maxDate = ev.date;
+  }
+  return { minDate: candidates[0], maxDate };
+}
+
+/**
+ * 套用區間快選（近 1 月 / 近 3 月 / 近 6 月 / 近 1 年 / 今年 / 全部）
+ */
+function applyQuickRange(range: QuickRangeKey): void {
+  activeQuickRange.value = range;
+  const nowStr = getTodayDateString();
+  if (range === 'month') {
+    startDate.value = shiftDateByMonths(nowStr, -1);
+    endDate.value = nowStr;
+  } else if (range === '3m') {
+    startDate.value = shiftDateByMonths(nowStr, -3);
+    endDate.value = nowStr;
+  } else if (range === '6m') {
+    startDate.value = shiftDateByMonths(nowStr, -6);
+    endDate.value = nowStr;
+  } else if (range === '1y') {
+    startDate.value = shiftDateByYears(nowStr, -1);
+    endDate.value = nowStr;
+  } else if (range === 'ytd') {
+    startDate.value = `${nowStr.slice(0, 4)}-01-01`;
+    endDate.value = nowStr;
+  } else {
+    const bounds = resolveAllTimeBounds();
+    startDate.value = bounds.minDate;
+    endDate.value = bounds.maxDate;
+  }
+}
+
+/**
+ * 處理自訂起訖日期輸入變更
+ */
+function handleCustomDateChange(): void {
+  activeQuickRange.value = 'custom';
+}
 
 /** 載入帳戶、事件並執行全時間軸重放 */
 async function loadData(): Promise<void> {
@@ -108,6 +178,11 @@ async function loadData(): Promise<void> {
     accounts.value = accList;
     events.value = evList;
     replayResult.value = replayLedger(accList, evList);
+    if (activeQuickRange.value === 'all') {
+      const bounds = resolveAllTimeBounds();
+      startDate.value = bounds.minDate;
+      endDate.value = bounds.maxDate;
+    }
   } finally {
     isLoading.value = false;
   }
@@ -120,16 +195,9 @@ onMounted(async () => {
 });
 
 watch(
-  () => props.initialMonth,
-  (val) => {
-    if (val) selectedMonth.value = val;
-  },
-);
-
-watch(
   () => props.initialShowAllTime,
   (val) => {
-    showAllTime.value = val;
+    applyQuickRange(val ? 'all' : 'month');
   },
 );
 
@@ -171,8 +239,9 @@ const filteredEvents = computed<InvestmentEvent[]>(() => {
 
   return events.value
     .filter((ev) => {
-      if (!showAllTime.value && !ev.date.startsWith(selectedMonth.value)) {
-        return false;
+      if (activeQuickRange.value !== 'all') {
+        if (startDate.value && ev.date < startDate.value) return false;
+        if (endDate.value && ev.date > endDate.value) return false;
       }
       if (targetAccId !== null && ev.accountId !== targetAccId && ev.targetAccountId !== targetAccId) {
         return false;
@@ -213,20 +282,6 @@ const filteredEvents = computed<InvestmentEvent[]>(() => {
     });
 });
 
-function handlePrevMonth(): void {
-  showAllTime.value = false;
-  selectedMonth.value = shiftMonth(selectedMonth.value, -1);
-}
-
-function handleNextMonth(): void {
-  showAllTime.value = false;
-  selectedMonth.value = shiftMonth(selectedMonth.value, 1);
-}
-
-function toggleAllTime(): void {
-  showAllTime.value = !showAllTime.value;
-}
-
 function formatNumber(val: number | undefined, maxDecimals = 4): string {
   if (val === undefined || !Number.isFinite(val)) return '0';
   return val.toLocaleString('zh-TW', { maximumFractionDigits: maxDecimals });
@@ -246,17 +301,6 @@ function getEventSummaryAmount(ev: InvestmentEvent): string {
     return `${kindText} ${ev.ratioNumerator}:${ev.ratioDenominator}`;
   }
   return `${ev.currency} ${formatNumber(ev.amount)}`;
-}
-
-/** 開啟賣出批次重配彈窗 */
-function openReallocateModal(ev: InvestmentEvent): void {
-  reallocatingSellEvent.value = ev;
-}
-
-/** 完成批次重配後重新載入資料 */
-async function handleReallocateSaved(): Promise<void> {
-  reallocatingSellEvent.value = null;
-  await loadData();
 }
 
 /** 開啟原生刪除確認視窗（相容測試環境） */
@@ -416,50 +460,52 @@ async function handleConfirmDelete(): Promise<void> {
 
     <!-- 篩選控制列 -->
     <div class="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs space-y-3">
-      <!-- 月份切換與全部時間 -->
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="inline-flex items-center gap-1.5">
+      <!-- 區間快選按鈕與自訂起訖日期 -->
+      <div class="space-y-2">
+        <div class="flex flex-wrap items-center gap-1.5 text-xs">
           <button
+            v-for="opt in QUICK_RANGE_OPTIONS"
+            :key="opt.key"
             type="button"
-            aria-label="上個月"
-            class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-sm font-bold text-slate-700 hover:bg-slate-50"
-            @click="handlePrevMonth"
+            class="px-2.5 py-1 rounded-lg border font-medium transition-colors"
+            :class="
+              activeQuickRange === opt.key
+                ? 'bg-teal-600 text-white border-teal-600'
+                : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+            "
+            @click="applyQuickRange(opt.key)"
           >
-            &lt;
-          </button>
-          <span class="min-w-[92px] text-center text-sm font-extrabold text-slate-800">
-            {{ showAllTime ? '全部時間' : selectedMonth }}
-          </span>
-          <button
-            type="button"
-            aria-label="下個月"
-            class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-sm font-bold text-slate-700 hover:bg-slate-50"
-            @click="handleNextMonth"
-          >
-            &gt;
+            {{ opt.label }}
           </button>
         </div>
 
-        <button
-          type="button"
-          :aria-pressed="showAllTime"
-          class="rounded-lg border px-3 py-1 text-xs font-bold transition-colors"
-          :class="
-            showAllTime
-              ? 'border-teal-600 bg-teal-600 text-white'
-              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-          "
-          @click="toggleAllTime"
-        >
-          全部時間
-        </button>
+        <div class="flex flex-wrap items-center gap-2 rounded-xl border border-slate-100 bg-slate-50 p-2 text-xs">
+          <span class="text-slate-500 font-medium">區間：</span>
+          <input
+            v-model="startDate"
+            type="date"
+            aria-label="明細開始日期"
+            class="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 tabular-nums"
+            @input="handleCustomDateChange"
+            @change="handleCustomDateChange"
+          />
+          <span class="text-slate-400">至</span>
+          <input
+            v-model="endDate"
+            type="date"
+            aria-label="明細結束日期"
+            class="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 tabular-nums"
+            @input="handleCustomDateChange"
+            @change="handleCustomDateChange"
+          />
+        </div>
       </div>
 
       <!-- 帳戶與關鍵字搜尋 -->
       <div role="search" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         <div class="space-y-1">
           <label :for="`list-account-${uid}`" class="block text-xs font-semibold text-slate-700">
-            投資帳戶篩選
+            帳戶
           </label>
           <select
             :id="`list-account-${uid}`"
@@ -483,7 +529,7 @@ async function handleConfirmDelete(): Promise<void> {
             v-model="searchKeyword"
             type="search"
             name="searchKeyword"
-            placeholder="搜尋標的代號、名稱、帳戶或備註..."
+            placeholder="搜尋代號、名稱、帳戶或備註..."
             class="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
           />
         </div>
@@ -576,12 +622,12 @@ async function handleConfirmDelete(): Promise<void> {
               </template>
             </div>
 
-            <!-- 買入剩餘未沖銷股數 -->
+            <!-- 買入未賣出股數 -->
             <div v-if="ev.type === 'buy' && ev.id !== undefined" class="text-xs text-slate-600">
               <span>{{ formatNumber(ev.quantity) }} 股 @ {{ ev.currency }} {{ formatNumber(ev.unitPrice) }}</span>
               <span class="mx-1.5">·</span>
               <span class="font-semibold text-teal-700">
-                剩餘未沖銷 {{ formatNumber(openLotByBuyId.get(ev.id)?.remainingQuantity ?? 0, 6) }} 股
+                未賣出 {{ formatNumber(openLotByBuyId.get(ev.id)?.remainingQuantity ?? 0, 6) }} 股
               </span>
             </div>
 
@@ -625,14 +671,6 @@ async function handleConfirmDelete(): Promise<void> {
             </div>
             <div class="flex flex-wrap justify-end gap-1.5">
               <button
-                v-if="ev.type === 'sell'"
-                type="button"
-                class="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
-                @click="openReallocateModal(ev)"
-              >
-                調整批次
-              </button>
-              <button
                 type="button"
                 class="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50"
                 @click="emit('edit', ev)"
@@ -651,18 +689,6 @@ async function handleConfirmDelete(): Promise<void> {
         </div>
       </li>
     </ul>
-
-    <!-- 賣出批次重配彈窗 -->
-    <LotReallocateModal
-      v-if="reallocatingSellEvent"
-      :sell-event="reallocatingSellEvent"
-      :accounts="accounts"
-      :events="events"
-      :is-open="Boolean(reallocatingSellEvent)"
-      @saved="handleReallocateSaved"
-      @cancel="reallocatingSellEvent = null"
-      @close="reallocatingSellEvent = null"
-    />
   </section>
 </template>
 

@@ -127,16 +127,12 @@ function handleLotQtyInput(buyEventId: number, event: Event): void {
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="space-y-0.5">
         <h3 class="text-xs font-bold text-slate-800">
-          沖銷買進批次配對
+          選擇賣出庫存
           <span
-            class="ml-1.5 inline-block rounded-full px-2 py-0.5 text-[11px] font-semibold"
-            :class="
-              allocationMode === 'fifo'
-                ? 'bg-teal-100 text-teal-800'
-                : 'bg-indigo-100 text-indigo-800'
-            "
+            v-if="allocationMode === 'manual'"
+            class="ml-1.5 inline-block rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-800"
           >
-            {{ allocationMode === 'fifo' ? 'FIFO 先進先出' : '手動個別辨認' }}
+            手動個別辨認
           </span>
         </h3>
         <p class="text-[11px] text-slate-500">
@@ -149,7 +145,7 @@ function handleLotQtyInput(buyEventId: number, event: Event): void {
         class="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-800 hover:bg-teal-100 transition-colors"
         @click="handleFillFifo"
       >
-        ⚡ 依 FIFO 填滿
+        ⚡ 依先後順序填入
       </button>
     </div>
 

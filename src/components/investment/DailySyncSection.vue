@@ -503,13 +503,13 @@ onMounted(async () => {
           v-if="showAddCategory"
           class="p-2.5 bg-teal-50/70 rounded-lg border border-teal-200 space-y-2"
         >
-          <div class="flex items-center gap-1.5">
+          <div class="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
             <input
               v-model="newCategoryName"
               type="text"
               data-testid="input-daily-sync-new-category"
               :placeholder="syncType === 'expense' ? '輸入新支出分類名稱' : '輸入新收入分類名稱'"
-              class="flex-1 text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white focus:ring-2 focus:ring-teal-500 focus:outline-none"
+              class="min-w-0 flex-1 text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white focus:ring-2 focus:ring-teal-500 focus:outline-none"
               @keyup.enter.prevent="handleConfirmAddCategory"
             />
             <button
@@ -521,7 +521,6 @@ onMounted(async () => {
               確認新增
             </button>
             <button
-              v-if="categoryOptions.length > 0"
               type="button"
               class="text-xs text-slate-500 hover:text-slate-700 px-1.5 py-1.5 shrink-0"
               @click="showAddCategory = false; newCategoryName = ''; addCategoryError = ''"
@@ -573,13 +572,13 @@ onMounted(async () => {
           v-if="showAddPayment"
           class="p-2.5 bg-teal-50/70 rounded-lg border border-teal-200 space-y-2"
         >
-          <div class="flex items-center gap-1.5">
+          <div class="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
             <input
               v-model="newPaymentName"
               type="text"
               data-testid="input-daily-sync-new-payment"
               placeholder="輸入新支付方式名稱"
-              class="flex-1 text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white focus:ring-2 focus:ring-teal-500 focus:outline-none"
+              class="min-w-0 flex-1 text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white focus:ring-2 focus:ring-teal-500 focus:outline-none"
               @keyup.enter.prevent="handleConfirmAddPayment"
             />
             <button
@@ -591,7 +590,6 @@ onMounted(async () => {
               確認新增
             </button>
             <button
-              v-if="paymentOptions.length > 0"
               type="button"
               class="text-xs text-slate-500 hover:text-slate-700 px-1.5 py-1.5 shrink-0"
               @click="showAddPayment = false; newPaymentName = ''; addPaymentError = ''"
@@ -659,13 +657,13 @@ onMounted(async () => {
           v-if="showAddSource"
           class="p-2.5 bg-teal-50/70 rounded-lg border border-teal-200 space-y-2"
         >
-          <div class="flex items-center gap-1.5">
+          <div class="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
             <input
               v-model="newSourceName"
               type="text"
               data-testid="input-daily-sync-new-source"
               placeholder="輸入新收入來源名稱"
-              class="flex-1 text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white focus:ring-2 focus:ring-teal-500 focus:outline-none"
+              class="min-w-0 flex-1 text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white focus:ring-2 focus:ring-teal-500 focus:outline-none"
               @keyup.enter.prevent="handleConfirmAddSource"
             />
             <button
@@ -677,7 +675,6 @@ onMounted(async () => {
               確認新增
             </button>
             <button
-              v-if="incomeSourceOptions.length > 0"
               type="button"
               class="text-xs text-slate-500 hover:text-slate-700 px-1.5 py-1.5 shrink-0"
               @click="showAddSource = false; newSourceName = ''; addSourceError = ''"

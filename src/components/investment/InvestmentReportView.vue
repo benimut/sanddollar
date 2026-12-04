@@ -780,7 +780,7 @@ onUnmounted(() => {
         "
         @click="activeSubTab = 'market'"
       >
-        市場行情與價格表
+        行情報表
       </button>
     </div>
 
@@ -868,11 +868,14 @@ onUnmounted(() => {
       </div>
 
       <!-- 核心資產與報酬指標 -->
-      <div class="grid grid-cols-2 gap-3">
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div class="bg-teal-50/60 rounded-xl p-3 border border-teal-100">
           <span class="block text-xs text-teal-700 font-medium mb-1">當前總資產</span>
           <span class="text-lg font-extrabold text-teal-900 tabular-nums">
             NT$ {{ formatTwd(report.overview.totalAssetsTwd) }}
+          </span>
+          <span class="block text-[11px] text-teal-700/80 mt-0.5 tabular-nums">
+            持倉市值 NT$ {{ formatTwd(report.overview.totalMarketValueTwd) }}
           </span>
         </div>
 
@@ -890,20 +893,6 @@ onUnmounted(() => {
           </span>
           <span class="block text-xs font-semibold mt-0.5 tabular-nums" :class="getPnlColorClass(report.overview.totalReturnTwd)">
             ({{ formatPercent(report.overview.totalReturnRate) }})
-          </span>
-        </div>
-
-        <div class="bg-slate-50 rounded-xl p-3 border border-slate-100">
-          <span class="block text-xs text-slate-500 font-medium mb-1">年化報酬率 (XIRR)</span>
-          <span
-            class="text-base font-extrabold tabular-nums"
-            :class="report.overview.xirr !== null ? getPnlColorClass(report.overview.xirr) : 'text-slate-500'"
-            :title="report.overview.xirr === null ? '投資期間未滿 1 年，不予年化外推' : undefined"
-          >
-            {{ report.overview.xirr !== null ? formatPercent(report.overview.xirr) : 'N/A' }}
-          </span>
-          <span class="block text-[11px] text-slate-400 mt-0.5 tabular-nums">
-            持倉市值 NT$ {{ formatTwd(report.overview.totalMarketValueTwd) }}
           </span>
         </div>
       </div>
@@ -964,20 +953,10 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- ==================== 卡片 2：日線走勢與最大回撤 ==================== -->
+    <!-- ==================== 卡片 2：日線走勢 ==================== -->
     <div class="bg-white rounded-2xl p-5 shadow-sm border border-slate-100 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <h3 class="text-base font-bold text-slate-800">資產走勢與最大回撤</h3>
-        <div
-          v-if="report"
-          class="text-[11px] px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-100 text-amber-800 font-medium tabular-nums"
-        >
-          最大回撤：NT$ {{ formatTwd(report.dailySeries.maxDrawdownAmountTwd) }}
-          ({{ formatPercent(report.dailySeries.maxDrawdownRate, false) }})
-          <span v-if="report.dailySeries.peakDate && report.dailySeries.troughDate">
-            · {{ report.dailySeries.peakDate }} → {{ report.dailySeries.troughDate }}
-          </span>
-        </div>
+        <h3 class="text-base font-bold text-slate-800">資產走勢</h3>
       </div>
 
       <div class="h-64 relative flex items-center justify-center">
@@ -1255,7 +1234,7 @@ onUnmounted(() => {
             class="p-3 bg-white border-t border-slate-200 space-y-2 text-xs"
             :data-testid="`ranking-lots-${row.symbol}`"
           >
-            <div class="font-semibold text-slate-700">未沖銷買進批次明細 (Open Lots)</div>
+            <div class="font-semibold text-slate-700">未賣出持倉明細</div>
             <div v-if="row.openLots.length === 0" class="text-slate-400">
               目前已全數清倉，無未沖銷批次
             </div>

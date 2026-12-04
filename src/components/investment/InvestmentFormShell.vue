@@ -76,7 +76,7 @@ const tabs: ReadonlyArray<{ key: InvestmentFormTab; label: string }> = [
   { key: 'trade', label: '買賣交易' },
   { key: 'cash', label: '資金異動' },
   { key: 'dividend', label: '現金配息' },
-  { key: 'corporate_action', label: '公司行動' },
+  { key: 'corporate_action', label: '股票分割' },
 ];
 
 /** 當買入資金不足時，引導切換至資金異動頁籤並帶入帳戶 */

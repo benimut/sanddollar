@@ -484,7 +484,7 @@ async function handleSubmit(): Promise<void> {
 
       <div class="space-y-1">
         <label :for="`div-symbol-${uid}`" class="block text-xs font-semibold text-slate-700">
-          標的代號（選填）
+          代號（選填）
         </label>
         <div class="flex gap-1.5">
           <input
@@ -508,7 +508,7 @@ async function handleSubmit(): Promise<void> {
 
       <div class="space-y-1">
         <label :for="`div-asset-name-${uid}`" class="block text-xs font-semibold text-slate-700">
-          標的名稱（選填）
+          名稱（選填）
         </label>
         <input
           :id="`div-asset-name-${uid}`"
@@ -524,7 +524,7 @@ async function handleSubmit(): Promise<void> {
     <SelectModal
       :is-open="isSymbolModalOpen"
       title="選擇投資標的"
-      placeholder="搜尋標的代號或名稱..."
+      placeholder="搜尋代號或名稱..."
       :items="symbolModalItems"
       @select="handleSelectSymbolItem"
       @close="isSymbolModalOpen = false"
