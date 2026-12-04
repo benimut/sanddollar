@@ -8,12 +8,25 @@
  * 3. 依據前端設定頁選擇（模型、thinking_level、resolution）經白名單與相容性檢核後呼叫模型並回傳結構化 JSON 與效能遙測。
  * 4. 提供 GET /api/auth 檢查／完成 Cloudflare Access 認證；非 /api/* 路徑委派予 Workers Static Assets 託管 Vue SPA。
  * 5. 提供 POST /api/report-bug 端點，驗證錯誤回報請求並透過 GitHub REST API 自動建立 Issue。
+ * 6. 掛載 /api/market/* 公開市場行情快取 API 與每日 Cron 排程（委派予 worker/market/handlers）。
  */
+
+import { handleMarketRequest, runMarketCronSync } from './market/handlers';
+import {
+  extractAccessTeamDomainFromRequest,
+  verifyCloudflareAccessRequest,
+} from './auth/accessJwt';
 
 /** Cloudflare Worker 環境綁定與 Secret 介面 */
 interface Env {
   /** Workers Static Assets 靜態資源綁定 */
   ASSETS: Fetcher;
+  /** Cloudflare Access Application AUD（設定後於 /api/* 啟用完整 RS256 JWKS 驗簽） */
+  CF_ACCESS_AUD?: string;
+  /** Cloudflare Access Team Domain（選填；設定後強制核對 JWT iss） */
+  CF_ACCESS_TEAM_DOMAIN?: string;
+  /** 本機開發環境是否強制啟用 Access JWT 驗證（設為 'true' 啟用） */
+  ENFORCE_ACCESS_JWT?: string;
   /** 透過 Cloudflare Worker Secret 注入之 Gemini API 金鑰 */
   GEMINI_API_KEY?: string;
   /** 透過 Cloudflare Worker Secret 注入之 GitHub Fine-grained PAT（僅需 Issues 讀寫權限） */
@@ -22,6 +35,10 @@ interface Env {
   GITHUB_OWNER?: string;
   /** 目標 GitHub 倉庫名稱（預設為 sanddollar） */
   GITHUB_REPO?: string;
+  /** 透過 Cloudflare Worker Secret 注入之 Supabase 專案網址 */
+  SUPABASE_URL?: string;
+  /** 透過 Cloudflare Worker Secret 注入之 Supabase Service Role / Secret 金鑰 */
+  SUPABASE_SERVICE_ROLE_KEY?: string;
 }
 
 /** 支援之圖片 MIME 類型白名單 */
@@ -1030,38 +1047,6 @@ async function handleParseInvoice(request: Request, env: Env): Promise<Response>
 }
 
 /**
- * 從 Cloudflare Access 傳入之 Cf-Access-Jwt-Assertion 標頭動態解析帳號 Team Domain (iss)
- * 嚴格檢核網域格式為 https://<team-name>.cloudflareaccess.com，避免寫死網址或 Open Redirect。
- */
-function extractAccessTeamDomain(request: Request): string | null {
-  const jwt = request.headers.get('cf-access-jwt-assertion');
-  if (!jwt) return null;
-
-  const segments = jwt.split('.');
-  if (segments.length < 2 || !segments[1]) return null;
-
-  try {
-    const base64 = segments[1].replace(/-/g, '+').replace(/_/g, '/');
-    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
-    const binary = atob(padded);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    const payload = JSON.parse(new TextDecoder().decode(bytes)) as { iss?: unknown };
-    if (typeof payload.iss !== 'string') return null;
-
-    const candidate = payload.iss.trim().replace(/\/+$/, '');
-    if (/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/i.test(candidate)) {
-      return candidate.toLowerCase();
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-/**
  * 處理 AI 認證檢查、動態登出與登入導回端點 (GET /api/auth)
  * 由於位於受 Cloudflare Access 保護之 /api/* 路徑下：
  * - ?check=1：能到達 Worker 即代表已通過 Access 認證，回傳 200 JSON。
@@ -1084,29 +1069,30 @@ function handleAuthEndpoint(request: Request, url: URL): Response {
   const redirectTarget = new URL(safeReturnTo, url.origin).toString();
 
   if (url.searchParams.get('logout') === '1') {
-    const teamDomain = extractAccessTeamDomain(request);
+    const teamDomain = extractAccessTeamDomainFromRequest(request);
     const logoutTarget = teamDomain
       ? `${teamDomain}/cdn-cgi/access/logout?returnTo=${encodeURIComponent(redirectTarget)}`
       : redirectTarget;
 
-    const headers = new Headers({
-      Location: logoutTarget,
-      'Cache-Control': 'no-store',
+    const response = new Response(null, {
+      status: 302,
+      headers: {
+        Location: logoutTarget,
+        'Cache-Control': 'no-store',
+      },
     });
     // 立即刪除本站之 Access App Cookie（不影響瀏覽器 IndexedDB 本機記帳資料）
-    headers.append(
+    // 於 Response 建立後附加 Set-Cookie，確保跨執行期（Workers / happy-dom）皆保留多筆標頭
+    response.headers.append(
       'Set-Cookie',
       'CF_Authorization=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; HttpOnly; SameSite=Lax'
     );
-    headers.append(
+    response.headers.append(
       'Set-Cookie',
       'CF_AppSession=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; HttpOnly; SameSite=Lax'
     );
 
-    return new Response(null, {
-      status: 302,
-      headers,
-    });
+    return response;
   }
 
   return new Response(null, {
@@ -1511,6 +1497,21 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
+    // 所有 /api/* 請求皆須先通過 Cloudflare Access JWT 縱深防禦（GET /api/auth?logout=1 例外以確保能清除 Cookie）
+    if (url.pathname.startsWith('/api/')) {
+      const isAuthLogout =
+        request.method === 'GET' &&
+        url.pathname === '/api/auth' &&
+        url.searchParams.get('logout') === '1';
+
+      if (!isAuthLogout) {
+        const authResult = await verifyCloudflareAccessRequest(request, env);
+        if (!authResult.ok) {
+          return jsonResponse({ error: authResult.error }, authResult.status);
+        }
+      }
+    }
+
     if (url.pathname === '/api/auth') {
       return handleAuthEndpoint(request, url);
     }
@@ -1523,10 +1524,25 @@ export default {
       return handleReportBug(request, env);
     }
 
+    if (url.pathname.startsWith('/api/market/')) {
+      return handleMarketRequest(request, env, url);
+    }
+
     if (url.pathname.startsWith('/api/')) {
       return jsonResponse({ error: '找不到對應的 API 路徑' }, 404);
     }
 
     return env.ASSETS.fetch(request);
+  },
+
+  /**
+   * Cloudflare Worker Cron 排程進入點（定時同步台股、美股、基金與匯率快取）
+   */
+  async scheduled(
+    controller: ScheduledController,
+    env: Env,
+    ctx: ExecutionContext
+  ): Promise<void> {
+    ctx.waitUntil(runMarketCronSync(controller.cron, env));
   },
 };
