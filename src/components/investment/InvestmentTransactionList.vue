@@ -462,7 +462,7 @@ async function handleConfirmDelete(): Promise<void> {
     <div class="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs space-y-3">
       <!-- 區間快選按鈕與自訂起訖日期 -->
       <div class="space-y-2">
-        <div class="flex flex-wrap items-center gap-1.5 text-xs">
+        <div role="group" aria-label="時間區間快選" class="flex flex-wrap items-center gap-1.5 text-xs">
           <button
             v-for="opt in QUICK_RANGE_OPTIONS"
             :key="opt.key"
@@ -536,7 +536,7 @@ async function handleConfirmDelete(): Promise<void> {
       </div>
 
       <!-- 事件類別膠囊 -->
-      <div class="flex flex-wrap gap-1.5">
+      <div role="group" aria-label="事件類別篩選" class="flex flex-wrap gap-1.5">
         <button
           v-for="cap in typeCapsules"
           :key="cap.value"
