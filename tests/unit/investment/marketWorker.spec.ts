@@ -1,7 +1,10 @@
+// @vitest-environment node
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   buildSupabaseAuthHeaders,
   createSupabaseClient,
+  maskSensitiveKey,
+  SupabaseClientError,
 } from '../../../worker/market/supabaseClient';
 import {
   fetchMarketQuote,
@@ -788,6 +791,70 @@ describe('投資市場資料 Worker 後端模組 (PR 5a 行為驗證)', () => {
       expect(recordedUrls[0]).not.toContain('/rest/v1/rest/v1/');
       expect(recordedUrls[0].toLowerCase()).not.toContain('/rest/v1/rest/v1/');
     });
+
+    it('PostgREST in.(...) 過濾器應先跳脫反斜線再跳脫雙引號，避免結尾反斜線破壞引號邊界', async () => {
+      const recordedUrls: string[] = [];
+      const mockFetcher: typeof fetch = vi.fn(async (input) => {
+        const reqUrl =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+        recordedUrls.push(reqUrl);
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      });
+
+      const client = createSupabaseClient({
+        url: TEST_SUPABASE_URL,
+        serviceRoleKey: SAMPLE_SECRET_KEY,
+        fetcher: mockFetcher,
+      });
+
+      await client.getTrackedAssets({ symbols: ['FOO\\', 'BAR"BAZ'] });
+
+      expect(recordedUrls).toHaveLength(1);
+      const parsed = new URL(recordedUrls[0]);
+      expect(parsed.searchParams.get('symbol')).toBe('in.("FOO\\\\","BAR\\"BAZ")');
+    });
+
+    it('maskSensitiveKey 應同時遮罩 SUPABASE_URL 與 Secret 金鑰', () => {
+      const syntheticSupabaseUrl = 'https://xyzprojectref.supabase.co';
+      const syntheticSecret = 'sb_secret_abc';
+      const rawMessage = `Error at ${syntheticSupabaseUrl}/rest/v1/market_tracked_assets key=${syntheticSecret}`;
+
+      const masked = maskSensitiveKey(rawMessage, syntheticSecret, syntheticSupabaseUrl);
+
+      expect(masked).not.toContain('xyzprojectref');
+      expect(masked).not.toContain('supabase.co');
+      expect(masked).not.toContain(syntheticSecret);
+      expect(masked).toBe(
+        'Error at [REDACTED_SUPABASE_URL]/rest/v1/market_tracked_assets key=[REDACTED]'
+      );
+    });
+
+    it('patchTrackedAsset 資料層代碼驗證：傳入含逗號或運算子的非法 symbol 應於 fetch 前拋出 400 SupabaseClientError', async () => {
+      const mockFetcher = vi.fn(async () => new Response('Should not fetch', { status: 200 }));
+      const client = createSupabaseClient({
+        url: TEST_SUPABASE_URL,
+        serviceRoleKey: SAMPLE_SECRET_KEY,
+        fetcher: mockFetcher,
+      });
+
+      let caughtError: unknown;
+      try {
+        await client.patchTrackedAsset('2330,is_active.eq.true', { is_active: false });
+      } catch (err) {
+        caughtError = err;
+      }
+
+      expect(caughtError).toBeInstanceOf(SupabaseClientError);
+      expect((caughtError as SupabaseClientError).status).toBe(400);
+      expect(mockFetcher).not.toHaveBeenCalled();
+    });
   });
 
   describe('2. 外部報價與匯率 Providers 降級機制 (providers.ts)', () => {
@@ -1343,13 +1410,13 @@ describe('投資市場資料 Worker 後端模組 (PR 5a 行為驗證)', () => {
 
       // PATCH 不存在的標的應回 404
       const notFoundRes = await handleMarketRequest(
-        new Request('https://example.com/api/market/tracked/NOT_EXIST', {
+        new Request('https://example.com/api/market/tracked/NONEXIST99', {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ isActive: false }),
         }),
         env,
-        new URL('https://example.com/api/market/tracked/NOT_EXIST'),
+        new URL('https://example.com/api/market/tracked/NONEXIST99'),
         { fetcher: harness.fetcher }
       );
       expect(notFoundRes.status).toBe(404);
@@ -1576,6 +1643,596 @@ describe('投資市場資料 Worker 後端模組 (PR 5a 行為驗證)', () => {
       expect(savedSymbols.has('TSLA')).toBe(false);
       expect(savedSymbols.has('MSFT')).toBe(false);
     });
+
+    it('查詢與路徑參數白名單驗證：不合法代碼、曆法日期或時間參數應直接回傳 400 且零 Supabase 請求', async () => {
+      const harness = createMockFetchHarness({
+        trackedAssets: [],
+        dailyPrices: [],
+        dailyFx: [],
+      });
+      const env = {
+        SUPABASE_URL: TEST_SUPABASE_URL,
+        SUPABASE_SERVICE_ROLE_KEY: SAMPLE_SECRET_KEY,
+      };
+
+      // 1. PATCH /api/market/tracked/:symbol 含逗號與 PostgREST 運算子注入
+      const badPatchUrl = 'https://example.com/api/market/tracked/2330,is_active.eq.true';
+      const badPatchRes = await handleMarketRequest(
+        new Request(badPatchUrl, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ isActive: false }),
+        }),
+        env,
+        new URL(badPatchUrl),
+        { fetcher: harness.fetcher }
+      );
+      expect(badPatchRes.status).toBe(400);
+      expect(harness.supabaseCalls).toHaveLength(0);
+
+      // 2. POST /api/market/history 非合法曆法日期、注入字串、不合法 symbol 或 currency
+      const invalidHistoryPayloads = [
+        { symbols: ['2330'], currencies: ['USD'], startDate: '2026-02-30', endDate: '2026-03-01' },
+        {
+          symbols: ['2330'],
+          currencies: ['USD'],
+          startDate: '2026-01-01,or(...)',
+          endDate: '2026-03-01',
+        },
+        {
+          symbols: ['2330,or(...)'],
+          currencies: ['USD'],
+          startDate: '2026-01-01',
+          endDate: '2026-03-01',
+        },
+        { symbols: ['2330'], currencies: ['US1'], startDate: '2026-01-01', endDate: '2026-03-01' },
+      ];
+
+      for (const payload of invalidHistoryPayloads) {
+        const res = await handleMarketRequest(
+          new Request('https://example.com/api/market/history', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          }),
+          env,
+          new URL('https://example.com/api/market/history'),
+          { fetcher: harness.fetcher }
+        );
+        expect(res.status).toBe(400);
+      }
+      expect(harness.supabaseCalls).toHaveLength(0);
+
+      // 3. GET /api/market/backup 非嚴格 ISO 8601 或夾帶尾隨字元
+      for (const badBackupQuery of [
+        '?sincePrices=2026-01-01%20foo,bar',
+        '?sinceTracked=not-a-date',
+      ]) {
+        const urlStr = `https://example.com/api/market/backup${badBackupQuery}`;
+        const res = await handleMarketRequest(
+          new Request(urlStr, { method: 'GET' }),
+          env,
+          new URL(urlStr),
+          { fetcher: harness.fetcher }
+        );
+        expect(res.status).toBe(400);
+      }
+      expect(harness.supabaseCalls).toHaveLength(0);
+
+      // 4. GET /api/market/backup 合法含時區偏移之 ISO 8601 應正規化為標準 .toISOString() 後再送入 gt.
+      const validBackupUrl = `https://example.com/api/market/backup?sincePrices=${encodeURIComponent(
+        '2026-12-01T07:00:00+08:00'
+      )}`;
+      const okBackupRes = await handleMarketRequest(
+        new Request(validBackupUrl, { method: 'GET' }),
+        env,
+        new URL(validBackupUrl),
+        { fetcher: harness.fetcher }
+      );
+      expect(okBackupRes.status).toBe(200);
+
+      const priceQueryCall = harness.supabaseCalls.find((call) =>
+        call.url.includes('/rest/v1/market_daily_prices')
+      );
+      expect(priceQueryCall).toBeDefined();
+      const priceQueryParams = new URL(priceQueryCall!.url).searchParams;
+      expect(priceQueryParams.get('updated_at')).toBe('gt.2026-11-30T23:00:00.000Z');
+    });
+
+    it('5xx 錯誤收斂：Supabase 錯誤回應或網路例外夾帶專案網址、資料表細節與 Secret 時僅回傳通用安全錯誤摘要', async () => {
+      const syntheticSupabaseUrl = 'https://xyzprojectref.supabase.co';
+      const syntheticEnv = {
+        SUPABASE_URL: syntheticSupabaseUrl,
+        SUPABASE_SERVICE_ROLE_KEY: SAMPLE_SECRET_KEY,
+      };
+
+      // 情境 A：Supabase 回傳 HTTP 500 夾帶內部 URL、資料表／欄位細節與 Secret
+      const http500Fetcher: typeof fetch = vi.fn(async () => {
+        return new Response(
+          JSON.stringify({
+            message: `Error at ${syntheticSupabaseUrl}/rest/v1/market_tracked_assets column "provider_hint" of relation "market_tracked_assets" failed with key=${SAMPLE_SECRET_KEY}`,
+          }),
+          { status: 500, headers: { 'Content-Type': 'application/json' } }
+        );
+      });
+
+      const resA = await handleMarketRequest(
+        new Request('https://example.com/api/market/tracked', { method: 'GET' }),
+        syntheticEnv,
+        new URL('https://example.com/api/market/tracked'),
+        { fetcher: http500Fetcher, today: '2026-12-01' }
+      );
+      expect([500, 502]).toContain(resA.status);
+      const jsonA = (await resA.json()) as { error?: string };
+      expect(typeof jsonA.error).toBe('string');
+      expect(jsonA.error!.length).toBeGreaterThan(0);
+      expect(jsonA.error).not.toContain('xyzprojectref');
+      expect(jsonA.error).not.toContain('supabase.co');
+      expect(jsonA.error).not.toContain('sb_secret');
+      expect(jsonA.error).not.toContain('market_tracked_assets');
+      expect(jsonA.error).not.toContain('provider_hint');
+
+      // 情境 B：fetch 拋出含 SUPABASE_URL 與 Secret 的網路例外
+      const networkErrorFetcher: typeof fetch = vi.fn(async () => {
+        throw new Error(
+          `Network connect failed to ${syntheticSupabaseUrl}/rest/v1/market_tracked_assets using ${SAMPLE_SECRET_KEY}`
+        );
+      });
+
+      const resB = await handleMarketRequest(
+        new Request('https://example.com/api/market/tracked', { method: 'GET' }),
+        syntheticEnv,
+        new URL('https://example.com/api/market/tracked'),
+        { fetcher: networkErrorFetcher, today: '2026-12-01' }
+      );
+      expect([500, 502]).toContain(resB.status);
+      const jsonB = (await resB.json()) as { error?: string };
+      expect(typeof jsonB.error).toBe('string');
+      expect(jsonB.error!.length).toBeGreaterThan(0);
+      expect(jsonB.error).not.toContain('xyzprojectref');
+      expect(jsonB.error).not.toContain('supabase.co');
+      expect(jsonB.error).not.toContain('sb_secret');
+      expect(jsonB.error).not.toContain('market_tracked_assets');
+    });
+
+    it('請求本文體積上限 32 KB：Content-Length 或實際 UTF-8 位元組超過 32768 時應回傳 413 且零 Supabase 請求', async () => {
+      const harness = createMockFetchHarness({
+        trackedAssets: [
+          {
+            symbol: '2330',
+            asset_name: '台積電',
+            asset_type: 'tw_stock',
+            currency: 'TWD',
+            provider_hint: 'auto',
+            last_source: 'TWSE',
+            is_active: true,
+            last_fetched_date: '2026-12-01',
+            last_error: null,
+            updated_at: '2026-12-01T07:00:00Z',
+          },
+        ],
+      });
+      const env = {
+        SUPABASE_URL: TEST_SUPABASE_URL,
+        SUPABASE_SERVICE_ROLE_KEY: SAMPLE_SECRET_KEY,
+      };
+
+      const endpoints: Array<{ url: string; method: 'POST' | 'PATCH' }> = [
+        { url: 'https://example.com/api/market/quotes', method: 'POST' },
+        { url: 'https://example.com/api/market/history', method: 'POST' },
+        { url: 'https://example.com/api/market/tracked/2330', method: 'PATCH' },
+      ];
+
+      // (a) 攜帶超過 32 * 1024 之 Content-Length 標頭
+      for (const endpoint of endpoints) {
+        const res = await handleMarketRequest(
+          new Request(endpoint.url, {
+            method: endpoint.method,
+            headers: {
+              'Content-Type': 'application/json',
+              'Content-Length': String(32 * 1024 + 1),
+            },
+            body: JSON.stringify({}),
+          }),
+          env,
+          new URL(endpoint.url),
+          { fetcher: harness.fetcher }
+        );
+        expect(res.status).toBe(413);
+      }
+      expect(harness.supabaseCalls).toHaveLength(0);
+
+      // (b) 不帶 Content-Length，但含多位元組中文字之實際本文超過 32 * 1024 bytes（12000 字 * 3 bytes > 32768）
+      const oversizedMultibyteBody = JSON.stringify({ padding: '測'.repeat(12000) });
+      expect(new TextEncoder().encode(oversizedMultibyteBody).byteLength).toBeGreaterThan(32 * 1024);
+
+      for (const endpoint of endpoints) {
+        const res = await handleMarketRequest(
+          new Request(endpoint.url, {
+            method: endpoint.method,
+            headers: { 'Content-Type': 'application/json' },
+            body: oversizedMultibyteBody,
+          }),
+          env,
+          new URL(endpoint.url),
+          { fetcher: harness.fetcher }
+        );
+        expect(res.status).toBe(413);
+      }
+      expect(harness.supabaseCalls).toHaveLength(0);
+    });
+
+    it('標的／幣別白名單與單次數量上限：拒絕非法 symbol／currency 寫入與外呼，超過 50 檔或 15 幣別回傳 400', async () => {
+      const env = {
+        SUPABASE_URL: TEST_SUPABASE_URL,
+        SUPABASE_SERVICE_ROLE_KEY: SAMPLE_SECRET_KEY,
+      };
+
+      // 1. POST /api/market/quotes 傳入不合法 symbol 與 currency 時，不寫入 market_tracked_assets 亦不發起外部請求
+      const invalidHarness = createMockFetchHarness({
+        externalHandler: buildStandardExternalHandler(),
+      });
+      const invalidRes = await handleMarketRequest(
+        new Request('https://example.com/api/market/quotes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            assets: [
+              { symbol: '../etc', assetType: 'us_stock', currency: 'USD' },
+              { symbol: 'INVALID SYMBOL!', assetType: 'us_stock', currency: 'USD' },
+              { symbol: 'AAPL', assetType: 'us_stock', currency: 'US1' },
+              { symbol: 'MSFT', assetType: 'us_stock', currency: 'USD;drop' },
+            ],
+            currencies: ['US1', 'USD;drop'],
+          }),
+        }),
+        env,
+        new URL('https://example.com/api/market/quotes'),
+        { fetcher: invalidHarness.fetcher, today: '2026-12-01' }
+      );
+      expect([200, 400]).toContain(invalidRes.status);
+      expect(invalidHarness.trackedAssets).toHaveLength(0);
+      expect(invalidHarness.externalCalls).toHaveLength(0);
+
+      // 2. POST /api/market/quotes 去重後超過 50 檔（51 檔）或超過 15 種外幣（16 種）回傳 400 且零請求
+      const fiftyOneAssets = Array.from({ length: 51 }, (_, i) => ({
+        symbol: `SYM${String(i + 1).padStart(2, '0')}`,
+        assetType: 'us_stock',
+        currency: 'USD',
+      }));
+      const sixteenCurrencies = [
+        'USD',
+        'EUR',
+        'JPY',
+        'GBP',
+        'AUD',
+        'CAD',
+        'CHF',
+        'CNY',
+        'HKD',
+        'SGD',
+        'KRW',
+        'NZD',
+        'SEK',
+        'NOK',
+        'MXN',
+        'ZAR',
+      ];
+
+      for (const body of [
+        { assets: fiftyOneAssets, currencies: ['USD'] },
+        { assets: [{ symbol: 'AAPL', assetType: 'us_stock', currency: 'USD' }], currencies: sixteenCurrencies },
+      ]) {
+        const limitHarness = createMockFetchHarness({
+          externalHandler: buildStandardExternalHandler(),
+        });
+        const res = await handleMarketRequest(
+          new Request('https://example.com/api/market/quotes', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          }),
+          env,
+          new URL('https://example.com/api/market/quotes'),
+          { fetcher: limitHarness.fetcher, today: '2026-12-01' }
+        );
+        expect(res.status).toBe(400);
+        expect(limitHarness.supabaseCalls).toHaveLength(0);
+        expect(limitHarness.externalCalls).toHaveLength(0);
+      }
+
+      // 3. POST /api/market/history 去重後 symbols > 50 或 currencies > 15 回傳 400 且零 Supabase 請求
+      const fiftyOneSymbols = fiftyOneAssets.map((a) => a.symbol);
+      for (const body of [
+        { symbols: fiftyOneSymbols, currencies: ['USD'], startDate: '2026-11-01', endDate: '2026-12-01' },
+        { symbols: ['2330'], currencies: sixteenCurrencies, startDate: '2026-11-01', endDate: '2026-12-01' },
+      ]) {
+        const historyLimitHarness = createMockFetchHarness();
+        const res = await handleMarketRequest(
+          new Request('https://example.com/api/market/history', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          }),
+          env,
+          new URL('https://example.com/api/market/history'),
+          { fetcher: historyLimitHarness.fetcher, today: '2026-12-01' }
+        );
+        expect(res.status).toBe(400);
+        expect(historyLimitHarness.supabaseCalls).toHaveLength(0);
+      }
+    });
+
+    it('去識別化 asset_name：POST /api/market/quotes 不得將使用者自訂名稱寫入 Supabase，僅可回填上游公開名稱', async () => {
+      const harness = createMockFetchHarness({
+        externalHandler: buildStandardExternalHandler(),
+      });
+      const env = {
+        SUPABASE_URL: TEST_SUPABASE_URL,
+        SUPABASE_SERVICE_ROLE_KEY: SAMPLE_SECRET_KEY,
+      };
+
+      const res = await handleMarketRequest(
+        new Request('https://example.com/api/market/quotes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            assets: [
+              {
+                symbol: '2330',
+                assetName: '王小明私房股-台積',
+                assetType: 'tw_stock',
+                currency: 'TWD',
+              },
+              {
+                symbol: 'AAPL',
+                assetName: '私房蘋果備註',
+                assetType: 'us_stock',
+                currency: 'USD',
+              },
+            ],
+            currencies: [],
+          }),
+        }),
+        env,
+        new URL('https://example.com/api/market/quotes'),
+        { fetcher: harness.fetcher, today: '2026-12-01' }
+      );
+
+      expect(res.status).toBe(200);
+
+      // 檢查所有寫入 market_tracked_assets 的 POST/PATCH 請求皆不含自訂名稱
+      const trackedWriteCalls = harness.supabaseCalls.filter(
+        (call) =>
+          call.url.includes('/rest/v1/market_tracked_assets') &&
+          (call.method === 'POST' || call.method === 'PATCH')
+      );
+      expect(trackedWriteCalls.length).toBeGreaterThan(0);
+      for (const call of trackedWriteCalls) {
+        expect(call.bodyText).not.toContain('王小明私房股');
+        expect(call.bodyText).not.toContain('私房蘋果');
+      }
+
+      // 首次寫入（POST upsert）時，asset_name 必須為空字串 ''
+      const initialUpsertCall = trackedWriteCalls.find((call) => call.method === 'POST');
+      expect(initialUpsertCall).toBeDefined();
+      const initialRows = JSON.parse(initialUpsertCall!.bodyText) as Array<{
+        symbol: string;
+        asset_name: string;
+      }>;
+      for (const row of initialRows) {
+        expect(row.asset_name).toBe('');
+      }
+
+      // 檢查最終持久化狀態：2330 僅回填公開名稱「台積電」（或空字串），AAPL 無公開名稱維持 ''
+      const twRow = harness.trackedAssets.find((r) => r.symbol === '2330');
+      const usRow = harness.trackedAssets.find((r) => r.symbol === 'AAPL');
+      expect(twRow).toBeDefined();
+      expect(twRow!.asset_name).not.toContain('王小明私房股');
+      expect(['', '台積電']).toContain(twRow!.asset_name);
+      expect(usRow).toBeDefined();
+      expect(usRow!.asset_name).toBe('');
+    });
+
+    it('User-Agent 去指紋化：所有外部報價請求之 User-Agent 標頭不得包含 sanddollar 字樣', async () => {
+      const harness = createMockFetchHarness({
+        externalHandler: buildStandardExternalHandler(),
+      });
+      const env = {
+        SUPABASE_URL: TEST_SUPABASE_URL,
+        SUPABASE_SERVICE_ROLE_KEY: SAMPLE_SECRET_KEY,
+      };
+
+      const res = await handleMarketRequest(
+        new Request('https://example.com/api/market/quotes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            assets: [
+              { symbol: '2330', assetType: 'tw_stock', currency: 'TWD' },
+              { symbol: 'AAPL', assetType: 'us_stock', currency: 'USD' },
+            ],
+            currencies: ['USD'],
+          }),
+        }),
+        env,
+        new URL('https://example.com/api/market/quotes'),
+        { fetcher: harness.fetcher, today: '2026-12-01' }
+      );
+      expect(res.status).toBe(200);
+      expect(harness.externalCalls.length).toBeGreaterThan(0);
+
+      for (const call of harness.externalCalls) {
+        const ua = Object.entries(call.headers).find(
+          ([k]) => k.toLowerCase() === 'user-agent'
+        )?.[1];
+        if (ua !== undefined) {
+          expect(ua.toLowerCase()).not.toContain('sanddollar');
+        }
+      }
+    });
+
+    it('Market API JSON 回應（quotes / tracked）應包含 X-Content-Type-Options: nosniff', async () => {
+      const harness = createMockFetchHarness({
+        trackedAssets: [],
+        externalHandler: buildStandardExternalHandler(),
+      });
+      const env = {
+        SUPABASE_URL: TEST_SUPABASE_URL,
+        SUPABASE_SERVICE_ROLE_KEY: SAMPLE_SECRET_KEY,
+      };
+
+      const trackedRes = await handleMarketRequest(
+        new Request('https://example.com/api/market/tracked', { method: 'GET' }),
+        env,
+        new URL('https://example.com/api/market/tracked'),
+        { fetcher: harness.fetcher }
+      );
+      expect(trackedRes.status).toBe(200);
+      expect(trackedRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+      const quotesRes = await handleMarketRequest(
+        new Request('https://example.com/api/market/quotes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            assets: [{ symbol: '2330', assetType: 'tw_stock', currency: 'TWD' }],
+            currencies: [],
+          }),
+        }),
+        env,
+        new URL('https://example.com/api/market/quotes'),
+        { fetcher: harness.fetcher, today: '2026-12-01' }
+      );
+      expect(quotesRes.status).toBe(200);
+      expect(quotesRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    });
+
+    it('Cron 台股全市場批次查詢：15 檔上市／上櫃台股應透過 TWSE／TPEx 批次清單完成同步且外部請求 <= 4 次', async () => {
+      const twseSymbols = ['9101', '9102', '9103', '9104', '9105', '9106', '9107', '9108'];
+      const tpexSymbols = ['9201', '9202', '9203', '9204', '9205', '9206', '00951B'];
+      const allSymbols = [...twseSymbols, ...tpexSymbols];
+
+      const trackedAssets: MockTrackedAssetRow[] = allSymbols.map((symbol, idx) => ({
+        symbol,
+        asset_name: '',
+        asset_type: symbol.startsWith('00') ? 'tw_etf' : 'tw_stock',
+        currency: 'TWD',
+        provider_hint: 'auto',
+        last_source: '',
+        is_active: true,
+        last_fetched_date: null,
+        last_error: null,
+        updated_at: `2026-11-30T0${idx % 9}:00:00Z`,
+      }));
+
+      const harness = createMockFetchHarness({
+        trackedAssets,
+        externalHandler: (urlStr) => {
+          if (urlStr === 'https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL') {
+            return new Response(
+              JSON.stringify(
+                twseSymbols.map((code, i) => ({
+                  Code: code,
+                  Name: `測試上市${i + 1}`,
+                  ClosingPrice: String(100 + i),
+                  Date: '1151201',
+                }))
+              ),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          if (urlStr === 'https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes') {
+            return new Response(
+              JSON.stringify(
+                tpexSymbols.map((code, i) => ({
+                  SecuritiesCompanyCode: code,
+                  CompanyName: `測試上櫃${i + 1}`,
+                  Close: String(50 + i),
+                  Date: '1151201',
+                }))
+              ),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return new Response('Not found', { status: 404 });
+        },
+      });
+
+      await runMarketCronSync(
+        '0 7 * * 1-5',
+        { SUPABASE_URL: TEST_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY: SAMPLE_SECRET_KEY },
+        { fetcher: harness.fetcher, today: '2026-12-01' }
+      );
+
+      expect(harness.dailyPrices).toHaveLength(15);
+      for (const sym of allSymbols) {
+        expect(harness.dailyPrices.some((p) => p.symbol === sym)).toBe(true);
+      }
+      expect(harness.externalCalls.length).toBeLessThanOrEqual(4);
+    });
+
+    it('runMarketCronSync 子請求預算控制：35 檔台股全部寫入 dailyPrices，PATCH 追蹤狀態 <= 25 次且總 fetch <= 40 次', async () => {
+      const twseSymbols = Array.from({ length: 35 }, (_, idx) => `93${String(idx + 1).padStart(2, '0')}`);
+      const trackedAssets: MockTrackedAssetRow[] = twseSymbols.map((symbol, idx) => ({
+        symbol,
+        asset_name: '',
+        asset_type: 'tw_stock',
+        currency: 'TWD',
+        provider_hint: 'auto',
+        last_source: '',
+        is_active: true,
+        last_fetched_date: null,
+        last_error: null,
+        updated_at: `2026-11-30T00:${String(idx).padStart(2, '0')}:00Z`,
+      }));
+
+      const harness = createMockFetchHarness({
+        trackedAssets,
+        externalHandler: (urlStr) => {
+          if (urlStr === 'https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL') {
+            return new Response(
+              JSON.stringify(
+                twseSymbols.map((code, i) => ({
+                  Code: code,
+                  Name: `測試上市${i + 1}`,
+                  ClosingPrice: String(100 + i),
+                  Date: '1151201',
+                }))
+              ),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          if (urlStr === 'https://www.tpex.org.tw/openapi/v1/tpex_mainboard_quotes') {
+            return new Response(JSON.stringify([]), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return new Response('Not found', { status: 404 });
+        },
+      });
+
+      await runMarketCronSync(
+        '0 7 * * 1-5',
+        { SUPABASE_URL: TEST_SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY: SAMPLE_SECRET_KEY },
+        { fetcher: harness.fetcher, today: '2026-12-01' }
+      );
+
+      expect(harness.dailyPrices).toHaveLength(35);
+      for (const sym of twseSymbols) {
+        expect(harness.dailyPrices.some((p) => p.symbol === sym)).toBe(true);
+      }
+
+      const patchTrackedCalls = harness.supabaseCalls.filter(
+        (call) =>
+          call.method === 'PATCH' && call.url.includes('/rest/v1/market_tracked_assets')
+      );
+      expect(patchTrackedCalls.length).toBeLessThanOrEqual(25);
+
+      const totalFetchCalls = harness.supabaseCalls.length + harness.externalCalls.length;
+      expect(totalFetchCalls).toBeLessThanOrEqual(40);
+    });
   });
 
   describe('4. Worker 主入口整合路由與排程 (worker/index.ts)', () => {
@@ -1658,10 +2315,11 @@ describe('投資市場資料 Worker 後端模組 (PR 5a 行為驗證)', () => {
 
       expect(res.status).toBe(405);
       expect(res.headers.get('Cache-Control')).toBe('no-store');
+      expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
       expect(fetcher).not.toHaveBeenCalled();
     });
 
-    it('並行抓取 TWSE 與 TPEx 並去重（TWSE 優先）、推斷 tw_etf／tw_stock、剝離多餘欄位且標頭含 Cache-Control: public, max-age=3600', async () => {
+    it('並行抓取 TWSE 與 TPEx 並去重（TWSE 優先）、推斷 tw_etf／tw_stock、剝離多餘欄位且標頭含 Cache-Control: private, max-age=3600', async () => {
       const requestedUrls: string[] = [];
       const fetcher = vi.fn(async (input: RequestInfo | URL) => {
         const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -1724,7 +2382,8 @@ describe('投資市場資料 Worker 後端模組 (PR 5a 行為驗證)', () => {
       const res = await handleMarketRequest(req, {}, new URL(req.url), { fetcher });
 
       expect(res.status).toBe(200);
-      expect(res.headers.get('Cache-Control')).toBe('public, max-age=3600');
+      expect(res.headers.get('Cache-Control')).toBe('private, max-age=3600');
+      expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
       expect(requestedUrls).toContain(TWSE_OPENAPI_URL);
       expect(requestedUrls).toContain(TPEX_OPENAPI_URL);
 
@@ -1789,6 +2448,7 @@ describe('投資市場資料 Worker 後端模組 (PR 5a 行為驗證)', () => {
 
       expect(res.status).toBe(200);
       expect(res.headers.get('Cache-Control')).toBe('no-store');
+      expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
 
       const json = (await res.json()) as {
         items: Array<{ symbol: string; market: string }>;
@@ -1810,6 +2470,7 @@ describe('投資市場資料 Worker 後端模組 (PR 5a 行為驗證)', () => {
 
       expect(failRes.status).toBe(502);
       expect(failRes.headers.get('Cache-Control')).toBe('no-store');
+      expect(failRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
 
       // 情境 B：雙邊皆回傳空陣列 []
       const emptyFetcher = vi.fn(
@@ -1822,6 +2483,7 @@ describe('投資市場資料 Worker 後端模組 (PR 5a 行為驗證)', () => {
 
       expect(emptyRes.status).toBe(502);
       expect(emptyRes.headers.get('Cache-Control')).toBe('no-store');
+      expect(emptyRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
     });
   });
 

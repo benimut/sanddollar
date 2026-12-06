@@ -186,8 +186,12 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
 
   describe('1. verifyCloudflareAccessRequest 核心驗證模組 (worker/auth/accessJwt.ts)', () => {
     it('缺少 Cf-Access-Jwt-Assertion 標頭或標頭為空白時應回傳 401', async () => {
+      const fullEnv = {
+        CF_ACCESS_AUD: SYNTHETIC_AUD,
+        CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN,
+      };
       const missingReq = new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`);
-      const missingRes = await verifyCloudflareAccessRequest(missingReq, {});
+      const missingRes = await verifyCloudflareAccessRequest(missingReq, fullEnv);
       expect(missingRes.ok).toBe(false);
       if (!missingRes.ok) {
         expect(missingRes.status).toBe(401);
@@ -197,15 +201,70 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
       const blankReq = new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, {
         headers: { 'Cf-Access-Jwt-Assertion': '   ' },
       });
-      const blankRes = await verifyCloudflareAccessRequest(blankReq, {});
+      const blankRes = await verifyCloudflareAccessRequest(blankReq, fullEnv);
       expect(blankRes.ok).toBe(false);
       if (!blankRes.ok) {
         expect(blankRes.status).toBe(401);
       }
     });
 
-    describe('1.1 未設定 CF_ACCESS_AUD 時的結構與基本宣告檢查', () => {
-      it('JWT 結構非三段或無法解析 JSON 時應回傳 401', async () => {
+    describe('1.1 Fail-Closed 設定檢核（503）與完整設定下的基本格式／宣告檢查（401）', () => {
+      it('缺少 CF_ACCESS_AUD（或為空白／僅逗號）、缺少 CF_ACCESS_TEAM_DOMAIN 或格式不合法時應 Fail-Closed 回傳 503', async () => {
+        const keyMaterial = await generateSyntheticRs256Key('kid-fail-closed-01');
+        const { fetcher, calls } = createMockCertsFetcher(() => [keyMaterial.publicJwk]);
+
+        const unsignedValidFormatJwt = buildUnsignedJwt({
+          iss: SYNTHETIC_TEAM_DOMAIN,
+          exp: FIXED_NOW_SECONDS + 600,
+          email: SYNTHETIC_EMAIL,
+        });
+        const signedValidJwt = await signSyntheticAccessJwt({ key: keyMaterial });
+
+        const invalidEnvs = [
+          {},
+          { CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN },
+          { CF_ACCESS_AUD: '   ', CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN },
+          { CF_ACCESS_AUD: ' , , ', CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN },
+          { CF_ACCESS_AUD: SYNTHETIC_AUD },
+          { CF_ACCESS_AUD: SYNTHETIC_AUD, CF_ACCESS_TEAM_DOMAIN: '   ' },
+          { CF_ACCESS_AUD: SYNTHETIC_AUD, CF_ACCESS_TEAM_DOMAIN: 'invalid-domain' },
+          {
+            CF_ACCESS_AUD: SYNTHETIC_AUD,
+            CF_ACCESS_TEAM_DOMAIN: 'http://test-team.cloudflareaccess.com',
+          },
+          {
+            CF_ACCESS_AUD: SYNTHETIC_AUD,
+            CF_ACCESS_TEAM_DOMAIN: 'https://evil.example.com',
+          },
+          {
+            CF_ACCESS_AUD: SYNTHETIC_AUD,
+            CF_ACCESS_TEAM_DOMAIN: `${SYNTHETIC_TEAM_DOMAIN}/extra-path`,
+          },
+        ];
+
+        for (const env of invalidEnvs) {
+          for (const token of [unsignedValidFormatJwt, signedValidJwt]) {
+            const req = new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, {
+              headers: { 'Cf-Access-Jwt-Assertion': token },
+            });
+            const res = await verifyCloudflareAccessRequest(req, env, {
+              fetcher,
+              nowSeconds: () => FIXED_NOW_SECONDS,
+            });
+            expect(res).toMatchObject({ ok: false, status: 503 });
+            if (!res.ok) {
+              expect(res.error.length).toBeGreaterThan(0);
+            }
+          }
+        }
+        expect(calls).toHaveLength(0);
+      });
+
+      it('完整設定下，JWT 結構非三段或無法解析 JSON 時應回傳 401', async () => {
+        const fullEnv = {
+          CF_ACCESS_AUD: SYNTHETIC_AUD,
+          CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN,
+        };
         const malformedTokens = [
           'not-a-jwt',
           'only.two',
@@ -218,16 +277,18 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
           const req = new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, {
             headers: { 'Cf-Access-Jwt-Assertion': token },
           });
-          const res = await verifyCloudflareAccessRequest(
-            req,
-            {},
-            { nowSeconds: () => FIXED_NOW_SECONDS }
-          );
+          const res = await verifyCloudflareAccessRequest(req, fullEnv, {
+            nowSeconds: () => FIXED_NOW_SECONDS,
+          });
           expect(res).toMatchObject({ ok: false, status: 401 });
         }
       });
 
-      it('缺少 iss 或 iss 非合法 https://<team>.cloudflareaccess.com 格式時應回傳 401', async () => {
+      it('完整設定下，缺少 iss 或 iss 非合法 https://<team>.cloudflareaccess.com 格式時應回傳 401', async () => {
+        const fullEnv = {
+          CF_ACCESS_AUD: SYNTHETIC_AUD,
+          CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN,
+        };
         const invalidIssList = [
           undefined,
           '',
@@ -240,56 +301,38 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         for (const iss of invalidIssList) {
           const token = buildUnsignedJwt({
             ...(iss !== undefined ? { iss } : {}),
+            aud: [SYNTHETIC_AUD],
             exp: FIXED_NOW_SECONDS + 300,
             email: SYNTHETIC_EMAIL,
           });
           const req = new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, {
             headers: { 'Cf-Access-Jwt-Assertion': token },
           });
-          const res = await verifyCloudflareAccessRequest(
-            req,
-            {},
-            { nowSeconds: () => FIXED_NOW_SECONDS }
-          );
+          const res = await verifyCloudflareAccessRequest(req, fullEnv, {
+            nowSeconds: () => FIXED_NOW_SECONDS,
+          });
           expect(res).toMatchObject({ ok: false, status: 401 });
         }
       });
 
-      it('exp 已過期時應回傳 401', async () => {
+      it('完整設定下，exp 已過期時應回傳 401', async () => {
+        const fullEnv = {
+          CF_ACCESS_AUD: SYNTHETIC_AUD,
+          CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN,
+        };
         const expiredToken = buildUnsignedJwt({
           iss: SYNTHETIC_TEAM_DOMAIN,
+          aud: [SYNTHETIC_AUD],
           exp: FIXED_NOW_SECONDS - 1,
           email: SYNTHETIC_EMAIL,
         });
         const req = new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, {
           headers: { 'Cf-Access-Jwt-Assertion': expiredToken },
         });
-        const res = await verifyCloudflareAccessRequest(
-          req,
-          {},
-          { nowSeconds: () => FIXED_NOW_SECONDS }
-        );
+        const res = await verifyCloudflareAccessRequest(req, fullEnv, {
+          nowSeconds: () => FIXED_NOW_SECONDS,
+        });
         expect(res).toMatchObject({ ok: false, status: 401 });
-      });
-
-      it('格式正確、具合法 cloudflareaccess.com iss 且未過期之三段 JWT 應放行並回傳正規化 teamDomain', async () => {
-        const validToken = buildUnsignedJwt({
-          iss: 'HTTPS://Test-Team.CloudflareAccess.com/',
-          exp: FIXED_NOW_SECONDS + 600,
-          email: SYNTHETIC_EMAIL,
-        });
-        const req = new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, {
-          headers: { 'Cf-Access-Jwt-Assertion': validToken },
-        });
-        const res = await verifyCloudflareAccessRequest(
-          req,
-          {},
-          { nowSeconds: () => FIXED_NOW_SECONDS }
-        );
-        expect(res).toEqual({
-          ok: true,
-          teamDomain: SYNTHETIC_TEAM_DOMAIN,
-        });
       });
     });
 
@@ -324,11 +367,62 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         });
         const resB = await verifyCloudflareAccessRequest(
           reqB,
-          { CF_ACCESS_AUD: SYNTHETIC_AUD },
+          { CF_ACCESS_AUD: SYNTHETIC_AUD, CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN },
           { fetcher, nowSeconds: () => FIXED_NOW_SECONDS }
         );
         expect(resB).toEqual({ ok: true, teamDomain: SYNTHETIC_TEAM_DOMAIN });
         expect(calls).toEqual([`${SYNTHETIC_TEAM_DOMAIN}/cdn-cgi/access/certs`]);
+      });
+
+      it('支援逗號分隔多組 CF_ACCESS_AUD，字串或陣列任一命中即驗證通過，未授權則回傳 401', async () => {
+        const keyMaterial = await generateSyntheticRs256Key('kid-multi-aud-01');
+        const { fetcher } = createMockCertsFetcher(() => [keyMaterial.publicJwk]);
+        const multiAudEnv = {
+          CF_ACCESS_AUD: 'aud-prod-1, aud-preview-2',
+          CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN,
+        };
+
+        // 情境 A：aud 為單一字串且命中第一組
+        const jwtProd = await signSyntheticAccessJwt({
+          key: keyMaterial,
+          payloadOverrides: { aud: 'aud-prod-1' },
+        });
+        const resProd = await verifyCloudflareAccessRequest(
+          new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, {
+            headers: { 'Cf-Access-Jwt-Assertion': jwtProd },
+          }),
+          multiAudEnv,
+          { fetcher, nowSeconds: () => FIXED_NOW_SECONDS }
+        );
+        expect(resProd).toEqual({ ok: true, teamDomain: SYNTHETIC_TEAM_DOMAIN });
+
+        // 情境 B：aud 為字串陣列且包含第二組
+        const jwtPreview = await signSyntheticAccessJwt({
+          key: keyMaterial,
+          payloadOverrides: { aud: ['other', 'aud-preview-2'] },
+        });
+        const resPreview = await verifyCloudflareAccessRequest(
+          new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, {
+            headers: { 'Cf-Access-Jwt-Assertion': jwtPreview },
+          }),
+          multiAudEnv,
+          { fetcher, nowSeconds: () => FIXED_NOW_SECONDS }
+        );
+        expect(resPreview).toEqual({ ok: true, teamDomain: SYNTHETIC_TEAM_DOMAIN });
+
+        // 情境 C：攜帶未授權第三組 aud-unknown-3 應回傳 401
+        const jwtUnknown = await signSyntheticAccessJwt({
+          key: keyMaterial,
+          payloadOverrides: { aud: 'aud-unknown-3' },
+        });
+        const resUnknown = await verifyCloudflareAccessRequest(
+          new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, {
+            headers: { 'Cf-Access-Jwt-Assertion': jwtUnknown },
+          }),
+          multiAudEnv,
+          { fetcher, nowSeconds: () => FIXED_NOW_SECONDS }
+        );
+        expect(resUnknown).toMatchObject({ ok: false, status: 401 });
       });
 
       it('篡改 payload 後簽章失效，應回傳 401', async () => {
@@ -351,7 +445,7 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         });
         const res = await verifyCloudflareAccessRequest(
           req,
-          { CF_ACCESS_AUD: SYNTHETIC_AUD },
+          { CF_ACCESS_AUD: SYNTHETIC_AUD, CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN },
           { fetcher, nowSeconds: () => FIXED_NOW_SECONDS }
         );
         expect(res).toMatchObject({ ok: false, status: 401 });
@@ -371,7 +465,7 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         });
         const res = await verifyCloudflareAccessRequest(
           req,
-          { CF_ACCESS_AUD: SYNTHETIC_AUD },
+          { CF_ACCESS_AUD: SYNTHETIC_AUD, CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN },
           { fetcher, nowSeconds: () => FIXED_NOW_SECONDS }
         );
         expect(res).toMatchObject({ ok: false, status: 401 });
@@ -390,7 +484,7 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         });
         const res = await verifyCloudflareAccessRequest(
           req,
-          { CF_ACCESS_AUD: SYNTHETIC_AUD },
+          { CF_ACCESS_AUD: SYNTHETIC_AUD, CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN },
           { fetcher, nowSeconds: () => FIXED_NOW_SECONDS }
         );
         expect(res).toMatchObject({ ok: false, status: 401 });
@@ -409,7 +503,7 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         });
         const res = await verifyCloudflareAccessRequest(
           req,
-          { CF_ACCESS_AUD: SYNTHETIC_AUD },
+          { CF_ACCESS_AUD: SYNTHETIC_AUD, CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN },
           { fetcher, nowSeconds: () => FIXED_NOW_SECONDS }
         );
         expect(res).toMatchObject({ ok: false, status: 401 });
@@ -451,7 +545,7 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
           });
           const res = await verifyCloudflareAccessRequest(
             req,
-            { CF_ACCESS_AUD: SYNTHETIC_AUD },
+            { CF_ACCESS_AUD: SYNTHETIC_AUD, CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN },
             { fetcher, nowSeconds: () => FIXED_NOW_SECONDS }
           );
           expect(res).toMatchObject({ ok: false, status: 401 });
@@ -473,7 +567,7 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
           new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, {
             headers: { 'Cf-Access-Jwt-Assertion': jwt1 },
           }),
-          { CF_ACCESS_AUD: SYNTHETIC_AUD },
+          { CF_ACCESS_AUD: SYNTHETIC_AUD, CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN },
           { fetcher, nowSeconds: () => FIXED_NOW_SECONDS }
         );
         expect(res1).toEqual({ ok: true, teamDomain: SYNTHETIC_TEAM_DOMAIN });
@@ -484,7 +578,7 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
           new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, {
             headers: { 'Cf-Access-Jwt-Assertion': jwt1 },
           }),
-          { CF_ACCESS_AUD: SYNTHETIC_AUD },
+          { CF_ACCESS_AUD: SYNTHETIC_AUD, CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN },
           { fetcher, nowSeconds: () => FIXED_NOW_SECONDS }
         );
         expect(res1Cached).toEqual({ ok: true, teamDomain: SYNTHETIC_TEAM_DOMAIN });
@@ -496,7 +590,7 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
           new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, {
             headers: { 'Cf-Access-Jwt-Assertion': jwt2 },
           }),
-          { CF_ACCESS_AUD: SYNTHETIC_AUD },
+          { CF_ACCESS_AUD: SYNTHETIC_AUD, CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN },
           { fetcher, nowSeconds: () => FIXED_NOW_SECONDS }
         );
         expect(res2).toEqual({ ok: true, teamDomain: SYNTHETIC_TEAM_DOMAIN });
@@ -506,7 +600,7 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
   });
 
   describe('2. worker.fetch 主入口整合路由防護 (worker/index.ts)', () => {
-    it('本機請求（localhost / 127.0.0.1）未設定 ENFORCE_ACCESS_JWT=true 時應放行', async () => {
+    it('純本機請求（localhost / 127.0.0.1）未設定 CF_ACCESS_AUD / CF_ACCESS_TEAM_DOMAIN 且未設定 ENFORCE_ACCESS_JWT=true 時應放行', async () => {
       const env = createWorkerEnv();
 
       const authRes = await worker.fetch(new Request('http://localhost/api/auth?check=1'), env);
@@ -520,8 +614,43 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
       expect(marketRes.status).toBe(503);
     });
 
+    it('雲端環境已設定 CF_ACCESS_AUD 或 CF_ACCESS_TEAM_DOMAIN 時，即使為 localhost / 127.0.0.1 且未設 ENFORCE_ACCESS_JWT 仍停用本機豁免', async () => {
+      const fullEnv = createWorkerEnv({
+        CF_ACCESS_AUD: SYNTHETIC_AUD,
+        CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN,
+      });
+
+      for (const localUrl of [
+        'http://localhost/api/auth?check=1',
+        'http://127.0.0.1/api/market/tracked',
+      ]) {
+        const res = await worker.fetch(new Request(localUrl), fullEnv);
+        expect(res.status).toBe(401);
+        expect(res.headers.get('Cache-Control')).toContain('no-store');
+      }
+
+      const partialEnvs = [
+        createWorkerEnv({ CF_ACCESS_AUD: SYNTHETIC_AUD }),
+        createWorkerEnv({ CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN }),
+      ];
+      for (const partialEnv of partialEnvs) {
+        for (const localUrl of [
+          'http://localhost/api/auth?check=1',
+          'http://127.0.0.1/api/market/tracked',
+        ]) {
+          const res = await worker.fetch(new Request(localUrl), partialEnv);
+          expect(res.status).toBe(503);
+          expect(res.headers.get('Cache-Control')).toContain('no-store');
+        }
+      }
+    });
+
     it('本機請求若設定 ENFORCE_ACCESS_JWT=true 且缺少 JWT 標頭時應回傳 401', async () => {
-      const env = createWorkerEnv({ ENFORCE_ACCESS_JWT: 'true' });
+      const env = createWorkerEnv({
+        CF_ACCESS_AUD: SYNTHETIC_AUD,
+        CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN,
+        ENFORCE_ACCESS_JWT: 'true',
+      });
 
       const res = await worker.fetch(new Request('http://localhost/api/auth?check=1'), env);
       expect(res.status).toBe(401);
@@ -533,6 +662,8 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
 
     it('非本機 /api/* 請求缺少 Cf-Access-Jwt-Assertion 標頭時應一律回傳 401 與 Cache-Control: no-store', async () => {
       const env = createWorkerEnv({
+        CF_ACCESS_AUD: SYNTHETIC_AUD,
+        CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN,
         GEMINI_API_KEY: 'dummy-gemini-key',
         GITHUB_TOKEN: 'dummy-github-token',
       });
@@ -580,54 +711,194 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
       expect(setCookieHeader).toContain('CF_AppSession=;');
     });
 
-    it('非本機 GET /api/auth?logout=1 攜帶含合法 iss 的 JWT 時應清除 Cookie 並導向 teamDomain logout', async () => {
-      const env = createWorkerEnv();
+    it('非本機 GET /api/auth?logout=1 僅信任環境變數 CF_ACCESS_TEAM_DOMAIN，忽略未驗簽 JWT 中的 iss', async () => {
       const futureExp = Math.floor(Date.now() / 1000) + 600;
-      const token = buildUnsignedJwt({
+      const forgedOtherTeamJwt = buildUnsignedJwt({
+        iss: SYNTHETIC_OTHER_TEAM_DOMAIN,
+        exp: futureExp,
+        email: SYNTHETIC_EMAIL,
+      });
+      const claimedValidTeamJwt = buildUnsignedJwt({
         iss: SYNTHETIC_TEAM_DOMAIN,
         exp: futureExp,
         email: SYNTHETIC_EMAIL,
       });
 
-      const res = await worker.fetch(
+      // 情境 A：env.CF_ACCESS_TEAM_DOMAIN 已設定時，即使未帶 JWT 或帶有偽造 iss 之未驗簽 JWT，一律導向環境變數設定的 teamDomain logout
+      const envWithTeam = createWorkerEnv({
+        CF_ACCESS_AUD: SYNTHETIC_AUD,
+        CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN,
+      });
+      const expectedTeamLogoutLocation = `${SYNTHETIC_TEAM_DOMAIN}/cdn-cgi/access/logout?returnTo=${encodeURIComponent(`${SYNTHETIC_APP_ORIGIN}/settings`)}`;
+
+      for (const headers of [undefined, { 'Cf-Access-Jwt-Assertion': forgedOtherTeamJwt }]) {
+        const res = await worker.fetch(
+          new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?logout=1&returnTo=/settings`, {
+            method: 'GET',
+            ...(headers ? { headers } : {}),
+          }),
+          envWithTeam
+        );
+
+        expect(res.status).toBe(302);
+        expect(res.headers.get('Cache-Control')).toContain('no-store');
+        expect(res.headers.get('Location')).toBe(expectedTeamLogoutLocation);
+        const setCookieHeader = res.headers.get('Set-Cookie') ?? '';
+        expect(setCookieHeader).toContain('CF_Authorization=;');
+        expect(setCookieHeader).toContain('CF_AppSession=;');
+      }
+
+      // 情境 B：env.CF_ACCESS_TEAM_DOMAIN 未設定時，即使帶有含合法 teamDomain iss 的未驗簽 JWT 標頭，仍應忽略並導回站內
+      const envWithoutTeam = createWorkerEnv();
+      const resWithoutTeam = await worker.fetch(
         new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?logout=1&returnTo=/settings`, {
           method: 'GET',
-          headers: { 'Cf-Access-Jwt-Assertion': token },
+          headers: { 'Cf-Access-Jwt-Assertion': claimedValidTeamJwt },
         }),
-        env
+        envWithoutTeam
       );
 
-      expect(res.status).toBe(302);
-      expect(res.headers.get('Cache-Control')).toContain('no-store');
-      expect(res.headers.get('Location')).toBe(
-        `${SYNTHETIC_TEAM_DOMAIN}/cdn-cgi/access/logout?returnTo=${encodeURIComponent(`${SYNTHETIC_APP_ORIGIN}/settings`)}`
-      );
-      const setCookieHeader = res.headers.get('Set-Cookie') ?? '';
+      expect(resWithoutTeam.status).toBe(302);
+      expect(resWithoutTeam.headers.get('Cache-Control')).toContain('no-store');
+      expect(resWithoutTeam.headers.get('Location')).toBe(`${SYNTHETIC_APP_ORIGIN}/settings`);
+      const setCookieHeader = resWithoutTeam.headers.get('Set-Cookie') ?? '';
       expect(setCookieHeader).toContain('CF_Authorization=;');
       expect(setCookieHeader).toContain('CF_AppSession=;');
     });
 
-    it('非本機未設定 CF_ACCESS_AUD 時，格式正確且未過期之三段 JWT 應放行，無效或過期 JWT 應回 401', async () => {
-      const env = createWorkerEnv();
-      const nowSeconds = Math.floor(Date.now() / 1000);
+    it('GET /api/auth 應阻擋反斜線與跨網域 Open Redirect（涵蓋 logout=1 與有效 JWT 登入導回）', async () => {
+      const keyMaterial = await generateSyntheticRs256Key('kid-worker-redirect');
+      const { fetcher } = createMockCertsFetcher(() => [keyMaterial.publicJwk]);
+      vi.stubGlobal('fetch', fetcher);
 
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const validJwt = await signSyntheticAccessJwt({
+        key: keyMaterial,
+        nowSeconds,
+      });
+
+      const envWithTeam = createWorkerEnv({
+        CF_ACCESS_AUD: SYNTHETIC_AUD,
+        CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN,
+      });
+      const envWithoutTeam = createWorkerEnv();
+
+      const maliciousReturnToPayloads = [
+        '/\\evil.com',
+        '/%5Cevil.com',
+        '//evil.com',
+        'https://evil.com',
+      ];
+      const safeOriginRoot = `${SYNTHETIC_APP_ORIGIN}/`;
+      const expectedTeamLogoutRoot = `${SYNTHETIC_TEAM_DOMAIN}/cdn-cgi/access/logout?returnTo=${encodeURIComponent(safeOriginRoot)}`;
+
+      for (const payload of maliciousReturnToPayloads) {
+        // 1. logout=1（有設定 CF_ACCESS_TEAM_DOMAIN）
+        const logoutTeamRes = await worker.fetch(
+          new Request(
+            `${SYNTHETIC_APP_ORIGIN}/api/auth?logout=1&returnTo=${encodeURIComponent(payload)}`,
+            { method: 'GET' }
+          ),
+          envWithTeam
+        );
+        expect(logoutTeamRes.status).toBe(302);
+        const logoutTeamLoc = logoutTeamRes.headers.get('Location') ?? '';
+        expect(logoutTeamLoc).toBe(expectedTeamLogoutRoot);
+        expect(logoutTeamLoc).not.toContain('evil.com');
+
+        // 1b. logout=1（未編碼之原始 query 向量，覆蓋 /%5Cevil.com 等直接輸入）
+        const logoutRawTeamRes = await worker.fetch(
+          new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?logout=1&returnTo=${payload}`, {
+            method: 'GET',
+          }),
+          envWithTeam
+        );
+        expect(logoutRawTeamRes.status).toBe(302);
+        expect(logoutRawTeamRes.headers.get('Location')).toBe(expectedTeamLogoutRoot);
+
+        // 2. logout=1（未設定 CF_ACCESS_TEAM_DOMAIN，導回站內根路徑）
+        const logoutLocalRes = await worker.fetch(
+          new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?logout=1&returnTo=${payload}`, {
+            method: 'GET',
+          }),
+          envWithoutTeam
+        );
+        expect(logoutLocalRes.status).toBe(302);
+        expect(logoutLocalRes.headers.get('Location')).toBe(safeOriginRoot);
+
+        // 3. 一般登入導回（攜帶有效 RS256 JWT，不含 check=1 與 logout=1）
+        for (const queryReturnTo of [encodeURIComponent(payload), payload]) {
+          const authRedirectRes = await worker.fetch(
+            new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?returnTo=${queryReturnTo}`, {
+              method: 'GET',
+              headers: { 'Cf-Access-Jwt-Assertion': validJwt },
+            }),
+            envWithTeam
+          );
+          expect(authRedirectRes.status).toBe(302);
+          const authRedirectLoc = authRedirectRes.headers.get('Location') ?? '';
+          expect(authRedirectLoc).toBe(safeOriginRoot);
+          expect(authRedirectLoc).not.toContain('evil.com');
+        }
+      }
+    });
+
+    it('非本機缺少完整 Access 設定（缺 AUD／空白逗號、缺 TEAM_DOMAIN 或格式不合法）時應 Fail-Closed 回傳 503 與 no-store，即使攜帶看似合法 JWT 亦不可放行', async () => {
+      const keyMaterial = await generateSyntheticRs256Key('kid-worker-fail-closed');
+      const { fetcher } = createMockCertsFetcher(() => [keyMaterial.publicJwk]);
+      vi.stubGlobal('fetch', fetcher);
+
+      const nowSeconds = Math.floor(Date.now() / 1000);
       const validFormatJwt = buildUnsignedJwt({
         iss: SYNTHETIC_TEAM_DOMAIN,
         exp: nowSeconds + 600,
         email: SYNTHETIC_EMAIL,
       });
-      const okRes = await worker.fetch(
-        new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, {
-          method: 'GET',
-          headers: { 'Cf-Access-Jwt-Assertion': validFormatJwt },
+      const signedJwt = await signSyntheticAccessJwt({
+        key: keyMaterial,
+        nowSeconds,
+      });
+
+      const incompleteEnvs = [
+        createWorkerEnv(),
+        createWorkerEnv({ CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN }),
+        createWorkerEnv({
+          CF_ACCESS_AUD: ' ,  , ',
+          CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN,
         }),
-        env
-      );
-      expect(okRes.status).toBe(200);
-      expect(await okRes.json()).toEqual({ authenticated: true });
+        createWorkerEnv({ CF_ACCESS_AUD: SYNTHETIC_AUD }),
+        createWorkerEnv({
+          CF_ACCESS_AUD: SYNTHETIC_AUD,
+          CF_ACCESS_TEAM_DOMAIN: 'invalid-domain',
+        }),
+      ];
+
+      for (const env of incompleteEnvs) {
+        for (const token of [validFormatJwt, signedJwt]) {
+          const res = await worker.fetch(
+            new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, {
+              method: 'GET',
+              headers: { 'Cf-Access-Jwt-Assertion': token },
+            }),
+            env
+          );
+          expect(res.status).toBe(503);
+          expect(res.headers.get('Cache-Control')).toContain('no-store');
+          const body = (await res.json()) as { error?: string };
+          expect(typeof body.error).toBe('string');
+          expect(body.error!.length).toBeGreaterThan(0);
+        }
+      }
+
+      // 完整設定下，無效 iss 或過期 JWT 應回傳 401
+      const fullEnv = createWorkerEnv({
+        CF_ACCESS_AUD: SYNTHETIC_AUD,
+        CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN,
+      });
 
       const invalidIssJwt = buildUnsignedJwt({
         iss: 'https://evil.example.com',
+        aud: [SYNTHETIC_AUD],
         exp: nowSeconds + 600,
         email: SYNTHETIC_EMAIL,
       });
@@ -636,13 +907,14 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
           method: 'GET',
           headers: { 'Cf-Access-Jwt-Assertion': invalidIssJwt },
         }),
-        env
+        fullEnv
       );
       expect(badIssRes.status).toBe(401);
       expect(badIssRes.headers.get('Cache-Control')).toContain('no-store');
 
       const expiredJwt = buildUnsignedJwt({
         iss: SYNTHETIC_TEAM_DOMAIN,
+        aud: [SYNTHETIC_AUD],
         exp: nowSeconds - 60,
         email: SYNTHETIC_EMAIL,
       });
@@ -651,7 +923,7 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
           method: 'GET',
           headers: { 'Cf-Access-Jwt-Assertion': expiredJwt },
         }),
-        env
+        fullEnv
       );
       expect(expiredRes.status).toBe(401);
       expect(expiredRes.headers.get('Cache-Control')).toContain('no-store');
@@ -732,6 +1004,7 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
       const env = createWorkerEnv({
         ASSETS: { fetch: assetsFetchSpy } as unknown as Fetcher,
         CF_ACCESS_AUD: SYNTHETIC_AUD,
+        CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN,
         ENFORCE_ACCESS_JWT: 'true',
       });
 
@@ -739,6 +1012,159 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
       expect(res.status).toBe(200);
       expect(await res.text()).toContain('SPA Home');
       expect(assetsFetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('變形 API 路徑（多斜線、大小寫混合、裸 /api）應經正規化由 Access 閘門攔截，不可穿透至 env.ASSETS.fetch', async () => {
+      const keyMaterial = await generateSyntheticRs256Key('kid-worker-path-norm');
+      const { fetcher } = createMockCertsFetcher(() => [keyMaterial.publicJwk]);
+      vi.stubGlobal('fetch', fetcher);
+
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const validJwt = await signSyntheticAccessJwt({
+        key: keyMaterial,
+        nowSeconds,
+      });
+
+      const assetsFetchSpy = vi.fn(
+        async () =>
+          new Response('<!doctype html><html><body>SPA Home</body></html>', {
+            status: 200,
+            headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          })
+      );
+
+      const fullEnv = createWorkerEnv({
+        ASSETS: { fetch: assetsFetchSpy } as unknown as Fetcher,
+        CF_ACCESS_AUD: SYNTHETIC_AUD,
+        CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN,
+      });
+      const unconfiguredEnv = createWorkerEnv({
+        ASSETS: { fetch: assetsFetchSpy } as unknown as Fetcher,
+      });
+
+      const malformedApiPaths = [
+        '//api/parse-invoice',
+        '///api/market/tracked',
+        '/API/parse-invoice',
+        '/Api/auth?check=1',
+        '/api',
+      ];
+
+      // 1. 完整設定下未帶 JWT：皆應回傳 401，且絕不呼叫 ASSETS.fetch
+      for (const path of malformedApiPaths) {
+        const method = path.toLowerCase().includes('parse-invoice') ? 'POST' : 'GET';
+        const res = await worker.fetch(new Request(`${SYNTHETIC_APP_ORIGIN}${path}`, { method }), fullEnv);
+        expect(res.status).toBe(401);
+        expect(res.headers.get('Cache-Control')).toContain('no-store');
+      }
+      expect(assetsFetchSpy).not.toHaveBeenCalled();
+
+      // 2. 缺設定下未帶 JWT：皆應 Fail-Closed 回傳 503，且絕不呼叫 ASSETS.fetch
+      for (const path of malformedApiPaths) {
+        const method = path.toLowerCase().includes('parse-invoice') ? 'POST' : 'GET';
+        const res = await worker.fetch(
+          new Request(`${SYNTHETIC_APP_ORIGIN}${path}`, { method }),
+          unconfiguredEnv
+        );
+        expect(res.status).toBe(503);
+        expect(res.headers.get('Cache-Control')).toContain('no-store');
+      }
+      expect(assetsFetchSpy).not.toHaveBeenCalled();
+
+      // 3. 攜帶有效 RS256 JWT：//api/auth?check=1 應正規化並通過回 200；/API/parse-invoice 與裸 /api 應回傳 404 JSON
+      const multiSlashAuthRes = await worker.fetch(
+        new Request(`${SYNTHETIC_APP_ORIGIN}//api/auth?check=1`, {
+          method: 'GET',
+          headers: { 'Cf-Access-Jwt-Assertion': validJwt },
+        }),
+        fullEnv
+      );
+      expect(multiSlashAuthRes.status).toBe(200);
+      expect(await multiSlashAuthRes.json()).toEqual({ authenticated: true });
+
+      for (const notFoundRequest of [
+        new Request(`${SYNTHETIC_APP_ORIGIN}/API/parse-invoice`, {
+          method: 'POST',
+          headers: { 'Cf-Access-Jwt-Assertion': validJwt },
+        }),
+        new Request(`${SYNTHETIC_APP_ORIGIN}/api`, {
+          method: 'GET',
+          headers: { 'Cf-Access-Jwt-Assertion': validJwt },
+        }),
+      ]) {
+        const res = await worker.fetch(notFoundRequest, fullEnv);
+        expect(res.status).toBe(404);
+        const body = (await res.json()) as { error?: string };
+        expect(typeof body.error).toBe('string');
+        expect(body.error!.length).toBeGreaterThan(0);
+      }
+      expect(assetsFetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('Worker JSON 回應（200 與 401 / 404 / 503 錯誤）皆應包含 X-Content-Type-Options: nosniff 安全標頭', async () => {
+      const keyMaterial = await generateSyntheticRs256Key('kid-worker-nosniff');
+      const { fetcher } = createMockCertsFetcher(() => [keyMaterial.publicJwk]);
+      vi.stubGlobal('fetch', fetcher);
+
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const validJwt = await signSyntheticAccessJwt({
+        key: keyMaterial,
+        nowSeconds,
+      });
+
+      const fullEnv = createWorkerEnv({
+        CF_ACCESS_AUD: SYNTHETIC_AUD,
+        CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN,
+      });
+      const incompleteEnv = createWorkerEnv();
+
+      // 200 成功回應
+      const okRes = await worker.fetch(
+        new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, {
+          method: 'GET',
+          headers: { 'Cf-Access-Jwt-Assertion': validJwt },
+        }),
+        fullEnv
+      );
+      expect(okRes.status).toBe(200);
+      expect(okRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+      // 401 未授權回應
+      const unauthRes = await worker.fetch(
+        new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, { method: 'GET' }),
+        fullEnv
+      );
+      expect(unauthRes.status).toBe(401);
+      expect(unauthRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+      // 404 未知路由回應
+      const notFoundRes = await worker.fetch(
+        new Request(`${SYNTHETIC_APP_ORIGIN}/api/unknown-endpoint`, {
+          method: 'GET',
+          headers: { 'Cf-Access-Jwt-Assertion': validJwt },
+        }),
+        fullEnv
+      );
+      expect(notFoundRes.status).toBe(404);
+      expect(notFoundRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+      // 503 錯誤回應（Fail-Closed 設定缺失 & 後端依賴未設定）
+      const failClosedRes = await worker.fetch(
+        new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, { method: 'GET' }),
+        incompleteEnv
+      );
+      expect(failClosedRes.status).toBe(503);
+      expect(failClosedRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+      const serviceUnavailableRes = await worker.fetch(
+        new Request(`${SYNTHETIC_APP_ORIGIN}/api/market/tracked`, {
+          method: 'GET',
+          headers: { 'Cf-Access-Jwt-Assertion': validJwt },
+        }),
+        fullEnv
+      );
+      expect(serviceUnavailableRes.status).toBe(503);
+      expect(serviceUnavailableRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
     });
   });
 });

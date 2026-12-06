@@ -44,7 +44,9 @@ export function sanitizeDailySyncNote(note?: string): string | undefined {
   const cleaned = trimmed
     // 移除委託書號片段（例如「委託書號: X1234」、「委託書號：A001」）
     .replace(/委託書號\s*[:：]?\s*[A-Za-z0-9_-]+/gi, '')
-    // 移除連續 10～16 位疑似銀行帳號數字
+    // 移除「入帳帳號／帳戶／帳號」標籤連帶之連續 10～16 位銀行帳號數字
+    .replace(/(?:入帳帳號|銀行帳號|匯入帳號|帳號|帳戶)\s*[:：]?\s*\d{10,16}/gi, '')
+    // 移除其餘未帶標籤之連續 10～16 位疑似銀行帳號數字
     .replace(/(?<!\d)\d{10,16}(?!\d)/g, '')
     // 整理多餘空白與標點
     .replace(/\s{2,}/g, ' ')
@@ -276,7 +278,7 @@ export async function syncInvestmentEventToDaily(
             exchangeRate: event.amount > 0 ? twdAmount / event.amount : undefined,
           }
         : {}),
-      note: event.note,
+      note: sanitizeDailySyncNote(event.note),
       createdAt: now,
       updatedAt: now,
     };
@@ -303,7 +305,7 @@ export async function syncInvestmentEventToDaily(
       amount: netAmount,
       isForeign,
       ...(isForeign ? { currency: event.currency } : {}),
-      note: event.note,
+      note: sanitizeDailySyncNote(event.note),
       createdAt: now,
       updatedAt: now,
     };
@@ -405,7 +407,7 @@ export async function updateSyncedDailyRecord(
       ? { category: changes.category.trim() }
       : {}),
     ...(cleanSource ? { source: cleanSource } : {}),
-    ...(changes.note !== undefined ? { note: changes.note } : {}),
+    ...(changes.note !== undefined ? { note: sanitizeDailySyncNote(changes.note) } : {}),
   };
 
   await dailyDb.incomes.update(recordId, updatePayload);

@@ -3,8 +3,11 @@
 GEMINI.md
 
 # Local specifications and test reports
+docs/
 docs/spec/
 docs/test_report/
+*_plan.md
+*_spec.md
 
 # Dependencies
 node_modules/

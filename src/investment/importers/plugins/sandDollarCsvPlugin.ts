@@ -210,6 +210,13 @@ const DAILY_SYNC_TYPE_ALIAS_MAP: Record<string, 'expense' | 'income'> = {
 const SYNCABLE_EVENT_TYPES = new Set<InvestmentEventType>(['withdraw', 'deposit', 'dividend']);
 
 /**
+ * 僅查詢物件自身自有屬性，阻擋原型鏈屬性（例如 constructor、toString）誤判
+ */
+function lookupOwnRecord<T>(map: Record<string, T>, key: string): T | undefined {
+  return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+}
+
+/**
  * 依標準鍵名稱讀取對應欄位之修剪後字串
  */
 function readCell(
@@ -260,7 +267,7 @@ function parseSingleRow(
 
   const rawTypeCell = readCell(rawRow, columnIndexMap, 'type');
   const normalizedTypeToken = rawTypeCell.replace(/\s+/g, '').toLowerCase();
-  const typeAlias = TYPE_ALIAS_MAP[normalizedTypeToken];
+  const typeAlias = lookupOwnRecord(TYPE_ALIAS_MAP, normalizedTypeToken);
   if (!typeAlias) {
     errors.push(`不支援的事件類型：${rawTypeCell || '(空白)'}`);
   }
@@ -272,7 +279,7 @@ function parseSingleRow(
   const normalizedTradeKindToken = rawTradeKindCell.replace(/\s+/g, '').toLowerCase();
   let explicitTradeKind: InvestmentTradeKind | undefined;
   if (normalizedTradeKindToken) {
-    explicitTradeKind = TRADE_KIND_ALIAS_MAP[normalizedTradeKindToken];
+    explicitTradeKind = lookupOwnRecord(TRADE_KIND_ALIAS_MAP, normalizedTradeKindToken);
     if (!explicitTradeKind) {
       errors.push(`無效的 tradeKind「${rawTradeKindCell}」，僅支援 market 或 ipo`);
     } else if (isValidType && type !== 'buy') {
@@ -291,7 +298,7 @@ function parseSingleRow(
   const normalizedIncomeCategoryToken = rawIncomeCategoryCell.replace(/\s+/g, '').toLowerCase();
   let explicitIncomeCategory: InvestmentIncomeCategory | undefined;
   if (normalizedIncomeCategoryToken) {
-    explicitIncomeCategory = INCOME_CATEGORY_ALIAS_MAP[normalizedIncomeCategoryToken];
+    explicitIncomeCategory = lookupOwnRecord(INCOME_CATEGORY_ALIAS_MAP, normalizedIncomeCategoryToken);
     if (!explicitIncomeCategory) {
       errors.push(
         `無效的 incomeCategory「${rawIncomeCategoryCell}」，僅支援 dividend、securities_lending 或 interest`,
@@ -347,7 +354,7 @@ function parseSingleRow(
 
   let dailySyncMeta: ImportRowDailySyncMeta | undefined;
   if (normalizedDailySyncToken) {
-    const resolvedDailySyncType = DAILY_SYNC_TYPE_ALIAS_MAP[normalizedDailySyncToken];
+    const resolvedDailySyncType = lookupOwnRecord(DAILY_SYNC_TYPE_ALIAS_MAP, normalizedDailySyncToken);
     if (!resolvedDailySyncType) {
       errors.push(`無效的 dailySyncType「${rawDailySyncTypeCell}」，僅支援 expense 或 income`);
     } else if (isValidType && !SYNCABLE_EVENT_TYPES.has(type)) {
@@ -550,7 +557,7 @@ export const sandDollarCsvPlugin: BrokerImportPlugin = {
 
     headerRow.forEach((col, index) => {
       const normalizedKey = col.trim().toLowerCase().replace(/\s+/g, '');
-      const mapped = HEADER_ALIAS_MAP[normalizedKey];
+      const mapped = lookupOwnRecord(HEADER_ALIAS_MAP, normalizedKey);
       if (mapped && columnIndexMap[mapped] === undefined) {
         columnIndexMap[mapped] = index;
       }

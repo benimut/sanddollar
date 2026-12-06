@@ -13,7 +13,7 @@
 
 import { handleMarketRequest, runMarketCronSync } from './market/handlers';
 import {
-  extractAccessTeamDomainFromRequest,
+  resolveConfiguredTeamDomain,
   verifyCloudflareAccessRequest,
 } from './auth/accessJwt';
 
@@ -285,10 +285,27 @@ function jsonResponse(
   const headers: Record<string, string> = {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
     ...extraHeaders,
   };
   return new Response(JSON.stringify(payload), {
     status,
+    headers,
+  });
+}
+
+/**
+ * 確保子模組（例如 /api/market/*）回傳之 API 回應亦附帶 `X-Content-Type-Options: nosniff`
+ */
+function withNoSniffHeader(response: Response): Response {
+  if (response.headers.get('X-Content-Type-Options') === 'nosniff') {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  headers.set('X-Content-Type-Options', 'nosniff');
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
     headers,
   });
 }
@@ -1046,14 +1063,61 @@ async function handleParseInvoice(request: Request, env: Env): Promise<Response>
   }
 }
 
+/** ASCII 控制字元正規表示式（含 0x00-0x1F 與 0x7F），用於阻擋異常重新導向向量 */
+const CONTROL_CHAR_REGEX = /[\u0000-\u001f\u007f]/;
+
+/**
+ * 解析並驗證站內安全重新導向目標 URL，嚴格防範 Open Redirect 與反斜線／控制字元繞過
+ */
+function resolveSafeInternalRedirectUrl(rawReturnTo: string | null, origin: string): string {
+  const fallbackUrl = new URL('/', origin).toString();
+  if (!rawReturnTo) {
+    return fallbackUrl;
+  }
+
+  if (
+    !rawReturnTo.startsWith('/') ||
+    rawReturnTo.startsWith('//') ||
+    rawReturnTo.includes('\\') ||
+    CONTROL_CHAR_REGEX.test(rawReturnTo)
+  ) {
+    return fallbackUrl;
+  }
+
+  let decodedReturnTo: string;
+  try {
+    decodedReturnTo = decodeURIComponent(rawReturnTo);
+  } catch {
+    return fallbackUrl;
+  }
+
+  if (
+    decodedReturnTo.startsWith('//') ||
+    decodedReturnTo.includes('\\') ||
+    CONTROL_CHAR_REGEX.test(decodedReturnTo)
+  ) {
+    return fallbackUrl;
+  }
+
+  try {
+    const target = new URL(rawReturnTo, origin);
+    if (target.origin !== origin) {
+      return fallbackUrl;
+    }
+    return target.toString();
+  } catch {
+    return fallbackUrl;
+  }
+}
+
 /**
  * 處理 AI 認證檢查、動態登出與登入導回端點 (GET /api/auth)
  * 由於位於受 Cloudflare Access 保護之 /api/* 路徑下：
  * - ?check=1：能到達 Worker 即代表已通過 Access 認證，回傳 200 JSON。
- * - ?logout=1：動態讀取 JWT 之 Team Domain 並清除本站 Cookie，302 導向全域登出後返回站內。
+ * - ?logout=1：僅依受信任環境變數 `CF_ACCESS_TEAM_DOMAIN` 清除本站 Cookie，302 導向全域登出後返回站內。
  * - 一般瀏覽器導向：完成 Cloudflare Access 驗證後安全導回站內頁面（預設首頁 /）。
  */
-function handleAuthEndpoint(request: Request, url: URL): Response {
+function handleAuthEndpoint(request: Request, url: URL, env: Env): Response {
   if (request.method !== 'GET') {
     return jsonResponse({ error: '僅支援 GET 請求' }, 405);
   }
@@ -1062,14 +1126,10 @@ function handleAuthEndpoint(request: Request, url: URL): Response {
     return jsonResponse({ authenticated: true }, 200);
   }
 
-  const rawReturnTo = url.searchParams.get('returnTo') || '/';
-  // 僅允許站內相對路徑（單一 / 開頭且不為 //），防止 Open Redirect
-  const safeReturnTo =
-    rawReturnTo.startsWith('/') && !rawReturnTo.startsWith('//') ? rawReturnTo : '/';
-  const redirectTarget = new URL(safeReturnTo, url.origin).toString();
+  const redirectTarget = resolveSafeInternalRedirectUrl(url.searchParams.get('returnTo'), url.origin);
 
   if (url.searchParams.get('logout') === '1') {
-    const teamDomain = extractAccessTeamDomainFromRequest(request);
+    const teamDomain = resolveConfiguredTeamDomain(env);
     const logoutTarget = teamDomain
       ? `${teamDomain}/cdn-cgi/access/logout?returnTo=${encodeURIComponent(redirectTarget)}`
       : redirectTarget;
@@ -1496,12 +1556,15 @@ export default {
    */
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    // 折疊連續斜線，避免 //api/* 或 /API/* 等變形路徑繞過閘門並穿透至靜態資源
+    const normalizedPathname = url.pathname.replace(/\/{2,}/g, '/');
+    const isApiNamespace = /^\/api(?:\/|$)/i.test(normalizedPathname);
 
-    // 所有 /api/* 請求皆須先通過 Cloudflare Access JWT 縱深防禦（GET /api/auth?logout=1 例外以確保能清除 Cookie）
-    if (url.pathname.startsWith('/api/')) {
+    // 所有 /api 命名空間請求皆須先通過 Cloudflare Access JWT 縱深防禦（GET /api/auth?logout=1 例外以確保能清除 Cookie）
+    if (isApiNamespace) {
       const isAuthLogout =
         request.method === 'GET' &&
-        url.pathname === '/api/auth' &&
+        normalizedPathname === '/api/auth' &&
         url.searchParams.get('logout') === '1';
 
       if (!isAuthLogout) {
@@ -1512,23 +1575,32 @@ export default {
       }
     }
 
-    if (url.pathname === '/api/auth') {
-      return handleAuthEndpoint(request, url);
+    if (normalizedPathname === '/api/auth') {
+      return handleAuthEndpoint(request, url, env);
     }
 
-    if (url.pathname === '/api/parse-invoice') {
+    if (normalizedPathname === '/api/parse-invoice') {
       return handleParseInvoice(request, env);
     }
 
-    if (url.pathname === '/api/report-bug') {
+    if (normalizedPathname === '/api/report-bug') {
       return handleReportBug(request, env);
     }
 
-    if (url.pathname.startsWith('/api/market/')) {
-      return handleMarketRequest(request, env, url);
+    if (normalizedPathname.startsWith('/api/market/')) {
+      const marketUrl =
+        normalizedPathname === url.pathname
+          ? url
+          : (() => {
+              const normalizedUrl = new URL(url.toString());
+              normalizedUrl.pathname = normalizedPathname;
+              return normalizedUrl;
+            })();
+      const marketResponse = await handleMarketRequest(request, env, marketUrl);
+      return withNoSniffHeader(marketResponse);
     }
 
-    if (url.pathname.startsWith('/api/')) {
+    if (isApiNamespace) {
       return jsonResponse({ error: '找不到對應的 API 路徑' }, 404);
     }
 

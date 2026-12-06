@@ -54,6 +54,9 @@ import {
 } from '@/investment/utils/marketApi';
 import InvestmentImportWizardModal from './InvestmentImportWizardModal.vue';
 
+/** 匯入備份 JSON 檔案大小上限（10 MB） */
+const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
+
 /** 共用投資模組盈虧色系與 Prefer 追蹤標的偏好 */
 const {
   pnlScheme,
@@ -581,6 +584,18 @@ async function handleSelectBackupFile(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
+
+  if (file.size > MAX_IMPORT_FILE_BYTES) {
+    backupFeedback.value = {
+      type: 'error',
+      message: '備份檔案大小超過 10 MB 上限，請確認檔案是否正確。',
+    };
+    input.value = '';
+    if (backupFileInputRef.value) {
+      backupFileInputRef.value.value = '';
+    }
+    return;
+  }
 
   backupFeedback.value = null;
   try {

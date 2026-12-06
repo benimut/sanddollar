@@ -5,7 +5,7 @@
  * 關鍵規範：
  * 1. 相容新版 Secret 金鑰（`sb_secret_...`）：僅傳送 `apikey` 標頭，絕不可附加 `Authorization` 標頭。
  * 2. 相容舊版 Service Role JWT（`eyJ...`）：同時傳送 `apikey` 與 `Authorization: Bearer <key>`。
- * 3. 所有錯誤與例外訊息皆強制遮罩任何 `sb_secret_...`、JWT 字串與原始金鑰，防止敏感資訊外洩。
+ * 3. 所有錯誤與例外訊息皆強制遮罩任何 `sb_secret_...`、JWT 字串、原始金鑰與 Supabase 專案網址，防止敏感資訊外洩。
  */
 
 /** 追蹤清單資料表列（對應 public.market_tracked_assets） */
@@ -63,10 +63,13 @@ export class SupabaseClientError extends Error {
   }
 }
 
+/** Supabase 專案公開網域網址正規表示式（用於遮罩未傳入 extraUrl 之錯誤訊息） */
+const SUPABASE_URL_REGEX = /https?:\/\/[a-z0-9-]+\.supabase\.co(?:\/[^\s"'`)\]}]*)?/gi;
+
 /**
- * 遮罩字串中的 Supabase Secret 金鑰、JWT Token 與指定的原始金鑰，避免於錯誤日誌或 HTTP 回應中洩漏。
+ * 遮罩字串中的 Supabase Secret 金鑰、JWT Token、指定原始金鑰與 Supabase 專案網址，避免於錯誤日誌或 HTTP 回應中洩漏。
  */
-export function maskSensitiveKey(rawText: string, extraSecret?: string): string {
+export function maskSensitiveKey(rawText: string, extraSecret?: string, extraUrl?: string): string {
   let sanitized = rawText || '';
 
   if (extraSecret) {
@@ -79,6 +82,30 @@ export function maskSensitiveKey(rawText: string, extraSecret?: string): string 
   sanitized = sanitized
     .replace(/sb_secret_[A-Za-z0-9._-]+/g, '[REDACTED]')
     .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, '[REDACTED]');
+
+  if (extraUrl) {
+    const trimmedUrl = extraUrl.trim().replace(/\/+$/, '');
+    if (trimmedUrl) {
+      const urlCandidates = new Set<string>([trimmedUrl]);
+      try {
+        const parsed = new URL(trimmedUrl);
+        if (parsed.origin) urlCandidates.add(parsed.origin);
+        if (parsed.hostname) urlCandidates.add(parsed.hostname);
+      } catch {
+        // 非完整 URL 時仍保留修剪後之原始字串進行遮罩
+      }
+
+      // 由長到短替換，避免先遮罩較短子字串後殘留未遮罩主機名稱或路徑
+      const sortedCandidates = Array.from(urlCandidates).sort((a, b) => b.length - a.length);
+      for (const candidate of sortedCandidates) {
+        if (candidate) {
+          sanitized = sanitized.split(candidate).join('[REDACTED_SUPABASE_URL]');
+        }
+      }
+    }
+  }
+
+  sanitized = sanitized.replace(SUPABASE_URL_REGEX, '[REDACTED_SUPABASE_URL]');
 
   return sanitized;
 }
@@ -108,7 +135,8 @@ export function buildSupabaseAuthHeaders(serviceRoleKey: string): Record<string,
 function extractSafeSupabaseErrorMessage(
   rawBody: string,
   status: number,
-  extraSecret: string
+  extraSecret: string,
+  extraUrl?: string
 ): string {
   let detail = '';
   const trimmed = rawBody.trim();
@@ -127,7 +155,7 @@ function extractSafeSupabaseErrorMessage(
     }
   }
 
-  const masked = maskSensitiveKey(detail, extraSecret).slice(0, 240);
+  const masked = maskSensitiveKey(detail, extraSecret, extraUrl).slice(0, 240);
   return masked ? `Supabase API 錯誤（HTTP ${status}）：${masked}` : `Supabase API 錯誤（HTTP ${status}）`;
 }
 
@@ -192,13 +220,18 @@ export function createSupabaseClient(options: CreateSupabaseClientOptions) {
       });
     } catch (err: unknown) {
       const rawMsg = err instanceof Error ? err.message : String(err || '連線失敗');
-      const safeMsg = maskSensitiveKey(rawMsg, serviceRoleKey).slice(0, 240);
+      const safeMsg = maskSensitiveKey(rawMsg, serviceRoleKey, baseUrl).slice(0, 240);
       throw new SupabaseClientError(`Supabase 連線異常：${safeMsg || '未知錯誤'}`, 502);
     }
 
     if (!response.ok) {
       const errText = await response.text().catch(() => '');
-      const safeMsg = extractSafeSupabaseErrorMessage(errText, response.status, serviceRoleKey);
+      const safeMsg = extractSafeSupabaseErrorMessage(
+        errText,
+        response.status,
+        serviceRoleKey,
+        baseUrl
+      );
       throw new SupabaseClientError(safeMsg, response.status);
     }
 
@@ -245,10 +278,22 @@ export function createSupabaseClient(options: CreateSupabaseClientOptions) {
   }
 
   /**
+   * 驗證追蹤標的代碼是否符合安全白名單（防範 PostgREST 過濾器運算子與路徑注入）
+   */
+  function isSafeTrackedSymbol(symbol: string): boolean {
+    if (typeof symbol !== 'string') return false;
+    if (symbol.length < 1 || symbol.length > 15) return false;
+    if (symbol.includes('..')) return false;
+    if (symbol.startsWith('.') || symbol.endsWith('.')) return false;
+    return /^[A-Za-z0-9][A-Za-z0-9.-]{0,14}$/.test(symbol);
+  }
+
+  /**
    * 將字串陣列格式化為 PostgREST `in.(...)` 篩選表達式。
    */
   function formatInFilter(values: string[]): string {
-    const escaped = values.map((v) => `"${v.replace(/"/g, '\\"')}"`);
+    // 必須先跳脫反斜線再跳脫雙引號，避免結尾反斜線破壞引號邊界
+    const escaped = values.map((v) => `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
     return `in.(${escaped.join(',')})`;
   }
 
@@ -295,6 +340,10 @@ export function createSupabaseClient(options: CreateSupabaseClientOptions) {
       symbol: string,
       patch: Partial<Omit<MarketTrackedAssetRow, 'symbol'>>
     ): Promise<MarketTrackedAssetRow | null> {
+      if (!isSafeTrackedSymbol(symbol)) {
+        throw new SupabaseClientError('無效的追蹤標的代碼格式', 400);
+      }
+
       const rows = await requestPostgrest<MarketTrackedAssetRow[]>('market_tracked_assets', {
         method: 'PATCH',
         query: [['symbol', `eq.${symbol}`]],

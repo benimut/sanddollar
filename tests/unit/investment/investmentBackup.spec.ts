@@ -810,6 +810,109 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       expect(pnlCsv).toContain('4750'); // (50*1000 - 50 - 150) - (50*(900+1)) = 49800 - 45050 = 4750
     });
 
+    it('exportInvestmentEventsCsv 與 exportRealizedPnlCsv 公式注入防護：公式前綴應前置單引號，真實負數不加單引號', () => {
+      const accounts = [
+        {
+          id: 1,
+          name: '=CMD|\' /C calc\'!A0',
+          initialCapitalTwd: 500000,
+          initialCapitalDate: '2026-01-01',
+          createdAt: 1700000000000,
+          updatedAt: 1700000000000,
+        },
+        {
+          id: 2,
+          name: '+SUM(A1:A2)',
+          initialCapitalTwd: 500000,
+          initialCapitalDate: '2026-01-01',
+          createdAt: 1700000000000,
+          updatedAt: 1700000000000,
+        },
+      ];
+      const events: InvestmentEvent[] = [
+        {
+          id: 1,
+          accountId: 1,
+          date: '2026-01-05',
+          type: 'buy',
+          currency: 'TWD',
+          symbol: '2330',
+          assetName: '-HYPERLINK("https://evil.test")',
+          assetType: 'tw_stock',
+          quantity: 100,
+          unitPrice: 100,
+          fee: 0,
+          tax: 0,
+          note: '@SUM(1,2)',
+          createdAt: 1700000010000,
+          updatedAt: 1700000010000,
+        },
+        {
+          id: 2,
+          accountId: 1,
+          date: '2026-02-01',
+          type: 'sell',
+          currency: 'TWD',
+          symbol: '2330',
+          assetName: '\t=1+1',
+          assetType: 'tw_stock',
+          quantity: 100,
+          unitPrice: 87.495,
+          fee: 0,
+          tax: 0,
+          allocationMode: 'fifo',
+          lotAllocations: [{ buyEventId: 1, quantity: 100 }],
+          note: '  =1+1',
+          createdAt: 1700000020000,
+          updatedAt: 1700000020000,
+        },
+        {
+          id: 3,
+          accountId: 2,
+          date: '2026-02-05',
+          type: 'deposit',
+          currency: 'TWD',
+          amount: 1000,
+          note: '正常備註',
+          createdAt: 1700000030000,
+          updatedAt: 1700000030000,
+        },
+      ];
+
+      const replay = replayLedger(accounts, events);
+      expect(replay.valid).toBe(true);
+      // 確認真實負數損益：(100 * 87.495) - (100 * 100) = -1250.5
+      expect(replay.realizedTrades[0].realizedPnl).toBeCloseTo(-1250.5, 4);
+
+      const eventsCsv = exportInvestmentEventsCsv(events, accounts);
+      const eventRows = parseCsvRows(eventsCsv.replace(/^\uFEFF/, ''));
+      const eventHeader = eventRows[0];
+      const accountIdx = eventHeader.indexOf('帳戶名稱');
+      const assetNameIdx = eventHeader.indexOf('標的名稱');
+      const noteIdx = eventHeader.indexOf('備註');
+
+      expect(eventRows[1][accountIdx]).toBe("'=CMD|' /C calc'!A0");
+      expect(eventRows[1][assetNameIdx]).toBe('\'-HYPERLINK("https://evil.test")');
+      expect(eventRows[1][noteIdx]).toBe("'@SUM(1,2)");
+      expect(eventRows[2][assetNameIdx]).toBe("'\t=1+1");
+      expect(eventRows[2][noteIdx]).toBe("'  =1+1");
+      expect(eventRows[3][accountIdx]).toBe("'+SUM(A1:A2)");
+
+      const pnlCsv = exportRealizedPnlCsv(replay.realizedTrades, accounts);
+      const pnlRows = parseCsvRows(pnlCsv.replace(/^\uFEFF/, ''));
+      const pnlHeader = pnlRows[0];
+      const pnlAccountIdx = pnlHeader.indexOf('帳戶名稱');
+      const pnlAssetNameIdx = pnlHeader.indexOf('標的名稱');
+      const pnlValueIdx = pnlHeader.findIndex((h) => h.includes('已實現損益'));
+      expect(pnlValueIdx).toBeGreaterThan(-1);
+
+      expect(pnlRows[1][pnlAccountIdx]).toBe("'=CMD|' /C calc'!A0");
+      expect(pnlRows[1][pnlAssetNameIdx]).toBe("'\t=1+1");
+      // 真實負數數值不可前置單引號
+      expect(pnlRows[1][pnlValueIdx]).toBe('-1250.5');
+      expect(pnlRows[1][pnlValueIdx].startsWith("'")).toBe(false);
+    });
+
     it('備份合併去重指紋應區分不同 tradeKind (market vs ipo) 與不同 incomeCategory (dividend vs securities_lending vs interest)', async () => {
       const sameTs = 1700000000000;
       const sharedAccount = {
@@ -1221,6 +1324,298 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       expect(header[header.length - 1]).toBe('externalRefHash');
       expect(rows[1][header.length - 1]).toBe('aaaa1111bbbb2222');
       expect(rows[2][header.length - 1]).toBe('');
+    });
+
+    it('跨機備份匯入預覽與寫入應剝除日常帳本關聯鍵（syncedDailyType / syncedDailyRecordId）', async () => {
+      const now = 1700000000000;
+      const backupPayload = {
+        version: 1,
+        exportedAt: '2026-03-01T00:00:00.000Z',
+        data: {
+          accounts: [
+            {
+              id: 1,
+              name: '跨機測試帳戶',
+              initialCapitalTwd: 200000,
+              initialCapitalDate: '2026-01-01',
+              createdAt: now,
+              updatedAt: now,
+            },
+          ],
+          events: [
+            {
+              id: 1,
+              accountId: 1,
+              date: '2026-02-01',
+              type: 'deposit',
+              currency: 'TWD',
+              amount: 30000,
+              syncedDailyType: 'expense',
+              syncedDailyRecordId: 99,
+              createdAt: now + 1000,
+              updatedAt: now + 1000,
+            },
+            {
+              id: 2,
+              accountId: 1,
+              date: '2026-02-02',
+              type: 'withdraw',
+              currency: 'TWD',
+              amount: 10000,
+              syncedDailyType: 'income',
+              syncedDailyRecordId: 105,
+              createdAt: now + 2000,
+              updatedAt: now + 2000,
+            },
+            {
+              id: 3,
+              accountId: 1,
+              date: '2026-02-03',
+              type: 'dividend',
+              currency: 'TWD',
+              symbol: '2330',
+              assetName: '台積電',
+              assetType: 'tw_stock',
+              amount: 2500,
+              syncedDailyType: 'income',
+              syncedDailyRecordId: 106,
+              createdAt: now + 3000,
+              updatedAt: now + 3000,
+            },
+          ],
+          priceSnapshots: [],
+          fxSnapshots: [],
+        },
+      };
+
+      const backupJson = JSON.stringify(backupPayload);
+      const previewRes = await previewInvestmentBackupImport(backupJson, targetDb);
+      expect(previewRes.success).toBe(true);
+      expect(previewRes.preview).toBeDefined();
+
+      const previewEvents = (
+        previewRes.preview as unknown as { toAdd: { events: Array<Record<string, unknown>> } }
+      ).toAdd.events;
+      expect(previewEvents).toHaveLength(3);
+      for (const evt of previewEvents) {
+        expect(evt.syncedDailyType).toBeUndefined();
+        expect(evt.syncedDailyRecordId).toBeUndefined();
+        expect(Object.prototype.hasOwnProperty.call(evt, 'syncedDailyType')).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(evt, 'syncedDailyRecordId')).toBe(false);
+      }
+
+      const importRes = await importInvestmentBackupData(backupJson, targetDb);
+      expect(importRes.success).toBe(true);
+      expect(importRes.importedCount.events).toBe(3);
+
+      const savedEvents = (await targetDb.events.toArray()) as unknown as Array<
+        Record<string, unknown>
+      >;
+      expect(savedEvents).toHaveLength(3);
+      for (const evt of savedEvents) {
+        expect(evt.syncedDailyType).toBeUndefined();
+        expect(evt.syncedDailyRecordId).toBeUndefined();
+        expect(Object.prototype.hasOwnProperty.call(evt, 'syncedDailyType')).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(evt, 'syncedDailyRecordId')).toBe(false);
+      }
+    });
+
+    it('四張核心表欄位白名單清洗：accounts、events、priceSnapshots、fxSnapshots 應剝除未知屬性', async () => {
+      const now = 1700000000000;
+      const backupPayload = {
+        version: 1,
+        exportedAt: '2026-03-01T00:00:00.000Z',
+        data: {
+          accounts: [
+            {
+              id: 1,
+              name: '白名單測試帳戶',
+              initialCapitalTwd: 100000,
+              initialCapitalDate: '2026-01-01',
+              createdAt: now,
+              updatedAt: now,
+              injectedProp: 'evil',
+              unexpectedFlag: true,
+            },
+          ],
+          events: [
+            {
+              id: 1,
+              accountId: 1,
+              date: '2026-02-10',
+              type: 'deposit',
+              currency: 'TWD',
+              amount: 50000,
+              createdAt: now + 1000,
+              updatedAt: now + 1000,
+              injectedProp: 'evil',
+              unexpectedFlag: true,
+            },
+          ],
+          priceSnapshots: [
+            {
+              symbol: '2330',
+              date: '2026-02-10',
+              price: 980,
+              currency: 'TWD',
+              source: 'TWSE',
+              updatedAt: now + 2000,
+              injectedProp: 'evil',
+              unexpectedFlag: true,
+            },
+          ],
+          fxSnapshots: [
+            {
+              baseCurrency: 'USD',
+              quoteCurrency: 'TWD',
+              date: '2026-02-10',
+              rate: 32.4,
+              source: 'BOT',
+              updatedAt: now + 3000,
+              injectedProp: 'evil',
+              unexpectedFlag: true,
+            },
+          ],
+        },
+      };
+
+      const backupJson = JSON.stringify(backupPayload);
+      const previewRes = await previewInvestmentBackupImport(backupJson, targetDb);
+      expect(previewRes.success).toBe(true);
+
+      const previewToAdd = (
+        previewRes.preview as unknown as {
+          toAdd: {
+            accounts: Array<Record<string, unknown>>;
+            events: Array<Record<string, unknown>>;
+            priceSnapshots: Array<Record<string, unknown>>;
+            fxSnapshots: Array<Record<string, unknown>>;
+          };
+        }
+      ).toAdd;
+
+      for (const row of [
+        ...previewToAdd.accounts,
+        ...previewToAdd.events,
+        ...previewToAdd.priceSnapshots,
+        ...previewToAdd.fxSnapshots,
+      ]) {
+        expect(row.injectedProp).toBeUndefined();
+        expect(row.unexpectedFlag).toBeUndefined();
+        expect(Object.prototype.hasOwnProperty.call(row, 'injectedProp')).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(row, 'unexpectedFlag')).toBe(false);
+      }
+
+      const importRes = await importInvestmentBackupData(backupJson, targetDb);
+      expect(importRes.success).toBe(true);
+
+      const savedAccounts = (await targetDb.accounts.toArray()) as unknown as Array<
+        Record<string, unknown>
+      >;
+      const savedEvents = (await targetDb.events.toArray()) as unknown as Array<
+        Record<string, unknown>
+      >;
+      const savedPrices = (await targetDb.priceSnapshots.toArray()) as unknown as Array<
+        Record<string, unknown>
+      >;
+      const savedFx = (await targetDb.fxSnapshots.toArray()) as unknown as Array<
+        Record<string, unknown>
+      >;
+
+      expect(savedAccounts).toHaveLength(1);
+      expect(savedEvents).toHaveLength(1);
+      expect(savedPrices).toHaveLength(1);
+      expect(savedFx).toHaveLength(1);
+
+      for (const row of [...savedAccounts, ...savedEvents, ...savedPrices, ...savedFx]) {
+        expect(row.injectedProp).toBeUndefined();
+        expect(row.unexpectedFlag).toBeUndefined();
+        expect(Object.prototype.hasOwnProperty.call(row, 'injectedProp')).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(row, 'unexpectedFlag')).toBe(false);
+      }
+    });
+
+    it('無效 priceSnapshots 或 fxSnapshots（非物件、缺必填欄位或 price/rate <= 0 或 null）應阻擋預覽與匯入', async () => {
+      const now = 1700000000000;
+      await addInvestmentAccount(
+        {
+          name: '目標保留帳戶',
+          initialCapitalTwd: 50000,
+          initialCapitalDate: '2026-01-01',
+          createdAt: now,
+          updatedAt: now,
+        },
+        targetDb
+      );
+
+      const basePayload = {
+        version: 1,
+        exportedAt: '2026-03-01T00:00:00.000Z',
+        data: {
+          accounts: [
+            {
+              id: 1,
+              name: '新匯入帳戶',
+              initialCapitalTwd: 100000,
+              initialCapitalDate: '2026-01-01',
+              createdAt: now + 100,
+              updatedAt: now + 100,
+            },
+          ],
+          events: [],
+          priceSnapshots: [] as unknown[],
+          fxSnapshots: [] as unknown[],
+        },
+      };
+
+      const invalidPriceCases: unknown[] = [
+        null,
+        'invalid-row',
+        { symbol: '   ', date: '2026-02-10', price: 100, currency: 'TWD', source: 'TWSE', updatedAt: now },
+        { symbol: '2330', date: '', price: 100, currency: 'TWD', source: 'TWSE', updatedAt: now },
+        { symbol: '2330', date: '2026-02-10', price: 0, currency: 'TWD', source: 'TWSE', updatedAt: now },
+        { symbol: '2330', date: '2026-02-10', price: -5, currency: 'TWD', source: 'TWSE', updatedAt: now },
+        { symbol: '2330', date: '2026-02-10', price: null, currency: 'TWD', source: 'TWSE', updatedAt: now },
+      ];
+
+      for (const badPrice of invalidPriceCases) {
+        const json = JSON.stringify({
+          ...basePayload,
+          data: { ...basePayload.data, priceSnapshots: [badPrice] },
+        });
+        const previewRes = await previewInvestmentBackupImport(json, targetDb);
+        expect(previewRes.success).toBe(false);
+        const importRes = await importInvestmentBackupData(json, targetDb);
+        expect(importRes.success).toBe(false);
+      }
+
+      const invalidFxCases: unknown[] = [
+        null,
+        'invalid-fx',
+        { baseCurrency: ' ', quoteCurrency: 'TWD', date: '2026-02-10', rate: 32, source: 'BOT', updatedAt: now },
+        { baseCurrency: 'USD', quoteCurrency: '', date: '2026-02-10', rate: 32, source: 'BOT', updatedAt: now },
+        { baseCurrency: 'USD', quoteCurrency: 'TWD', date: '  ', rate: 32, source: 'BOT', updatedAt: now },
+        { baseCurrency: 'USD', quoteCurrency: 'TWD', date: '2026-02-10', rate: 0, source: 'BOT', updatedAt: now },
+        { baseCurrency: 'USD', quoteCurrency: 'TWD', date: '2026-02-10', rate: -1.5, source: 'BOT', updatedAt: now },
+        { baseCurrency: 'USD', quoteCurrency: 'TWD', date: '2026-02-10', rate: null, source: 'BOT', updatedAt: now },
+      ];
+
+      for (const badFx of invalidFxCases) {
+        const json = JSON.stringify({
+          ...basePayload,
+          data: { ...basePayload.data, fxSnapshots: [badFx] },
+        });
+        const previewRes = await previewInvestmentBackupImport(json, targetDb);
+        expect(previewRes.success).toBe(false);
+        const importRes = await importInvestmentBackupData(json, targetDb);
+        expect(importRes.success).toBe(false);
+      }
+
+      // 確認資料庫維持不變
+      expect(await targetDb.accounts.count()).toBe(1);
+      expect(await targetDb.events.count()).toBe(0);
+      expect(await targetDb.priceSnapshots.count()).toBe(0);
+      expect(await targetDb.fxSnapshots.count()).toBe(0);
     });
   });
 
@@ -1919,6 +2314,29 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         expect(idx, `「${btnLabel}」應位於前項按鈕之後`).toBeGreaterThan(prevBtnIdx);
         prevBtnIdx = idx;
       }
+    });
+
+    it('選擇超過 10 MB 之備份 JSON 檔案時應顯示 10 MB 上限錯誤訊息且不呼叫 text()', async () => {
+      const { container, cleanup } = mountSettingsView();
+      activeCleanups.push(cleanup);
+      await flushAsync(80);
+
+      const fileInput = (container.querySelector('[data-testid="input-import-inv-backup"]') ||
+        container.querySelector('input[type="file"][accept*="json"]') ||
+        container.querySelector('input[type="file"]')) as HTMLInputElement | null;
+      expect(fileInput, '必須提供投資備份 JSON 檔案輸入').not.toBeNull();
+
+      const oversizedJsonFile = new File(['{}'], 'oversized-backup.json', {
+        type: 'application/json',
+      });
+      Object.defineProperty(oversizedJsonFile, 'size', { value: 11 * 1024 * 1024 });
+      const textSpy = vi.spyOn(oversizedJsonFile, 'text');
+
+      dispatchFileUpload(fileInput!, oversizedJsonFile);
+      await flushAsync(80);
+
+      expect(container.textContent).toMatch(/10\s*MB/i);
+      expect(textSpy).not.toHaveBeenCalled();
     });
   });
 });

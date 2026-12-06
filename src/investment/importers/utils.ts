@@ -153,18 +153,24 @@ function isBlankCsvRow(row: string[]): boolean {
 }
 
 /**
- * 將單一欄位值跳脫為符合 RFC 4180 之 CSV 儲存格字串
+ * 將單一欄位值跳脫為符合 RFC 4180 之 CSV 儲存格字串，並防範試算表公式注入
  *
  * @param value - 原始欄位值
- * @returns 已視需要加上雙引號並跳脫雙引號的字串
+ * @returns 已視需要加上防公式注入單引號與 RFC 4180 雙引號跳脫的字串
  */
 export function escapeCsvCell(value: unknown): string {
   if (value === null || value === undefined) return '';
+  if (typeof value === 'number') return String(value);
+
   const str = String(value);
-  if (/[",\r\n]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
+  const isPlainDecimalNumber = /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(str.trim());
+  const hasFormulaPrefix = /^[\t\r]/.test(str) || /^[=+\-@]/.test(str.trimStart());
+  const safeStr = hasFormulaPrefix && !isPlainDecimalNumber ? `'${str}` : str;
+
+  if (/[",\r\n]/.test(safeStr)) {
+    return `"${safeStr.replace(/"/g, '""')}"`;
   }
-  return str;
+  return safeStr;
 }
 
 /**

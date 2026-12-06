@@ -73,6 +73,9 @@ const emit = defineEmits<{
   (e: 'imported', payload: { importedCount: number; accountId: number }): void;
 }>();
 
+/** 匯入 CSV 檔案大小上限（10 MB） */
+const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
+
 /** 原生 <dialog> 元素參照 */
 const dialogRef = ref<HTMLDialogElement | null>(null);
 /** 檔案上傳 <input type="file"> 元素參照（供寫入成功或關閉時強制清空） */
@@ -1072,6 +1075,19 @@ async function handleFileSelected(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
+
+  if (file.size > MAX_IMPORT_FILE_BYTES) {
+    rawFileBytes.value = null;
+    selectedFileName.value = '';
+    previewResult.value = null;
+    commitSummary.value = null;
+    input.value = '';
+    if (fileInputRef.value) {
+      fileInputRef.value.value = '';
+    }
+    actionError.value = '檔案大小超過 10 MB 上限，請縮小檔案後再試。';
+    return;
+  }
 
   selectedFileName.value = file.name;
   forceDuplicateIndices.value = [];
