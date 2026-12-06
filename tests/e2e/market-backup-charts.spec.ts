@@ -105,7 +105,7 @@ test.describe('市場行情備份與圖表表格 E2E 驗收', () => {
     await page.getByTestId('input-account-capital').fill('500000');
     await page.getByTestId('input-account-date').fill('2026-10-01');
     await page.getByTestId('btn-submit-account').click();
-    await expect(page.getByText('主帳戶')).toBeVisible();
+    await expect(page.locator('[data-testid^="account-item-"]').filter({ hasText: '主帳戶' })).toBeVisible();
 
     await page.getByRole('tab', { name: /紀錄/ }).click();
     await page.locator('input[name="date"]').fill('2026-11-01');
@@ -139,6 +139,7 @@ test.describe('市場行情備份與圖表表格 E2E 驗收', () => {
 
     await page.getByTestId('market-mode-multi').click();
     await expect(page.getByTestId('btn-apply-preferred-targets')).toHaveCount(0);
+    await page.getByTestId('multi-target-chip-0050').click();
     await expect(page.getByTestId('multi-price-table')).toContainText('0050');
     expect(backupCalls).toBe(backupBeforeChart);
   });

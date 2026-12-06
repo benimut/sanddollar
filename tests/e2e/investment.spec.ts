@@ -237,6 +237,45 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
         return;
       }
 
+      // 6. GET /api/market/sync-status（行情同步狀態檢查）
+      if (pathname === '/api/market/sync-status' && method === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json; charset=utf-8',
+          body: JSON.stringify({
+            trackedUpdatedAt: null,
+            pricesUpdatedAt: null,
+            fxUpdatedAt: null,
+            trackedCount: 0,
+            pricesCount: 0,
+            fxCount: 0,
+          }),
+        });
+        return;
+      }
+
+      // 7. GET /api/market/backup（雲端行情備份下載）
+      if (pathname === '/api/market/backup' && method === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json; charset=utf-8',
+          body: JSON.stringify({
+            trackedAssets: [],
+            prices: [],
+            fx: [],
+            status: {
+              trackedUpdatedAt: null,
+              pricesUpdatedAt: null,
+              fxUpdatedAt: null,
+              trackedCount: 0,
+              pricesCount: 0,
+              fxCount: 0,
+            },
+          }),
+        });
+        return;
+      }
+
       await route.fulfill({
         status: 404,
         contentType: 'application/json; charset=utf-8',
@@ -302,7 +341,7 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
     await page.getByTestId('input-account-capital').fill('100000');
     await page.getByTestId('input-account-date').fill('2026-01-01');
     await page.getByTestId('btn-submit-account').click();
-    await expect(page.getByText('永豐台股')).toBeVisible();
+    await expect(page.locator('[data-testid^="account-item-"]').filter({ hasText: '永豐台股' })).toBeVisible();
 
     // 建立第二個帳戶：「複委託美股」，起始資金 200000
     await page.getByTestId('btn-open-add-account').click();
@@ -310,7 +349,7 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
     await page.getByTestId('input-account-capital').fill('200000');
     await page.getByTestId('input-account-date').fill('2026-01-01');
     await page.getByTestId('btn-submit-account').click();
-    await expect(page.getByText('複委託美股')).toBeVisible();
+    await expect(page.locator('[data-testid^="account-item-"]').filter({ hasText: '複委託美股' })).toBeVisible();
 
     // 切回「💼 持倉」確認帳戶下拉選單包含兩個帳戶，且全部帳戶合計可用現金為 NT$ 300,000
     await goToInvestmentTab(/持倉/);
@@ -416,7 +455,7 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
 
     // 清理該筆負現金測試買單，保持後續測試 5~8 之永豐台股初始基準為 150,000
     await goToInvestmentTab(/明細/);
-    await page.getByRole('button', { name: '全部', exact: true }).click();
+    await page.getByRole('group', { name: '時間區間快選' }).getByRole('button', { name: '全部', exact: true }).click();
     const testBuyItem = page.locator('li[data-event-type="buy"]').filter({ hasText: '2330' }).first();
     await expect(testBuyItem).toBeVisible();
     await testBuyItem.getByRole('button', { name: '刪除' }).click();
@@ -525,7 +564,7 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
 
     // 前往「📋 明細」，點擊「全部」顯示 2026-01 交易
     await goToInvestmentTab(/明細/);
-    await page.getByRole('button', { name: '全部', exact: true }).click();
+    await page.getByRole('group', { name: '時間區間快選' }).getByRole('button', { name: '全部', exact: true }).click();
 
     const sellItem = page.locator('li[data-event-type="sell"]').filter({ hasText: '2330' }).first();
     await expect(sellItem).toBeVisible();
