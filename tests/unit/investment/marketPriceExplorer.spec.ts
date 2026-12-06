@@ -1,0 +1,443 @@
+/**
+ * @file marketPriceExplorer.spec.ts
+ * @description 市場行情與價格表 (MarketPriceExplorer)、持倉走勢跳轉與 Prefer 複選設定之元件行為驗證測試
+ */
+
+import 'fake-indexeddb/auto';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { createApp, nextTick } from 'vue';
+import {
+  addInvestmentAccount,
+  addInvestmentEvent,
+  applyMarketFullBackup,
+  clearAllInvestmentData,
+  investmentDb,
+} from '@/db/investmentDb';
+import {
+  INVESTMENT_PREFERRED_SYMBOLS_STORAGE_KEY,
+  useInvestmentPreferences,
+} from '@/investment/composables/useInvestmentPreferences';
+import MarketPriceExplorer from '@/components/investment/MarketPriceExplorer.vue';
+import InvestmentSettingsView from '@/components/investment/InvestmentSettingsView.vue';
+import InvestmentHoldingsView from '@/components/investment/InvestmentHoldingsView.vue';
+
+const mockChartInstances: Array<{
+  config: {
+    type?: string;
+    data?: {
+      datasets?: Array<{
+        label?: string;
+        order?: number;
+      }>;
+    };
+  };
+  destroy: ReturnType<typeof vi.fn>;
+  update: ReturnType<typeof vi.fn>;
+}> = [];
+
+vi.mock('chart.js', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  class MockChart {
+    static register = vi.fn();
+    config: unknown;
+    destroy = vi.fn();
+    update = vi.fn();
+    constructor(_ctx: unknown, config: unknown) {
+      this.config = config;
+      mockChartInstances.push(this as unknown as (typeof mockChartInstances)[number]);
+    }
+  }
+  return {
+    ...actual,
+    Chart: MockChart,
+    default: MockChart,
+  };
+});
+
+function mountComponent(Component: any, props: Record<string, any> = {}) {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const app = createApp(Component, props);
+  const vm = app.mount(container);
+
+  return {
+    app,
+    vm,
+    container,
+    cleanup: () => {
+      app.unmount();
+      container.remove();
+    },
+  };
+}
+
+async function flushUi(rounds = 6) {
+  for (let i = 0; i < rounds; i++) {
+    await nextTick();
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+
+describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
+  beforeEach(async () => {
+    mockChartInstances.length = 0;
+    // happy-dom 預設 getContext('2d') 回傳 null，模擬 2D context 讓 renderChart() 建立 Chart 實例
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+      {} as unknown as RenderingContext,
+    );
+    window.localStorage.clear();
+    await clearAllInvestmentData(investmentDb);
+
+    // 植入本機完整備份資料與一筆帳戶/買賣事件
+    await applyMarketFullBackup(
+      {
+        trackedAssets: [
+          {
+            symbol: '0050',
+            assetName: '元大台灣50',
+            assetType: 'tw_etf',
+            currency: 'TWD',
+            providerHint: 'auto',
+            lastSource: 'TWSE',
+            isActive: true,
+            lastFetchedDate: '2026-11-10',
+            lastError: null,
+            updatedAt: '2026-11-10T07:00:00Z',
+          },
+          {
+            symbol: 'VOO',
+            assetName: 'Vanguard S&P 500',
+            assetType: 'us_etf',
+            currency: 'USD',
+            providerHint: 'auto',
+            lastSource: 'Yahoo Finance',
+            isActive: true,
+            lastFetchedDate: '2026-11-10',
+            lastError: null,
+            updatedAt: '2026-11-10T22:30:00Z',
+          },
+        ],
+        prices: [
+          { symbol: '0050', date: '2026-11-01', price: 180, currency: 'TWD', source: 'TWSE', updatedAt: 100 },
+          { symbol: '0050', date: '2026-11-10', price: 198, currency: 'TWD', source: 'TWSE', updatedAt: 200 },
+          { symbol: 'VOO', date: '2026-11-01', price: 500, currency: 'USD', source: 'Yahoo Finance', updatedAt: 100 },
+          { symbol: 'VOO', date: '2026-11-10', price: 525, currency: 'USD', source: 'Yahoo Finance', updatedAt: 200 },
+        ],
+        fx: [
+          { baseCurrency: 'USD', quoteCurrency: 'TWD', date: '2026-11-10', rate: 32.5, source: 'FX', updatedAt: 200 },
+        ],
+        metadata: {
+          key: 'market_backup',
+          trackedUpdatedAt: '2026-11-10T22:30:00Z',
+          pricesUpdatedAt: '2026-11-10T22:30:00Z',
+          fxUpdatedAt: '2026-11-10T22:30:00Z',
+          trackedCount: 2,
+          pricesCount: 4,
+          fxCount: 1,
+          lastCheckedAt: Date.now(),
+          lastSyncedAt: Date.now(),
+        },
+      },
+      investmentDb,
+    );
+
+    const accId = await addInvestmentAccount(
+      {
+        name: '台股帳戶',
+        initialCapitalTwd: 500000,
+        initialCapitalDate: '2026-10-01',
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      investmentDb,
+    );
+
+    await addInvestmentEvent(
+      {
+        accountId: accId,
+        date: '2026-11-01',
+        type: 'buy',
+        currency: 'TWD',
+        symbol: '0050',
+        assetName: '元大台灣50',
+        assetType: 'tw_etf',
+        quantity: 1000,
+        unitPrice: 180,
+        fee: 255,
+        createdAt: 2,
+        updatedAt: 2,
+      },
+      investmentDb,
+    );
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await clearAllInvestmentData(investmentDb);
+  });
+
+  it('MarketPriceExplorer 預設不預選任何標的，且全程不發送遠端 fetch 請求', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const { container, cleanup } = mountComponent(MarketPriceExplorer);
+    await flushUi();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="single-empty-prompt"]')).not.toBeNull();
+
+    // 切換至多標的比較模式也應維持不預選
+    const multiBtn = container.querySelector('[data-testid="market-mode-multi"]') as HTMLButtonElement;
+    multiBtn.click();
+    await flushUi();
+    expect(container.querySelector('[data-testid="multi-empty-prompt"]')).not.toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    cleanup();
+  });
+
+  it('MarketPriceExplorer 傳入 initialSymbol 時自動選取該標的並顯示「行情報表」與買賣標記（圖層 order：收盤價 < 賣出 < 買入）', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const accounts = await investmentDb.accounts.toArray();
+    if (accounts.length > 0) {
+      await addInvestmentEvent(
+        {
+          accountId: accounts[0].id!,
+          date: '2026-11-10',
+          type: 'sell',
+          currency: 'TWD',
+          symbol: '0050',
+          assetName: '元大台灣50',
+          assetType: 'tw_etf',
+          quantity: 100,
+          unitPrice: 198,
+          fee: 0,
+          tax: 0,
+          createdAt: 3,
+          updatedAt: 3,
+        },
+        investmentDb,
+      );
+    }
+
+    const { container, cleanup } = mountComponent(MarketPriceExplorer, {
+      initialSymbol: '0050',
+    });
+    await flushUi();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('行情報表');
+    expect(container.textContent).not.toContain('市場行情與價格表');
+    expect(container.querySelector('[data-testid="trade-markers-legend"]')?.textContent).toContain(
+      '買入 1 日',
+    );
+    const tableText = container.querySelector('[data-testid="single-price-table"]')?.textContent || '';
+    expect(tableText).toContain('2026-11-10');
+    expect(tableText).toContain('198');
+    // 買入實際金額 180255
+    expect(tableText).toContain('180,255');
+
+    // 驗證 Chart.js dataset order：收盤價 (1) < 賣出時間點 (2) < 買入時間點 (3)
+    const latestChart = mockChartInstances[mockChartInstances.length - 1];
+    expect(latestChart).toBeDefined();
+    const datasets = latestChart.config.data?.datasets ?? [];
+    const closeDs = datasets.find((d) => d.label?.includes('收盤價'));
+    const sellDs = datasets.find((d) => d.label?.includes('賣出'));
+    const buyDs = datasets.find((d) => d.label?.includes('買入'));
+    expect(closeDs?.order).toBe(1);
+    expect(sellDs?.order).toBe(2);
+    expect(buyDs?.order).toBe(3);
+
+    cleanup();
+  });
+
+  it('設定頁應於投資標的管理支援偏好標的複選，單一標的走勢不出現「常用標的」與 ★，且多標的模式不再存在「套用常用」按鈕', async () => {
+    const accounts = await investmentDb.accounts.toArray();
+    if (accounts.length > 0) {
+      await addInvestmentEvent(
+        {
+          accountId: accounts[0].id!,
+          date: '2026-11-02',
+          type: 'buy',
+          currency: 'USD',
+          symbol: 'VOO',
+          assetName: 'Vanguard S&P 500',
+          assetType: 'us_etf',
+          quantity: 1,
+          unitPrice: 500,
+          fee: 0,
+          createdAt: 4,
+          updatedAt: 4,
+        },
+        investmentDb,
+      );
+    }
+
+    const { container: settingsContainer, cleanup: cleanupSettings } =
+      mountComponent(InvestmentSettingsView);
+    await flushUi();
+
+    const symbolsSection = settingsContainer.querySelector(
+      '[data-testid="investment-symbols-section"]',
+    );
+    expect(symbolsSection).not.toBeNull();
+    const btn0050 = symbolsSection!.querySelector(
+      '[data-testid="btn-prefer-symbol-0050"]',
+    ) as HTMLButtonElement;
+    const btnVoo = symbolsSection!.querySelector(
+      '[data-testid="btn-prefer-symbol-VOO"]',
+    ) as HTMLButtonElement;
+
+    expect(btn0050).not.toBeNull();
+    expect(btnVoo).not.toBeNull();
+    // 驗證星號樣式對齊日常設定：純星號、不含 Prefer 英文字
+    expect(btn0050.textContent?.trim()).toBe('☆');
+    expect(settingsContainer.textContent).not.toContain('Prefer');
+
+    btn0050.click();
+    btnVoo.click();
+    await flushUi(2);
+    expect(btn0050.textContent?.trim()).toBe('★');
+
+    const stored = JSON.parse(
+      window.localStorage.getItem(INVESTMENT_PREFERRED_SYMBOLS_STORAGE_KEY) || '[]',
+    );
+    expect(stored).toEqual(['0050', 'VOO']);
+    expect(useInvestmentPreferences().preferredSymbols.value).toEqual(['0050', 'VOO']);
+    cleanupSettings();
+
+    // 開啟 MarketPriceExplorer 驗證單標的檢索（無常用標的與 ★）與多標的無「套用常用」按鈕
+    const { container: explorerContainer, cleanup: cleanupExplorer } =
+      mountComponent(MarketPriceExplorer);
+    await flushUi();
+
+    expect(explorerContainer.textContent).not.toContain('Prefer');
+    expect(explorerContainer.textContent).toContain('行情報表');
+
+    // 單一標的搜尋框與下拉選單不應出現「常用標的」與 ★ 標記
+    const singleSelectBefore = explorerContainer.querySelector(
+      '[data-testid="select-single-market-target"]',
+    ) as HTMLSelectElement;
+    expect(singleSelectBefore.textContent).not.toContain('常用標的');
+    expect(singleSelectBefore.textContent).not.toContain('★');
+
+    const singleSearch = explorerContainer.querySelector(
+      '[data-testid="input-single-market-search"]',
+    ) as HTMLInputElement;
+    expect(singleSearch).not.toBeNull();
+    singleSearch.value = '0050';
+    singleSearch.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    const singleSelect = explorerContainer.querySelector(
+      '[data-testid="select-single-market-target"]',
+    ) as HTMLSelectElement;
+    const singleOptTexts = Array.from(singleSelect.options).map((o) => o.textContent || '');
+    expect(singleOptTexts.some((t) => t.includes('0050'))).toBe(true);
+    expect(singleOptTexts.some((t) => t.includes('VOO'))).toBe(false);
+
+    // 切換至多標的比較：預設標籤列應只顯示常用標的（0050、VOO），且不存在「套用常用」按鈕
+    (explorerContainer.querySelector('[data-testid="market-mode-multi"]') as HTMLButtonElement).click();
+    await flushUi();
+
+    expect(explorerContainer.querySelector('[data-testid="btn-apply-preferred-targets"]')).toBeNull();
+    const chip0050 = explorerContainer.querySelector(
+      '[data-testid="multi-target-chip-0050"]',
+    ) as HTMLButtonElement;
+    const chipVoo = explorerContainer.querySelector(
+      '[data-testid="multi-target-chip-VOO"]',
+    ) as HTMLButtonElement;
+    expect(chip0050).not.toBeNull();
+    expect(chipVoo).not.toBeNull();
+    expect(explorerContainer.querySelector('[data-testid="multi-target-chip-FX:USD/TWD"]')).toBeNull();
+
+    // 先將 0050 與 VOO 選入多標的比較清單
+    chip0050.click();
+    chipVoo.click();
+    await flushUi();
+
+    // 透過搜尋框搜尋「USD」並點擊加入比較
+    const multiSearch = explorerContainer.querySelector(
+      '[data-testid="input-multi-market-search"]',
+    ) as HTMLInputElement;
+    multiSearch.value = 'USD';
+    multiSearch.dispatchEvent(new Event('input', { bubbles: true }));
+    await flushUi();
+    const usdSearchItem = explorerContainer.querySelector(
+      '[data-testid="multi-search-item-FX:USD/TWD"]',
+    ) as HTMLButtonElement;
+    expect(usdSearchItem).not.toBeNull();
+    usdSearchItem.click();
+    await flushUi();
+    expect(explorerContainer.querySelector('[data-testid="multi-target-chip-FX:USD/TWD"]')).not.toBeNull();
+
+    const multiTableText =
+      explorerContainer.querySelector('[data-testid="multi-price-table"]')?.textContent || '';
+    expect(multiTableText).toContain('0050');
+    expect(multiTableText).toContain('VOO');
+    cleanupExplorer();
+  });
+
+  it('InvestmentHoldingsView 點擊持倉卡片「📈 走勢」應觸發 goToMarketChart 事件', async () => {
+    const emitted: Array<{ symbol: string }> = [];
+    const { container, cleanup } = mountComponent(InvestmentHoldingsView, {
+      onGoToMarketChart: (payload: { symbol: string }) => {
+        emitted.push(payload);
+      },
+    });
+    await flushUi();
+
+    const chartBtn = container.querySelector(
+      '[data-testid="btn-holding-chart-0050"]',
+    ) as HTMLButtonElement;
+    expect(chartBtn).not.toBeNull();
+    chartBtn.click();
+
+    expect(emitted).toEqual([{ symbol: '0050' }]);
+    cleanup();
+  });
+
+  it('InvestmentHoldingsView 應顯示本機最新資料時間，且遠端無更新時不重複同步並提示「已同步最新資料」', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/market/sync-status')) {
+        return new Response(
+          JSON.stringify({
+            trackedUpdatedAt: '2026-11-10T22:30:00Z',
+            pricesUpdatedAt: '2026-11-10T22:30:00Z',
+            fxUpdatedAt: '2026-11-10T22:30:00Z',
+            trackedCount: 2,
+            pricesCount: 4,
+            fxCount: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      throw new Error(`不應在無更新狀態下呼叫 ${url}`);
+    });
+
+    const { container, cleanup } = mountComponent(InvestmentHoldingsView);
+    await flushUi();
+
+    // 按鈕外應顯示最新資料時間（2026/11/10），按鈕內不含時間文字
+    const syncBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('同步最新報價'),
+    ) as HTMLButtonElement;
+    expect(syncBtn).toBeDefined();
+    expect(syncBtn.textContent).not.toContain('2026/11/10');
+    expect(container.textContent).toContain('2026/11/10');
+
+    syncBtn.click();
+    await flushUi(5);
+
+    // 確認僅呼叫 sync-status，未呼叫 /api/market/quotes 或 /api/market/backup
+    const calledUrls = fetchSpy.mock.calls.map((c) => String(c[0]));
+    expect(calledUrls.some((u) => u.includes('/api/market/sync-status'))).toBe(true);
+    expect(calledUrls.some((u) => u.includes('/api/market/quotes'))).toBe(false);
+    expect(calledUrls.some((u) => u.includes('/api/market/backup'))).toBe(false);
+    expect(container.textContent).toContain('已同步最新資料');
+
+    cleanup();
+  });
+});

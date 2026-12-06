@@ -8,12 +8,25 @@
  * 3. 依據前端設定頁選擇（模型、thinking_level、resolution）經白名單與相容性檢核後呼叫模型並回傳結構化 JSON 與效能遙測。
  * 4. 提供 GET /api/auth 檢查／完成 Cloudflare Access 認證；非 /api/* 路徑委派予 Workers Static Assets 託管 Vue SPA。
  * 5. 提供 POST /api/report-bug 端點，驗證錯誤回報請求並透過 GitHub REST API 自動建立 Issue。
+ * 6. 掛載 /api/market/* 公開市場行情快取 API 與每日 Cron 排程（委派予 worker/market/handlers）。
  */
+
+import { handleMarketRequest, runMarketCronSync } from './market/handlers';
+import {
+  resolveConfiguredTeamDomain,
+  verifyCloudflareAccessRequest,
+} from './auth/accessJwt';
 
 /** Cloudflare Worker 環境綁定與 Secret 介面 */
 interface Env {
   /** Workers Static Assets 靜態資源綁定 */
   ASSETS: Fetcher;
+  /** Cloudflare Access Application AUD（設定後於 /api/* 啟用完整 RS256 JWKS 驗簽） */
+  CF_ACCESS_AUD?: string;
+  /** Cloudflare Access Team Domain（選填；設定後強制核對 JWT iss） */
+  CF_ACCESS_TEAM_DOMAIN?: string;
+  /** 本機開發環境是否強制啟用 Access JWT 驗證（設為 'true' 啟用） */
+  ENFORCE_ACCESS_JWT?: string;
   /** 透過 Cloudflare Worker Secret 注入之 Gemini API 金鑰 */
   GEMINI_API_KEY?: string;
   /** 透過 Cloudflare Worker Secret 注入之 GitHub Fine-grained PAT（僅需 Issues 讀寫權限） */
@@ -22,6 +35,10 @@ interface Env {
   GITHUB_OWNER?: string;
   /** 目標 GitHub 倉庫名稱（預設為 sanddollar） */
   GITHUB_REPO?: string;
+  /** 透過 Cloudflare Worker Secret 注入之 Supabase 專案網址 */
+  SUPABASE_URL?: string;
+  /** 透過 Cloudflare Worker Secret 注入之 Supabase Service Role / Secret 金鑰 */
+  SUPABASE_SERVICE_ROLE_KEY?: string;
 }
 
 /** 支援之圖片 MIME 類型白名單 */
@@ -268,10 +285,27 @@ function jsonResponse(
   const headers: Record<string, string> = {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
     ...extraHeaders,
   };
   return new Response(JSON.stringify(payload), {
     status,
+    headers,
+  });
+}
+
+/**
+ * 確保子模組（例如 /api/market/*）回傳之 API 回應亦附帶 `X-Content-Type-Options: nosniff`
+ */
+function withNoSniffHeader(response: Response): Response {
+  if (response.headers.get('X-Content-Type-Options') === 'nosniff') {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  headers.set('X-Content-Type-Options', 'nosniff');
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
     headers,
   });
 }
@@ -1029,35 +1063,50 @@ async function handleParseInvoice(request: Request, env: Env): Promise<Response>
   }
 }
 
-/**
- * 從 Cloudflare Access 傳入之 Cf-Access-Jwt-Assertion 標頭動態解析帳號 Team Domain (iss)
- * 嚴格檢核網域格式為 https://<team-name>.cloudflareaccess.com，避免寫死網址或 Open Redirect。
- */
-function extractAccessTeamDomain(request: Request): string | null {
-  const jwt = request.headers.get('cf-access-jwt-assertion');
-  if (!jwt) return null;
+/** ASCII 控制字元正規表示式（含 0x00-0x1F 與 0x7F），用於阻擋異常重新導向向量 */
+const CONTROL_CHAR_REGEX = /[\u0000-\u001f\u007f]/;
 
-  const segments = jwt.split('.');
-  if (segments.length < 2 || !segments[1]) return null;
+/**
+ * 解析並驗證站內安全重新導向目標 URL，嚴格防範 Open Redirect 與反斜線／控制字元繞過
+ */
+function resolveSafeInternalRedirectUrl(rawReturnTo: string | null, origin: string): string {
+  const fallbackUrl = new URL('/', origin).toString();
+  if (!rawReturnTo) {
+    return fallbackUrl;
+  }
+
+  if (
+    !rawReturnTo.startsWith('/') ||
+    rawReturnTo.startsWith('//') ||
+    rawReturnTo.includes('\\') ||
+    CONTROL_CHAR_REGEX.test(rawReturnTo)
+  ) {
+    return fallbackUrl;
+  }
+
+  let decodedReturnTo: string;
+  try {
+    decodedReturnTo = decodeURIComponent(rawReturnTo);
+  } catch {
+    return fallbackUrl;
+  }
+
+  if (
+    decodedReturnTo.startsWith('//') ||
+    decodedReturnTo.includes('\\') ||
+    CONTROL_CHAR_REGEX.test(decodedReturnTo)
+  ) {
+    return fallbackUrl;
+  }
 
   try {
-    const base64 = segments[1].replace(/-/g, '+').replace(/_/g, '/');
-    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=');
-    const binary = atob(padded);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) {
-      bytes[i] = binary.charCodeAt(i);
+    const target = new URL(rawReturnTo, origin);
+    if (target.origin !== origin) {
+      return fallbackUrl;
     }
-    const payload = JSON.parse(new TextDecoder().decode(bytes)) as { iss?: unknown };
-    if (typeof payload.iss !== 'string') return null;
-
-    const candidate = payload.iss.trim().replace(/\/+$/, '');
-    if (/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/i.test(candidate)) {
-      return candidate.toLowerCase();
-    }
-    return null;
+    return target.toString();
   } catch {
-    return null;
+    return fallbackUrl;
   }
 }
 
@@ -1065,10 +1114,10 @@ function extractAccessTeamDomain(request: Request): string | null {
  * 處理 AI 認證檢查、動態登出與登入導回端點 (GET /api/auth)
  * 由於位於受 Cloudflare Access 保護之 /api/* 路徑下：
  * - ?check=1：能到達 Worker 即代表已通過 Access 認證，回傳 200 JSON。
- * - ?logout=1：動態讀取 JWT 之 Team Domain 並清除本站 Cookie，302 導向全域登出後返回站內。
+ * - ?logout=1：僅依受信任環境變數 `CF_ACCESS_TEAM_DOMAIN` 清除本站 Cookie，302 導向全域登出後返回站內。
  * - 一般瀏覽器導向：完成 Cloudflare Access 驗證後安全導回站內頁面（預設首頁 /）。
  */
-function handleAuthEndpoint(request: Request, url: URL): Response {
+function handleAuthEndpoint(request: Request, url: URL, env: Env): Response {
   if (request.method !== 'GET') {
     return jsonResponse({ error: '僅支援 GET 請求' }, 405);
   }
@@ -1077,36 +1126,33 @@ function handleAuthEndpoint(request: Request, url: URL): Response {
     return jsonResponse({ authenticated: true }, 200);
   }
 
-  const rawReturnTo = url.searchParams.get('returnTo') || '/';
-  // 僅允許站內相對路徑（單一 / 開頭且不為 //），防止 Open Redirect
-  const safeReturnTo =
-    rawReturnTo.startsWith('/') && !rawReturnTo.startsWith('//') ? rawReturnTo : '/';
-  const redirectTarget = new URL(safeReturnTo, url.origin).toString();
+  const redirectTarget = resolveSafeInternalRedirectUrl(url.searchParams.get('returnTo'), url.origin);
 
   if (url.searchParams.get('logout') === '1') {
-    const teamDomain = extractAccessTeamDomain(request);
+    const teamDomain = resolveConfiguredTeamDomain(env);
     const logoutTarget = teamDomain
       ? `${teamDomain}/cdn-cgi/access/logout?returnTo=${encodeURIComponent(redirectTarget)}`
       : redirectTarget;
 
-    const headers = new Headers({
-      Location: logoutTarget,
-      'Cache-Control': 'no-store',
+    const response = new Response(null, {
+      status: 302,
+      headers: {
+        Location: logoutTarget,
+        'Cache-Control': 'no-store',
+      },
     });
     // 立即刪除本站之 Access App Cookie（不影響瀏覽器 IndexedDB 本機記帳資料）
-    headers.append(
+    // 於 Response 建立後附加 Set-Cookie，確保跨執行期（Workers / happy-dom）皆保留多筆標頭
+    response.headers.append(
       'Set-Cookie',
       'CF_Authorization=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; HttpOnly; SameSite=Lax'
     );
-    headers.append(
+    response.headers.append(
       'Set-Cookie',
       'CF_AppSession=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Secure; HttpOnly; SameSite=Lax'
     );
 
-    return new Response(null, {
-      status: 302,
-      headers,
-    });
+    return response;
   }
 
   return new Response(null, {
@@ -1510,23 +1556,65 @@ export default {
    */
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    // 折疊連續斜線，避免 //api/* 或 /API/* 等變形路徑繞過閘門並穿透至靜態資源
+    const normalizedPathname = url.pathname.replace(/\/{2,}/g, '/');
+    const isApiNamespace = /^\/api(?:\/|$)/i.test(normalizedPathname);
 
-    if (url.pathname === '/api/auth') {
-      return handleAuthEndpoint(request, url);
+    // 所有 /api 命名空間請求皆須先通過 Cloudflare Access JWT 縱深防禦（GET /api/auth?logout=1 例外以確保能清除 Cookie）
+    if (isApiNamespace) {
+      const isAuthLogout =
+        request.method === 'GET' &&
+        normalizedPathname === '/api/auth' &&
+        url.searchParams.get('logout') === '1';
+
+      if (!isAuthLogout) {
+        const authResult = await verifyCloudflareAccessRequest(request, env);
+        if (!authResult.ok) {
+          return jsonResponse({ error: authResult.error }, authResult.status);
+        }
+      }
     }
 
-    if (url.pathname === '/api/parse-invoice') {
+    if (normalizedPathname === '/api/auth') {
+      return handleAuthEndpoint(request, url, env);
+    }
+
+    if (normalizedPathname === '/api/parse-invoice') {
       return handleParseInvoice(request, env);
     }
 
-    if (url.pathname === '/api/report-bug') {
+    if (normalizedPathname === '/api/report-bug') {
       return handleReportBug(request, env);
     }
 
-    if (url.pathname.startsWith('/api/')) {
+    if (normalizedPathname.startsWith('/api/market/')) {
+      const marketUrl =
+        normalizedPathname === url.pathname
+          ? url
+          : (() => {
+              const normalizedUrl = new URL(url.toString());
+              normalizedUrl.pathname = normalizedPathname;
+              return normalizedUrl;
+            })();
+      const marketResponse = await handleMarketRequest(request, env, marketUrl);
+      return withNoSniffHeader(marketResponse);
+    }
+
+    if (isApiNamespace) {
       return jsonResponse({ error: '找不到對應的 API 路徑' }, 404);
     }
 
     return env.ASSETS.fetch(request);
+  },
+
+  /**
+   * Cloudflare Worker Cron 排程進入點（定時同步台股、美股、基金與匯率快取）
+   */
+  async scheduled(
+    controller: ScheduledController,
+    env: Env,
+    ctx: ExecutionContext
+  ): Promise<void> {
+    ctx.waitUntil(runMarketCronSync(controller.cron, env));
   },
 };
