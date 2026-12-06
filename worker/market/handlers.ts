@@ -236,6 +236,26 @@ async function parseJsonObjectBody(
 }
 
 /**
+ * 驗證幣別代碼是否符合嚴格 3 碼大寫英文字母格式
+ */
+function isValidCurrencyCode(code: string): boolean {
+  return STRICT_CURRENCY_CODE_REGEX.test(code);
+}
+
+/**
+ * 統一檢核單次查詢之標的與外幣數量上限，超限時回傳 HTTP 400 JSON 回應
+ */
+function validateQueryBatchLimits(assetCount: number, currencyCount: number): Response | null {
+  if (assetCount > MAX_QUOTE_ASSETS) {
+    return jsonResponse({ error: `單次查詢標的數量不可超過 ${MAX_QUOTE_ASSETS} 檔` }, 400);
+  }
+  if (currencyCount > MAX_QUOTE_CURRENCIES) {
+    return jsonResponse({ error: `單次查詢外幣數量不可超過 ${MAX_QUOTE_CURRENCIES} 種` }, 400);
+  }
+  return null;
+}
+
+/**
  * 清洗 /api/market/quotes 傳入的持倉標的清單，依 symbol 去重並強制驗證代碼與幣別白名單。
  */
 function sanitizeQuoteAssets(raw: unknown): QuoteAssetInput[] {
@@ -257,7 +277,7 @@ function sanitizeQuoteAssets(raw: unknown): QuoteAssetInput[] {
     let currency = defaultCurrency;
     if (typeof obj.currency === 'string' && obj.currency.trim()) {
       const normalizedCurrency = obj.currency.trim().toUpperCase();
-      if (!STRICT_CURRENCY_CODE_REGEX.test(normalizedCurrency)) {
+      if (!isValidCurrencyCode(normalizedCurrency)) {
         continue;
       }
       currency = normalizedCurrency;
@@ -284,7 +304,7 @@ function sanitizeCurrencyList(raw: unknown): string[] {
   for (const entry of raw) {
     if (typeof entry !== 'string') continue;
     const code = entry.trim().toUpperCase();
-    if (!code || code === 'TWD' || !STRICT_CURRENCY_CODE_REGEX.test(code) || seen.has(code)) {
+    if (!code || code === 'TWD' || !isValidCurrencyCode(code) || seen.has(code)) {
       continue;
     }
     seen.add(code);
@@ -315,12 +335,8 @@ async function handleMarketQuotes(
 
   const assets = sanitizeQuoteAssets(parsed.body.assets);
   const currencies = sanitizeCurrencyList(parsed.body.currencies);
-  if (assets.length > MAX_QUOTE_ASSETS) {
-    return jsonResponse({ error: `單次查詢標的數量不可超過 ${MAX_QUOTE_ASSETS} 檔` }, 400);
-  }
-  if (currencies.length > MAX_QUOTE_CURRENCIES) {
-    return jsonResponse({ error: `單次查詢外幣數量不可超過 ${MAX_QUOTE_CURRENCIES} 種` }, 400);
-  }
+  const limitError = validateQueryBatchLimits(assets.length, currencies.length);
+  if (limitError) return limitError;
 
   const today = deps?.today || getTaipeiToday();
   const fetcher = deps?.fetcher;
@@ -586,7 +602,7 @@ function parseStrictHistoryCurrencies(
     }
     const code = entry.trim().toUpperCase();
     if (!code) continue;
-    if (!STRICT_CURRENCY_CODE_REGEX.test(code)) {
+    if (!isValidCurrencyCode(code)) {
       return { ok: false, error: '包含無效的幣別代碼格式' };
     }
     if (code !== 'TWD' && !seen.has(code)) {
@@ -649,12 +665,8 @@ async function handleMarketHistory(
 
   const symbols = symbolsResult.symbols;
   const currencies = currenciesResult.currencies;
-  if (symbols.length > MAX_QUOTE_ASSETS) {
-    return jsonResponse({ error: `單次查詢標的數量不可超過 ${MAX_QUOTE_ASSETS} 檔` }, 400);
-  }
-  if (currencies.length > MAX_QUOTE_CURRENCIES) {
-    return jsonResponse({ error: `單次查詢外幣數量不可超過 ${MAX_QUOTE_CURRENCIES} 種` }, 400);
-  }
+  const limitError = validateQueryBatchLimits(symbols.length, currencies.length);
+  if (limitError) return limitError;
   const startDate = rawStartDate || undefined;
   const endDate = rawEndDate || undefined;
 

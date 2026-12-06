@@ -42,6 +42,7 @@ import type {
   InvestmentSymbolRecord,
   MarketSyncMetadata,
 } from '@/types/investment';
+import { isFileWithinImportLimit } from '@/investment/importers/utils';
 import {
   INVESTMENT_PNL_SCHEME_STORAGE_KEY,
   useInvestmentPreferences,
@@ -53,9 +54,6 @@ import {
   type TrackedAssetItem,
 } from '@/investment/utils/marketApi';
 import InvestmentImportWizardModal from './InvestmentImportWizardModal.vue';
-
-/** 匯入備份 JSON 檔案大小上限（10 MB） */
-const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
 
 /** 共用投資模組盈虧色系與 Prefer 追蹤標的偏好 */
 const {
@@ -585,7 +583,7 @@ async function handleSelectBackupFile(event: Event) {
   const file = input.files?.[0];
   if (!file) return;
 
-  if (file.size > MAX_IMPORT_FILE_BYTES) {
+  if (!isFileWithinImportLimit(file)) {
     backupFeedback.value = {
       type: 'error',
       message: '備份檔案大小超過 10 MB 上限，請確認檔案是否正確。',

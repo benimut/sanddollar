@@ -30,7 +30,7 @@ import {
 import { CATHAY_SEC_TW_CSV_PLUGIN_ID } from '@/investment/importers/plugins/cathaySecTwCsvPlugin';
 import { getBrokerImportPluginById, getBrokerImportPlugins } from '@/investment/importers/registry';
 import { commitBrokerImport, previewBrokerImport } from '@/investment/importers/pipeline';
-import { normalizeAssetNameForLookup } from '@/investment/importers/utils';
+import { isFileWithinImportLimit, normalizeAssetNameForLookup } from '@/investment/importers/utils';
 import type {
   BrokerImportPreviewResult,
   ImportRowDailySyncMeta,
@@ -72,9 +72,6 @@ const emit = defineEmits<{
   (e: 'close'): void;
   (e: 'imported', payload: { importedCount: number; accountId: number }): void;
 }>();
-
-/** 匯入 CSV 檔案大小上限（10 MB） */
-const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
 
 /** 原生 <dialog> 元素參照 */
 const dialogRef = ref<HTMLDialogElement | null>(null);
@@ -1076,7 +1073,7 @@ async function handleFileSelected(event: Event) {
   const file = input.files?.[0];
   if (!file) return;
 
-  if (file.size > MAX_IMPORT_FILE_BYTES) {
+  if (!isFileWithinImportLimit(file)) {
     rawFileBytes.value = null;
     selectedFileName.value = '';
     previewResult.value = null;

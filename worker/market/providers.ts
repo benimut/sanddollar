@@ -723,16 +723,33 @@ export function inferTwAssetType(symbol: string): 'tw_stock' | 'tw_etf' {
   return /^00\d{2,}[A-Z]?$/i.test(cleaned) ? 'tw_etf' : 'tw_stock';
 }
 
+export { isValidMarketSymbol } from './supabaseClient';
+
+/** TWSE 每日全市場收盤行情 OpenAPI 原始資料列結構 */
+interface TwseRawDailyRow {
+  Code?: unknown;
+  Name?: unknown;
+  ClosingPrice?: unknown;
+  Date?: unknown;
+}
+
+/** TPEx 上櫃每日全市場收盤行情 OpenAPI 原始資料列結構 */
+interface TpexRawDailyRow {
+  SecuritiesCompanyCode?: unknown;
+  CompanyName?: unknown;
+  Close?: unknown;
+  Date?: unknown;
+}
+
 /**
- * 嚴格驗證市場標的代碼白名單（防禦 SSRF、路徑穿越與 URL 注入攻擊）：
- * 僅允許英數字、`.` 與 `-`，長度介於 1～15 字元，且拒絕 `..`、首尾點號與任何 URL 控制字元。
+ * 並行抓取 TWSE（STOCK_DAY_ALL）與 TPEx（tpex_mainboard_quotes）全市場原始每日收盤清單
  */
-export function isValidMarketSymbol(symbol: string): boolean {
-  if (typeof symbol !== 'string') return false;
-  if (symbol.length < 1 || symbol.length > 15) return false;
-  if (symbol.includes('..')) return false;
-  if (symbol.startsWith('.') || symbol.endsWith('.')) return false;
-  return /^[A-Za-z0-9][A-Za-z0-9.-]{0,14}$/.test(symbol);
+async function fetchTwExchangeRawSnapshots(fetcher: typeof fetch) {
+  const [twseRes, tpexRes] = await Promise.all([
+    safeFetchJson<TwseRawDailyRow[]>(fetcher, TWSE_SYMBOL_DIRECTORY_URL),
+    safeFetchJson<TpexRawDailyRow[]>(fetcher, TPEX_SYMBOL_DIRECTORY_URL),
+  ]);
+  return { twseRes, tpexRes };
 }
 
 /**
@@ -743,13 +760,7 @@ export async function fetchTwSymbolDirectory(
   options?: ProviderOptions
 ): Promise<TwSymbolDirectoryResult> {
   const fetcher = options?.fetcher ?? fetch;
-  const [twseRes, tpexRes] = await Promise.all([
-    safeFetchJson<Array<{ Code?: unknown; Name?: unknown }>>(fetcher, TWSE_SYMBOL_DIRECTORY_URL),
-    safeFetchJson<Array<{ SecuritiesCompanyCode?: unknown; CompanyName?: unknown }>>(
-      fetcher,
-      TPEX_SYMBOL_DIRECTORY_URL
-    ),
-  ]);
+  const { twseRes, tpexRes } = await fetchTwExchangeRawSnapshots(fetcher);
 
   const entryMap = new Map<string, TwSymbolDirectoryEntry>();
   const sources: TwMarketExchange[] = [];
@@ -848,20 +859,7 @@ export async function fetchTwMarketBatchQuotes(
   const twseMap = new Map<string, MarketQuoteResult & { ok: true }>();
   const tpexMap = new Map<string, MarketQuoteResult & { ok: true }>();
 
-  const [twseRes, tpexRes] = await Promise.all([
-    safeFetchJson<Array<{ Code?: unknown; Name?: unknown; ClosingPrice?: unknown; Date?: unknown }>>(
-      fetcher,
-      TWSE_SYMBOL_DIRECTORY_URL
-    ),
-    safeFetchJson<
-      Array<{
-        SecuritiesCompanyCode?: unknown;
-        CompanyName?: unknown;
-        Close?: unknown;
-        Date?: unknown;
-      }>
-    >(fetcher, TPEX_SYMBOL_DIRECTORY_URL),
-  ]);
+  const { twseRes, tpexRes } = await fetchTwExchangeRawSnapshots(fetcher);
 
   if (twseRes.ok && Array.isArray(twseRes.data)) {
     for (const row of twseRes.data) {

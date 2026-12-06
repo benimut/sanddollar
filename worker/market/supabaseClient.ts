@@ -67,6 +67,18 @@ export class SupabaseClientError extends Error {
 const SUPABASE_URL_REGEX = /https?:\/\/[a-z0-9-]+\.supabase\.co(?:\/[^\s"'`)\]}]*)?/gi;
 
 /**
+ * 嚴格驗證市場標的代碼白名單（防禦 SSRF、路徑穿越與 PostgREST 運算子注入攻擊）：
+ * 僅允許英數字、`.` 與 `-`，長度介於 1～15 字元，且拒絕 `..`、首尾點號與任何 URL 控制字元。
+ */
+export function isValidMarketSymbol(symbol: string): boolean {
+  if (typeof symbol !== 'string') return false;
+  if (symbol.length < 1 || symbol.length > 15) return false;
+  if (symbol.includes('..')) return false;
+  if (symbol.startsWith('.') || symbol.endsWith('.')) return false;
+  return /^[A-Za-z0-9][A-Za-z0-9.-]{0,14}$/.test(symbol);
+}
+
+/**
  * 遮罩字串中的 Supabase Secret 金鑰、JWT Token、指定原始金鑰與 Supabase 專案網址，避免於錯誤日誌或 HTTP 回應中洩漏。
  */
 export function maskSensitiveKey(rawText: string, extraSecret?: string, extraUrl?: string): string {
@@ -278,17 +290,6 @@ export function createSupabaseClient(options: CreateSupabaseClientOptions) {
   }
 
   /**
-   * 驗證追蹤標的代碼是否符合安全白名單（防範 PostgREST 過濾器運算子與路徑注入）
-   */
-  function isSafeTrackedSymbol(symbol: string): boolean {
-    if (typeof symbol !== 'string') return false;
-    if (symbol.length < 1 || symbol.length > 15) return false;
-    if (symbol.includes('..')) return false;
-    if (symbol.startsWith('.') || symbol.endsWith('.')) return false;
-    return /^[A-Za-z0-9][A-Za-z0-9.-]{0,14}$/.test(symbol);
-  }
-
-  /**
    * 將字串陣列格式化為 PostgREST `in.(...)` 篩選表達式。
    */
   function formatInFilter(values: string[]): string {
@@ -340,7 +341,7 @@ export function createSupabaseClient(options: CreateSupabaseClientOptions) {
       symbol: string,
       patch: Partial<Omit<MarketTrackedAssetRow, 'symbol'>>
     ): Promise<MarketTrackedAssetRow | null> {
-      if (!isSafeTrackedSymbol(symbol)) {
+      if (!isValidMarketSymbol(symbol)) {
         throw new SupabaseClientError('無效的追蹤標的代碼格式', 400);
       }
 

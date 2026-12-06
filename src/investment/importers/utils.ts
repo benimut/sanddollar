@@ -8,6 +8,19 @@ import type { ImportRawInput } from './types';
 /** UTF-8 BOM 字元 */
 export const UTF8_BOM = '\uFEFF';
 
+/** 匯入／備份檔案大小上限（10 MB） */
+export const MAX_IMPORT_FILE_BYTES = 10 * 1024 * 1024;
+
+/**
+ * 檢查檔案大小是否位於允許的匯入上限（10 MB）內
+ *
+ * @param file - 具備 `size` 屬性的檔案物件
+ * @returns 未超過上限回傳 `true`，超過則回傳 `false`
+ */
+export function isFileWithinImportLimit(file: Pick<File, 'size'>): boolean {
+  return file.size <= MAX_IMPORT_FILE_BYTES;
+}
+
 /**
  * 剝除字串開頭可能存在的 UTF-8 BOM 字元
  *
