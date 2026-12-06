@@ -24,12 +24,15 @@ import {
   fetchFxRate,
   fetchMarketQuote,
   fetchMarketSplits,
+  fetchTwMarketBatchQuotes,
   fetchTwSymbolDirectory,
   getTaipeiToday,
   isValidMarketSymbol,
   type MarketAssetType,
+  type MarketQuoteResult,
   type ProviderHint,
   type SplitLookupAssetInput,
+  type TwMarketBatchQuotesResult,
   type TwMarketExchange,
 } from './providers';
 
@@ -79,6 +82,27 @@ export interface TrackedAssetDto {
   updatedAt: string;
 }
 
+/** Market API JSON 請求本文體積上限（32 KB） */
+const MAX_MARKET_JSON_BYTES = 32 * 1024;
+
+/** 單次查詢／寫入市場標的數量上限（50 檔） */
+const MAX_QUOTE_ASSETS = 50;
+
+/** 單次查詢外幣幣別數量上限（15 種） */
+const MAX_QUOTE_CURRENCIES = 15;
+
+/** 資產名稱最大寫入長度 */
+const MAX_ASSET_NAME_LENGTH = 80;
+
+/** Cron 排程單檔降級查詢次數上限（保護 Worker 子請求配額） */
+const MAX_CRON_SINGLE_FALLBACKS = 10;
+
+/** Cron 排程單次最多執行追蹤狀態 PATCH 更新筆數上限（保護 Worker 子請求預算） */
+const MAX_CRON_PATCH_UPDATES = 25;
+
+/** 台股名稱對照表 Edge Cache 固定去識別化鍵值 */
+const TW_SYMBOLS_CACHE_KEY = 'https://market-cache.internal/api/market/tw-symbols/v1';
+
 /**
  * 建構標準 JSON 回應並附上基礎安全與快取控制標頭。
  */
@@ -88,6 +112,7 @@ function jsonResponse(payload: unknown, status = 200, cacheControl = 'no-store')
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': cacheControl,
+      'X-Content-Type-Options': 'nosniff',
     },
   });
 }
@@ -152,27 +177,47 @@ function toFxDto(row: MarketDailyFxRow) {
 }
 
 /**
- * 將例外物件安全轉換為 HTTP 錯誤回應（全面遮罩任何 Supabase Secret / JWT）。
+ * 將例外物件安全轉換為 HTTP 錯誤回應（全面遮罩任何 Supabase Secret / JWT / 專案網址；5xx 對外收斂為通用安全訊息）。
  */
-function buildSafeErrorResponse(err: unknown, rawSecret: string): Response {
+function buildSafeErrorResponse(err: unknown, rawSecret: string, rawUrl?: string): Response {
   const rawMessage = err instanceof Error ? err.message : String(err || '市場行情服務異常');
-  const safeMessage = maskSensitiveKey(rawMessage, rawSecret).slice(0, 240) || '市場行情服務異常';
+  const safeMessage =
+    maskSensitiveKey(rawMessage, rawSecret, rawUrl).slice(0, 240) || '市場行情服務異常';
   const status =
     err instanceof SupabaseClientError && err.status && err.status >= 400 ? err.status : 502;
+
+  if (status >= 500) {
+    console.error('[market-api] 伺服器內部錯誤:', safeMessage);
+    return jsonResponse({ error: '市場行情服務暫時異常，請稍後再試。' }, status);
+  }
+
   return jsonResponse({ error: safeMessage }, status);
 }
 
 /**
- * 安全解析 JSON 請求本文；無效時回傳 400 Response。
+ * 安全解析 JSON 請求本文；檢查 32 KB 體積上限，超限回傳 413、無效時回傳 400 Response。
  */
 async function parseJsonObjectBody(
   request: Request
 ): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; response: Response }> {
+  const contentLengthHeader = request.headers.get('content-length');
+  if (contentLengthHeader) {
+    const parsedLength = Number(contentLengthHeader);
+    if (Number.isFinite(parsedLength) && parsedLength > MAX_MARKET_JSON_BYTES) {
+      return { ok: false, response: jsonResponse({ error: '請求內容超過大小上限' }, 413) };
+    }
+  }
+
   let rawText: string;
   try {
     rawText = await request.text();
   } catch {
     return { ok: false, response: jsonResponse({ error: '無法讀取請求內容' }, 400) };
+  }
+
+  const byteLength = new TextEncoder().encode(rawText).byteLength;
+  if (byteLength > MAX_MARKET_JSON_BYTES) {
+    return { ok: false, response: jsonResponse({ error: '請求內容超過大小上限' }, 413) };
   }
 
   if (!rawText.trim()) {
@@ -191,7 +236,27 @@ async function parseJsonObjectBody(
 }
 
 /**
- * 清洗 /api/market/quotes 傳入的持倉標的清單，依 symbol 去重。
+ * 驗證幣別代碼是否符合嚴格 3 碼大寫英文字母格式
+ */
+function isValidCurrencyCode(code: string): boolean {
+  return STRICT_CURRENCY_CODE_REGEX.test(code);
+}
+
+/**
+ * 統一檢核單次查詢之標的與外幣數量上限，超限時回傳 HTTP 400 JSON 回應
+ */
+function validateQueryBatchLimits(assetCount: number, currencyCount: number): Response | null {
+  if (assetCount > MAX_QUOTE_ASSETS) {
+    return jsonResponse({ error: `單次查詢標的數量不可超過 ${MAX_QUOTE_ASSETS} 檔` }, 400);
+  }
+  if (currencyCount > MAX_QUOTE_CURRENCIES) {
+    return jsonResponse({ error: `單次查詢外幣數量不可超過 ${MAX_QUOTE_CURRENCIES} 種` }, 400);
+  }
+  return null;
+}
+
+/**
+ * 清洗 /api/market/quotes 傳入的持倉標的清單，依 symbol 去重並強制驗證代碼與幣別白名單。
  */
 function sanitizeQuoteAssets(raw: unknown): QuoteAssetInput[] {
   if (!Array.isArray(raw)) return [];
@@ -203,17 +268,24 @@ function sanitizeQuoteAssets(raw: unknown): QuoteAssetInput[] {
     const obj = entry as Record<string, unknown>;
     const symbol = typeof obj.symbol === 'string' ? obj.symbol.trim() : '';
     const assetTypeRaw = typeof obj.assetType === 'string' ? obj.assetType.trim() : '';
-    if (!symbol || !VALID_ASSET_TYPES.has(assetTypeRaw as MarketAssetType)) continue;
+    if (!symbol || !isValidMarketSymbol(symbol)) continue;
+    if (!VALID_ASSET_TYPES.has(assetTypeRaw as MarketAssetType)) continue;
     if (seen.has(symbol)) continue;
-    seen.add(symbol);
 
     const assetType = assetTypeRaw as MarketAssetType;
-    const assetName = typeof obj.assetName === 'string' ? obj.assetName.trim() : '';
     const defaultCurrency = assetType.startsWith('us_') ? 'USD' : 'TWD';
-    const currency =
-      typeof obj.currency === 'string' && obj.currency.trim()
-        ? obj.currency.trim().toUpperCase()
-        : defaultCurrency;
+    let currency = defaultCurrency;
+    if (typeof obj.currency === 'string' && obj.currency.trim()) {
+      const normalizedCurrency = obj.currency.trim().toUpperCase();
+      if (!isValidCurrencyCode(normalizedCurrency)) {
+        continue;
+      }
+      currency = normalizedCurrency;
+    }
+
+    seen.add(symbol);
+    const assetName =
+      typeof obj.assetName === 'string' ? obj.assetName.trim().slice(0, MAX_ASSET_NAME_LENGTH) : '';
 
     result.push({ symbol, assetName, assetType, currency });
   }
@@ -222,7 +294,7 @@ function sanitizeQuoteAssets(raw: unknown): QuoteAssetInput[] {
 }
 
 /**
- * 清洗並去重外幣幣別代碼清單（自動排除 TWD）。
+ * 清洗並去重外幣幣別代碼清單（僅允許 3 碼大寫英文字母並排除 TWD）。
  */
 function sanitizeCurrencyList(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
@@ -232,7 +304,9 @@ function sanitizeCurrencyList(raw: unknown): string[] {
   for (const entry of raw) {
     if (typeof entry !== 'string') continue;
     const code = entry.trim().toUpperCase();
-    if (!code || code === 'TWD' || seen.has(code)) continue;
+    if (!code || code === 'TWD' || !isValidCurrencyCode(code) || seen.has(code)) {
+      continue;
+    }
     seen.add(code);
     result.push(code);
   }
@@ -261,6 +335,9 @@ async function handleMarketQuotes(
 
   const assets = sanitizeQuoteAssets(parsed.body.assets);
   const currencies = sanitizeCurrencyList(parsed.body.currencies);
+  const limitError = validateQueryBatchLimits(assets.length, currencies.length);
+  if (limitError) return limitError;
+
   const today = deps?.today || getTaipeiToday();
   const fetcher = deps?.fetcher;
 
@@ -276,12 +353,12 @@ async function handleMarketQuotes(
       existingTracked.map((row) => [row.symbol, row])
     );
 
-    // 僅新增尚未存在於 market_tracked_assets 的標的，保留既有 is_active 與 provider_hint
+    // 僅新增尚未存在於 market_tracked_assets 的標的，保留既有 is_active 與 provider_hint；絕不將使用者自訂名稱寫入共享資料庫
     const newTrackedPayloads = assets
       .filter((a) => !trackedMap.has(a.symbol))
       .map((a) => ({
         symbol: a.symbol,
-        asset_name: a.assetName,
+        asset_name: '',
         asset_type: a.assetType,
         currency: a.currency,
         provider_hint: 'auto',
@@ -338,14 +415,13 @@ async function handleMarketQuotes(
         continue;
       }
 
-      // 情況 C：快取未命中且允許自動抓取 → 呼叫外部公開來源並寫回快取與追蹤狀態
+      // 情況 C：快取未命中且允許自動抓取 → 呼叫外部公開來源並寫回快取與追蹤狀態（不帶入自訂名稱）
       const quoteRes = await fetchMarketQuote(
         {
           symbol: asset.symbol,
           assetType: asset.assetType,
           currency: asset.currency,
           providerHint,
-          assetName: asset.assetName,
         },
         { fetcher, today }
       );
@@ -372,8 +448,8 @@ async function handleMarketQuotes(
           last_source: quoteRes.source,
           last_fetched_date: priceDate,
           last_error: null,
-          ...(tracked && !tracked.asset_name && quoteRes.assetName
-            ? { asset_name: quoteRes.assetName }
+          ...((!tracked || !tracked.asset_name) && quoteRes.assetName
+            ? { asset_name: quoteRes.assetName.slice(0, MAX_ASSET_NAME_LENGTH) }
             : {}),
         });
       } else {
@@ -456,6 +532,87 @@ async function handleMarketQuotes(
   return jsonResponse({ prices: pricesOut, fx: fxOut, errors: errorsOut }, 200);
 }
 
+/** 嚴格的三碼大寫 ISO 幣別代碼正規表示式 */
+const STRICT_CURRENCY_CODE_REGEX = /^[A-Z]{3}$/;
+
+/** 嚴格的增量備份 ISO 8601 日期／時間戳記正規表示式 */
+const STRICT_SINCE_ISO_REGEX =
+  /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2}))?$/;
+
+/**
+ * 驗證是否為嚴格的 YYYY-MM-DD 真實曆法日期（排除如 2026-02-30 或夾帶 PostgREST 運算子之字串）
+ */
+function isValidIsoCalendarDate(raw: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const utcDate = new Date(Date.UTC(year, month - 1, day));
+  return (
+    utcDate.getUTCFullYear() === year &&
+    utcDate.getUTCMonth() === month - 1 &&
+    utcDate.getUTCDate() === day
+  );
+}
+
+/**
+ * 嚴格解析並驗證 /api/market/history 的標的代碼陣列
+ */
+function parseStrictHistorySymbols(
+  raw: unknown
+): { ok: true; symbols: string[] } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true, symbols: [] };
+  if (!Array.isArray(raw)) return { ok: false, error: 'symbols 必須為字串陣列' };
+
+  const seen = new Set<string>();
+  const symbols: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string') {
+      return { ok: false, error: '包含無效的標的代碼格式' };
+    }
+    const trimmed = entry.trim();
+    if (!trimmed) continue;
+    if (!isValidMarketSymbol(trimmed)) {
+      return { ok: false, error: '包含無效的標的代碼格式' };
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      symbols.push(trimmed);
+    }
+  }
+  return { ok: true, symbols };
+}
+
+/**
+ * 嚴格解析並驗證 /api/market/history 的外幣代碼陣列（僅接受 3 碼大寫英文字母，並排除 TWD）
+ */
+function parseStrictHistoryCurrencies(
+  raw: unknown
+): { ok: true; currencies: string[] } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true, currencies: [] };
+  if (!Array.isArray(raw)) return { ok: false, error: 'currencies 必須為字串陣列' };
+
+  const seen = new Set<string>();
+  const currencies: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string') {
+      return { ok: false, error: '包含無效的幣別代碼格式' };
+    }
+    const code = entry.trim().toUpperCase();
+    if (!code) continue;
+    if (!isValidCurrencyCode(code)) {
+      return { ok: false, error: '包含無效的幣別代碼格式' };
+    }
+    if (code !== 'TWD' && !seen.has(code)) {
+      seen.add(code);
+      currencies.push(code);
+    }
+  }
+  return { ok: true, currencies };
+}
+
 /**
  * 處理 POST /api/market/history：查詢指定代碼、幣別與起訖日期之每日歷史行情與匯率。
  */
@@ -470,20 +627,48 @@ async function handleMarketHistory(
   const parsed = await parseJsonObjectBody(request);
   if (!parsed.ok) return parsed.response;
 
-  const symbols = Array.isArray(parsed.body.symbols)
-    ? Array.from(
-        new Set(
-          parsed.body.symbols
-            .filter((s): s is string => typeof s === 'string')
-            .map((s) => s.trim())
-            .filter(Boolean)
-        )
-      )
-    : [];
-  const currencies = sanitizeCurrencyList(parsed.body.currencies);
-  const startDate =
-    typeof parsed.body.startDate === 'string' ? parsed.body.startDate.trim() : undefined;
-  const endDate = typeof parsed.body.endDate === 'string' ? parsed.body.endDate.trim() : undefined;
+  const symbolsResult = parseStrictHistorySymbols(parsed.body.symbols);
+  if (!symbolsResult.ok) {
+    return jsonResponse({ error: symbolsResult.error }, 400);
+  }
+
+  const currenciesResult = parseStrictHistoryCurrencies(parsed.body.currencies);
+  if (!currenciesResult.ok) {
+    return jsonResponse({ error: currenciesResult.error }, 400);
+  }
+
+  if (
+    parsed.body.startDate !== undefined &&
+    parsed.body.startDate !== null &&
+    typeof parsed.body.startDate !== 'string'
+  ) {
+    return jsonResponse({ error: '無效的起始日期格式（需為 YYYY-MM-DD）' }, 400);
+  }
+  if (
+    parsed.body.endDate !== undefined &&
+    parsed.body.endDate !== null &&
+    typeof parsed.body.endDate !== 'string'
+  ) {
+    return jsonResponse({ error: '無效的結束日期格式（需為 YYYY-MM-DD）' }, 400);
+  }
+
+  const rawStartDate =
+    typeof parsed.body.startDate === 'string' ? parsed.body.startDate.trim() : '';
+  const rawEndDate = typeof parsed.body.endDate === 'string' ? parsed.body.endDate.trim() : '';
+
+  if (rawStartDate && !isValidIsoCalendarDate(rawStartDate)) {
+    return jsonResponse({ error: '無效的起始日期格式（需為 YYYY-MM-DD）' }, 400);
+  }
+  if (rawEndDate && !isValidIsoCalendarDate(rawEndDate)) {
+    return jsonResponse({ error: '無效的結束日期格式（需為 YYYY-MM-DD）' }, 400);
+  }
+
+  const symbols = symbolsResult.symbols;
+  const currencies = currenciesResult.currencies;
+  const limitError = validateQueryBatchLimits(symbols.length, currencies.length);
+  if (limitError) return limitError;
+  const startDate = rawStartDate || undefined;
+  const endDate = rawEndDate || undefined;
 
   const priceRows =
     symbols.length > 0
@@ -551,7 +736,7 @@ async function handleMarketTracked(
     } catch {
       return jsonResponse({ error: '無效的標的代碼格式' }, 400);
     }
-    if (!symbol || symbol.includes('/')) {
+    if (!symbol || symbol.includes('/') || !isValidMarketSymbol(symbol)) {
       return jsonResponse({ error: '無效的標的代碼格式' }, 400);
     }
 
@@ -629,15 +814,27 @@ async function handleMarketSyncStatus(
 }
 
 /**
- * 驗證並正規化選填的 ISO 8601 時間戳記查詢參數
+ * 嚴格驗證並正規化選填的 ISO 8601 時間戳記查詢參數；格式或曆法日期不合法時回傳失敗結果
  */
-function sanitizeSinceParam(raw: string | null): string | undefined {
-  if (!raw) return undefined;
+function parseStrictSinceParam(
+  raw: string | null
+): { ok: true; value: string | undefined } | { ok: false } {
+  if (!raw) return { ok: true, value: undefined };
   const trimmed = raw.trim();
-  if (!trimmed) return undefined;
+  if (!trimmed) return { ok: true, value: undefined };
+
+  if (!STRICT_SINCE_ISO_REGEX.test(trimmed)) {
+    return { ok: false };
+  }
+  if (!isValidIsoCalendarDate(trimmed.slice(0, 10))) {
+    return { ok: false };
+  }
   const parsed = Date.parse(trimmed);
-  if (!Number.isFinite(parsed)) return undefined;
-  return trimmed;
+  if (!Number.isFinite(parsed)) {
+    return { ok: false };
+  }
+  const normalizedValue = trimmed.endsWith('Z') ? trimmed : new Date(trimmed).toISOString();
+  return { ok: true, value: normalizedValue };
 }
 
 /**
@@ -652,9 +849,16 @@ async function handleMarketBackup(
     return jsonResponse({ error: '僅支援 GET 請求' }, 405);
   }
 
-  const sinceTracked = sanitizeSinceParam(url.searchParams.get('sinceTracked'));
-  const sincePrices = sanitizeSinceParam(url.searchParams.get('sincePrices'));
-  const sinceFx = sanitizeSinceParam(url.searchParams.get('sinceFx'));
+  const sinceTrackedRes = parseStrictSinceParam(url.searchParams.get('sinceTracked'));
+  const sincePricesRes = parseStrictSinceParam(url.searchParams.get('sincePrices'));
+  const sinceFxRes = parseStrictSinceParam(url.searchParams.get('sinceFx'));
+  if (!sinceTrackedRes.ok || !sincePricesRes.ok || !sinceFxRes.ok) {
+    return jsonResponse({ error: '無效的增量備份時間戳記參數格式' }, 400);
+  }
+
+  const sinceTracked = sinceTrackedRes.value;
+  const sincePrices = sincePricesRes.value;
+  const sinceFx = sinceFxRes.value;
 
   // 若帶入 skipTracked=1 / skipPrices=1 / skipFx=1（表無變動），可完全跳過該表查詢
   const skipTracked = url.searchParams.get('skipTracked') === '1';
@@ -711,7 +915,8 @@ function getCloudflareDefaultCache(): Cache | undefined {
 
 /**
  * 處理 GET /api/market/tw-symbols（免 Supabase）：
- * 並行向 TWSE 與 TPEx 取得台股名稱對照表並合併去重，僅於雙市場皆成功且有資料時設定公開快取 1 小時。
+ * 並行向 TWSE 與 TPEx 取得台股名稱對照表並合併去重；僅於雙市場皆成功且無誤時寫入去識別化 Edge Cache，
+ * 並以 `Cache-Control: private, max-age=3600` 回應客戶端。
  */
 async function handleMarketTwSymbols(
   request: Request,
@@ -719,6 +924,20 @@ async function handleMarketTwSymbols(
 ): Promise<Response> {
   if (request.method !== 'GET') {
     return jsonResponse({ error: '僅支援 GET 請求' }, 405);
+  }
+
+  const edgeCache = getCloudflareDefaultCache();
+  const cacheKeyRequest = new Request(TW_SYMBOLS_CACHE_KEY, { method: 'GET' });
+  if (edgeCache) {
+    try {
+      const cachedRes = await edgeCache.match(cacheKeyRequest);
+      if (cachedRes && cachedRes.ok) {
+        const cachedPayload = (await cachedRes.json()) as unknown;
+        return jsonResponse(cachedPayload, 200, 'private, max-age=3600');
+      }
+    } catch {
+      // Cache API 異常時安全略過，直接降級查詢上游
+    }
   }
 
   const result = await fetchTwSymbolDirectory({ fetcher: deps?.fetcher });
@@ -732,21 +951,30 @@ async function handleMarketTwSymbols(
     );
   }
 
-  // 僅當 TWSE 與 TPEx 雙市場皆成功且無任何錯誤時，允許公開邊緣快取 3600 秒
+  const responsePayload = {
+    items: result.items,
+    errors: result.errors,
+  };
+
+  // 僅當 TWSE 與 TPEx 雙市場皆成功且無任何錯誤時，寫入邊緣快取並回傳 private 快取 3600 秒
   const bothMarketsSucceeded =
     result.sources.includes('TWSE') &&
     result.sources.includes('TPEx') &&
     result.errors.length === 0;
-  const cacheControl = bothMarketsSucceeded ? 'public, max-age=3600' : 'no-store';
+  const cacheControl = bothMarketsSucceeded ? 'private, max-age=3600' : 'no-store';
 
-  return jsonResponse(
-    {
-      items: result.items,
-      errors: result.errors,
-    },
-    200,
-    cacheControl
-  );
+  if (bothMarketsSucceeded && edgeCache) {
+    try {
+      await edgeCache.put(
+        cacheKeyRequest,
+        jsonResponse(responsePayload, 200, 'public, max-age=3600')
+      );
+    } catch {
+      // Cache API 寫入異常時安全略過
+    }
+  }
+
+  return jsonResponse(responsePayload, 200, cacheControl);
 }
 
 /**
@@ -978,7 +1206,7 @@ export async function handleMarketRequest(
 
     return jsonResponse({ error: '找不到對應的市場行情 API 路徑' }, 404);
   } catch (err: unknown) {
-    return buildSafeErrorResponse(err, config.serviceRoleKey);
+    return buildSafeErrorResponse(err, config.serviceRoleKey, config.url);
   }
 }
 
@@ -1032,19 +1260,57 @@ export async function runMarketCronSync(
 
     const pricesToUpsert: Array<Omit<MarketDailyPriceRow, 'updated_at'>> = [];
 
+    // 若目標包含可使用批次清單之台股／台股 ETF，迴圈前先抓一次 TWSE + TPEx 全市場收盤清單降載
+    const hasBatchEligibleTwAssets = targetAssets.some(
+      (row) =>
+        (row.asset_type === 'tw_stock' || row.asset_type === 'tw_etf') &&
+        (row.provider_hint === 'auto' ||
+          row.provider_hint === 'twse' ||
+          row.provider_hint === 'tpex')
+    );
+    const twBatch: TwMarketBatchQuotesResult | null = hasBatchEligibleTwAssets
+      ? await fetchTwMarketBatchQuotes({ fetcher, today })
+      : null;
+
+    let fallbackCount = 0;
+    let patchCount = 0;
+
     for (const asset of targetAssets) {
       if (!VALID_ASSET_TYPES.has(asset.asset_type as MarketAssetType)) continue;
 
-      const quoteRes = await fetchMarketQuote(
-        {
-          symbol: asset.symbol,
-          assetType: asset.asset_type as MarketAssetType,
-          currency: asset.currency,
-          providerHint: asset.provider_hint as ProviderHint,
-          assetName: asset.asset_name,
-        },
-        { fetcher, today }
-      );
+      const providerHint = asset.provider_hint as ProviderHint;
+      let quoteRes: MarketQuoteResult | undefined;
+
+      if (
+        twBatch &&
+        (asset.asset_type === 'tw_stock' || asset.asset_type === 'tw_etf') &&
+        (providerHint === 'auto' || providerHint === 'twse' || providerHint === 'tpex')
+      ) {
+        const symbolKey = asset.symbol.trim().toUpperCase();
+        if (providerHint === 'twse') {
+          quoteRes = twBatch.twseMap.get(symbolKey);
+        } else if (providerHint === 'tpex') {
+          quoteRes = twBatch.tpexMap.get(symbolKey);
+        } else {
+          quoteRes = twBatch.twseMap.get(symbolKey) ?? twBatch.tpexMap.get(symbolKey);
+        }
+      }
+
+      if (!quoteRes) {
+        if (fallbackCount >= MAX_CRON_SINGLE_FALLBACKS) {
+          continue;
+        }
+        fallbackCount += 1;
+        quoteRes = await fetchMarketQuote(
+          {
+            symbol: asset.symbol,
+            assetType: asset.asset_type as MarketAssetType,
+            currency: asset.currency,
+            providerHint,
+          },
+          { fetcher, today }
+        );
+      }
 
       if (quoteRes.ok) {
         const priceDate = quoteRes.date || today;
@@ -1055,12 +1321,26 @@ export async function runMarketCronSync(
           currency: quoteRes.currency,
           source: quoteRes.source,
         });
-        await client.patchTrackedAsset(asset.symbol, {
-          last_source: quoteRes.source,
-          last_fetched_date: priceDate,
-          last_error: null,
-        });
-      } else {
+
+        const isStatusUnchanged =
+          asset.last_source === quoteRes.source &&
+          asset.last_fetched_date === priceDate &&
+          asset.last_error === null &&
+          Boolean(asset.asset_name);
+
+        if (!isStatusUnchanged && patchCount < MAX_CRON_PATCH_UPDATES) {
+          patchCount += 1;
+          await client.patchTrackedAsset(asset.symbol, {
+            last_source: quoteRes.source,
+            last_fetched_date: priceDate,
+            last_error: null,
+            ...(!asset.asset_name && quoteRes.assetName
+              ? { asset_name: quoteRes.assetName.slice(0, MAX_ASSET_NAME_LENGTH) }
+              : {}),
+          });
+        }
+      } else if (asset.last_error !== quoteRes.error && patchCount < MAX_CRON_PATCH_UPDATES) {
+        patchCount += 1;
         await client.patchTrackedAsset(asset.symbol, {
           last_error: quoteRes.error,
         });
@@ -1102,7 +1382,7 @@ export async function runMarketCronSync(
     }
   } catch (err: unknown) {
     const rawMsg = err instanceof Error ? err.message : String(err || '未知錯誤');
-    const safeMsg = maskSensitiveKey(rawMsg, config.serviceRoleKey).slice(0, 240);
+    const safeMsg = maskSensitiveKey(rawMsg, config.serviceRoleKey, config.url).slice(0, 240);
     console.error('[market-cron] 排程執行異常:', safeMsg);
   }
 }

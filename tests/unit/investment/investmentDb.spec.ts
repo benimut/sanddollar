@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import Dexie from 'dexie';
 import {
   db as dailyDb,
@@ -423,6 +423,50 @@ describe('SandDollarInvestmentDB 獨立投資資料庫服務 (investmentDb)', ()
       } finally {
         await dailyDb.expenses.clear();
         await dailyDb.incomes.clear();
+      }
+    });
+
+    it('呼叫 clearAllInvestmentData 應連動清除 localStorage 投資偏好鍵並保留無關日常偏好鍵', async () => {
+      const storageMap = new Map<string, string>();
+      const mockStorage = {
+        getItem: (key: string) => storageMap.get(key) ?? null,
+        setItem: (key: string, val: string) => {
+          storageMap.set(key, String(val));
+        },
+        removeItem: (key: string) => {
+          storageMap.delete(key);
+        },
+        clear: () => {
+          storageMap.clear();
+        },
+      };
+      const originalWindowDesc =
+        typeof window !== 'undefined'
+          ? Object.getOwnPropertyDescriptor(window, 'localStorage')
+          : undefined;
+      vi.stubGlobal('localStorage', mockStorage);
+      if (typeof window !== 'undefined') {
+        Object.defineProperty(window, 'localStorage', {
+          value: mockStorage,
+          configurable: true,
+        });
+      }
+
+      try {
+        localStorage.setItem('sanddollar_inv_preferred_symbols', '["2330","0050"]');
+        localStorage.setItem('sanddollar_inv_pnl_scheme', 'red_profit');
+        localStorage.setItem('sanddollar_daily_pref', 'keep_me');
+
+        await clearAllInvestmentData();
+
+        expect(localStorage.getItem('sanddollar_inv_preferred_symbols')).toBeNull();
+        expect(localStorage.getItem('sanddollar_inv_pnl_scheme')).toBeNull();
+        expect(localStorage.getItem('sanddollar_daily_pref')).toBe('keep_me');
+      } finally {
+        vi.unstubAllGlobals();
+        if (typeof window !== 'undefined' && originalWindowDesc) {
+          Object.defineProperty(window, 'localStorage', originalWindowDesc);
+        }
       }
     });
   });

@@ -30,7 +30,7 @@ import {
 import { CATHAY_SEC_TW_CSV_PLUGIN_ID } from '@/investment/importers/plugins/cathaySecTwCsvPlugin';
 import { getBrokerImportPluginById, getBrokerImportPlugins } from '@/investment/importers/registry';
 import { commitBrokerImport, previewBrokerImport } from '@/investment/importers/pipeline';
-import { normalizeAssetNameForLookup } from '@/investment/importers/utils';
+import { isFileWithinImportLimit, normalizeAssetNameForLookup } from '@/investment/importers/utils';
 import type {
   BrokerImportPreviewResult,
   ImportRowDailySyncMeta,
@@ -1072,6 +1072,19 @@ async function handleFileSelected(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
+
+  if (!isFileWithinImportLimit(file)) {
+    rawFileBytes.value = null;
+    selectedFileName.value = '';
+    previewResult.value = null;
+    commitSummary.value = null;
+    input.value = '';
+    if (fileInputRef.value) {
+      fileInputRef.value.value = '';
+    }
+    actionError.value = '檔案大小超過 10 MB 上限，請縮小檔案後再試。';
+    return;
+  }
 
   selectedFileName.value = file.name;
   forceDuplicateIndices.value = [];

@@ -3,17 +3,17 @@
  * @description Cloudflare Access JWT 縱深防禦驗證模組
  *
  * 職責：
- * 1. 於 Worker `/api/*` 入口執行應用程式層級之 Cloudflare Access JWT（`Cf-Access-Jwt-Assertion`）防禦性檢核。
- * 2. 提供 `normalizeTeamDomain` 嚴格檢核與正規化 `https://<team>.cloudflareaccess.com` 網域格式。
- * 3. 在未設定 `CF_ACCESS_AUD` 時執行結構、合法 `iss`、`exp`／`nbf` 檢查；設定 `CF_ACCESS_AUD` 時執行完整 RS256 JWKS 驗簽與 `aud` 驗證。
+ * 1. 於 Worker `/api/*` 入口執行應用程式層級之 Cloudflare Access JWT（`Cf-Access-Jwt-Assertion`）Fail-Closed 驗證。
+ * 2. 提供 `normalizeTeamDomain` 與 `resolveConfiguredTeamDomain` 嚴格檢核與正規化 `https://<team>.cloudflareaccess.com` 網域格式。
+ * 3. 要求完整設定 `CF_ACCESS_AUD`（支援逗號分隔多組 AUD）與 `CF_ACCESS_TEAM_DOMAIN` 後，執行完整 RS256 JWKS 驗簽、`iss`、`aud`、`exp`／`nbf` 驗證。
  * 4. 維護記憶體內 JWKS 公鑰快取，遇未知 `kid` 時自動刷新一次並支援測試清除快取。
  */
 
 /** Cloudflare Access JWT 驗證所需環境設定 */
 export interface AccessJwtEnv {
-  /** Cloudflare Access Application AUD（設定後啟用完整 RS256 驗簽與 aud 檢核） */
+  /** Cloudflare Access Application AUD（支援逗號分隔多組；雲端環境必填） */
   CF_ACCESS_AUD?: string;
-  /** Cloudflare Access Team Domain（選填；設定後強制要求 JWT `iss` 與之一致） */
+  /** Cloudflare Access Team Domain（雲端環境必填；強制要求 JWT `iss` 與之一致） */
   CF_ACCESS_TEAM_DOMAIN?: string;
   /** 是否於本機開發 Host（localhost / 127.0.0.1 / [::1]）強制啟用 JWT 驗證 */
   ENFORCE_ACCESS_JWT?: string;
@@ -30,7 +30,7 @@ export interface AccessJwtDeps {
 /** Cloudflare Access 驗證結果聯合型別 */
 export type AccessVerifyResult =
   | { ok: true; teamDomain?: string }
-  | { ok: false; status: 401; error: string };
+  | { ok: false; status: 401 | 503; error: string };
 
 /** 解析後之 JWT Header 與 Payload 結構 */
 interface DecodedJwt {
@@ -101,6 +101,31 @@ function normalizeConfiguredTeamDomain(raw: string): string | null {
   if (!trimmed) return null;
   const candidate = BARE_TEAM_DOMAIN_REGEX.test(trimmed) ? `https://${trimmed}` : trimmed;
   return normalizeTeamDomain(candidate);
+}
+
+/**
+ * 解析並嚴格正規化環境設定中的 `CF_ACCESS_TEAM_DOMAIN`
+ * 相容裸網域 `<team>.cloudflareaccess.com` 與 `https://<team>.cloudflareaccess.com`，不合法或空白回傳 `null`。
+ */
+export function resolveConfiguredTeamDomain(env: AccessJwtEnv): string | null {
+  if (typeof env.CF_ACCESS_TEAM_DOMAIN !== 'string') {
+    return null;
+  }
+  return normalizeConfiguredTeamDomain(env.CF_ACCESS_TEAM_DOMAIN);
+}
+
+/**
+ * 解析逗號分隔的 `CF_ACCESS_AUD` 設定，逐項去除空白並過濾空字串
+ * 支援同時設定正式環境與 Preview 環境多組 Application AUD。
+ */
+function parseConfiguredAudList(rawAud: unknown): string[] {
+  if (typeof rawAud !== 'string') {
+    return [];
+  }
+  return rawAud
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
 }
 
 /**
@@ -199,14 +224,14 @@ export function extractAccessTeamDomainFromRequest(request: Request): string | n
 }
 
 /**
- * 檢查 JWT `aud` 宣告是否包含預期之 Access Application AUD
+ * 檢查 JWT `aud` 宣告是否包含任一預期之 Access Application AUD
  */
-function hasMatchingAudience(audClaim: unknown, expectedAud: string): boolean {
+function hasMatchingAudience(audClaim: unknown, expectedAudList: readonly string[]): boolean {
   if (typeof audClaim === 'string') {
-    return audClaim === expectedAud;
+    return expectedAudList.includes(audClaim);
   }
   if (Array.isArray(audClaim)) {
-    return audClaim.some((entry) => typeof entry === 'string' && entry === expectedAud);
+    return audClaim.some((entry) => typeof entry === 'string' && expectedAudList.includes(entry));
   }
   return false;
 }
@@ -374,6 +399,13 @@ function unauthorized(error: string): AccessVerifyResult {
 }
 
 /**
+ * 建構標準 503 伺服器設定不完整結果（Fail-Closed）
+ */
+function serviceUnavailable(error: string): AccessVerifyResult {
+  return { ok: false, status: 503, error };
+}
+
+/**
  * 驗證進入 Worker 的請求是否攜帶合法有效的 Cloudflare Access JWT
  */
 export async function verifyCloudflareAccessRequest(
@@ -381,8 +413,26 @@ export async function verifyCloudflareAccessRequest(
   env: AccessJwtEnv,
   deps?: AccessJwtDeps
 ): Promise<AccessVerifyResult> {
-  if (isLocalDevelopmentRequest(request) && env.ENFORCE_ACCESS_JWT !== 'true') {
+  // 只要任一雲端 Access 設定存在，即使為本機 Host 亦停用開發豁免，避免環境設定混用造成繞過
+  const hasAnyCloudAccessConfig = Boolean(
+    (typeof env.CF_ACCESS_AUD === 'string' && env.CF_ACCESS_AUD.trim()) ||
+      (typeof env.CF_ACCESS_TEAM_DOMAIN === 'string' && env.CF_ACCESS_TEAM_DOMAIN.trim())
+  );
+
+  if (
+    isLocalDevelopmentRequest(request) &&
+    !hasAnyCloudAccessConfig &&
+    env.ENFORCE_ACCESS_JWT !== 'true'
+  ) {
     return { ok: true };
+  }
+
+  const expectedAudList = parseConfiguredAudList(env.CF_ACCESS_AUD);
+  const expectedTeamDomain = resolveConfiguredTeamDomain(env);
+  if (expectedAudList.length === 0 || !expectedTeamDomain) {
+    return serviceUnavailable(
+      '伺服器尚未完成 Cloudflare Access 驗證設定（CF_ACCESS_AUD / CF_ACCESS_TEAM_DOMAIN），已拒絕存取。'
+    );
   }
 
   const rawToken = request.headers.get('cf-access-jwt-assertion')?.trim() ?? '';
@@ -396,18 +446,16 @@ export async function verifyCloudflareAccessRequest(
   }
 
   const { header, payload } = decoded;
-  const teamDomain = typeof payload.iss === 'string' ? normalizeTeamDomain(payload.iss) : null;
-  if (!teamDomain) {
-    return unauthorized('Cloudflare Access 簽發網域無效');
+  if (header.alg !== 'RS256') {
+    return unauthorized('Cloudflare Access 憑證簽章演算法不支援');
   }
 
-  const configuredTeamDomainRaw =
-    typeof env.CF_ACCESS_TEAM_DOMAIN === 'string' ? env.CF_ACCESS_TEAM_DOMAIN.trim() : '';
-  if (configuredTeamDomainRaw) {
-    const expectedTeamDomain = normalizeConfiguredTeamDomain(configuredTeamDomainRaw);
-    if (!expectedTeamDomain || expectedTeamDomain !== teamDomain) {
-      return unauthorized('Cloudflare Access Team Domain 不符');
-    }
+  const issTeamDomain = typeof payload.iss === 'string' ? normalizeTeamDomain(payload.iss) : null;
+  if (!issTeamDomain) {
+    return unauthorized('Cloudflare Access 簽發網域無效');
+  }
+  if (issTeamDomain !== expectedTeamDomain) {
+    return unauthorized('Cloudflare Access Team Domain 不符');
   }
 
   const nowSeconds = deps?.nowSeconds ? deps.nowSeconds() : Math.floor(Date.now() / 1000);
@@ -425,22 +473,21 @@ export async function verifyCloudflareAccessRequest(
     }
   }
 
-  const expectedAud = typeof env.CF_ACCESS_AUD === 'string' ? env.CF_ACCESS_AUD.trim() : '';
-  if (expectedAud) {
-    if (header.alg !== 'RS256') {
-      return unauthorized('Cloudflare Access 憑證簽章演算法不支援');
-    }
-
-    if (!hasMatchingAudience(payload.aud, expectedAud)) {
-      return unauthorized('Cloudflare Access 應用程式 AUD 驗證失敗');
-    }
-
-    const fetcher = deps?.fetcher ?? fetch;
-    const signatureValid = await verifyRs256JwtSignature(decoded, teamDomain, fetcher, nowSeconds);
-    if (!signatureValid) {
-      return unauthorized('Cloudflare Access 憑證簽章驗證失敗');
-    }
+  if (!hasMatchingAudience(payload.aud, expectedAudList)) {
+    return unauthorized('Cloudflare Access 應用程式 AUD 驗證失敗');
   }
 
-  return { ok: true, teamDomain };
+  const fetcher = deps?.fetcher ?? fetch;
+  // 一律以伺服器端驗證通過之 expectedTeamDomain 抓取 JWKS，根絕跨租戶 JWKS SSRF
+  const signatureValid = await verifyRs256JwtSignature(
+    decoded,
+    expectedTeamDomain,
+    fetcher,
+    nowSeconds
+  );
+  if (!signatureValid) {
+    return unauthorized('Cloudflare Access 憑證簽章驗證失敗');
+  }
+
+  return { ok: true, teamDomain: expectedTeamDomain };
 }

@@ -42,6 +42,7 @@ import type {
   InvestmentSymbolRecord,
   MarketSyncMetadata,
 } from '@/types/investment';
+import { isFileWithinImportLimit } from '@/investment/importers/utils';
 import {
   INVESTMENT_PNL_SCHEME_STORAGE_KEY,
   useInvestmentPreferences,
@@ -581,6 +582,18 @@ async function handleSelectBackupFile(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
+
+  if (!isFileWithinImportLimit(file)) {
+    backupFeedback.value = {
+      type: 'error',
+      message: '備份檔案大小超過 10 MB 上限，請確認檔案是否正確。',
+    };
+    input.value = '';
+    if (backupFileInputRef.value) {
+      backupFileInputRef.value.value = '';
+    }
+    return;
+  }
 
   backupFeedback.value = null;
   try {

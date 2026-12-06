@@ -823,4 +823,19 @@ export async function clearAllInvestmentData(
     if (dbInstance.syncMetadata) await dbInstance.syncMetadata.clear();
     if (dbInstance.symbols) await dbInstance.symbols.clear();
   });
+
+  if (dbInstance === investmentDb) {
+    try {
+      const storage =
+        typeof localStorage !== 'undefined'
+          ? localStorage
+          : typeof window !== 'undefined'
+            ? window.localStorage
+            : undefined;
+      storage?.removeItem('sanddollar_inv_preferred_symbols');
+      storage?.removeItem('sanddollar_inv_pnl_scheme');
+    } catch {
+      /* 略過受限環境例外 */
+    }
+  }
 }

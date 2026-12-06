@@ -740,6 +740,111 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       expect(updatedExp?.totalAmount).toBe(2800);
       expect(updatedExp?.merchant).toBe('測試消費門市');
     });
+
+    it('日常收入同步與更新備註脫敏：withdraw 與 dividend（含現金股利／借券費／存款息）應剝除委託書號與入帳帳號，僅保留使用者備註', async () => {
+      // 1. withdraw（目標為日常收入 income）含委託書號與入帳帳號＋剩餘備註
+      const withdrawEvent: SyncedInvestmentEvent = {
+        id: 21,
+        accountId: 1,
+        date: '2026-04-01',
+        type: 'withdraw',
+        currency: 'TWD',
+        amount: 15000,
+        note: '委託書號：A98765，入帳帳號 01234567890123，現金股利',
+        createdAt: 2001,
+        updatedAt: 2001,
+      };
+      const syncedWithdraw = await syncInvestmentEventToDaily(
+        withdrawEvent,
+        {
+          enabled: true,
+          targetDailyType: 'income',
+          category: '投資收益',
+          incomeSource: '證券帳戶',
+        },
+        isolatedDailyDb
+      );
+      expect(syncedWithdraw?.syncedDailyType).toBe('income');
+      const withdrawIncome = await isolatedDailyDb.incomes.get(syncedWithdraw!.syncedDailyRecordId);
+      expect(withdrawIncome?.note).toBe('現金股利');
+
+      // 2. dividend（涵蓋 dividend / securities_lending / interest）含敏感字樣＋剩餘備註
+      const dividendCategories: Array<'dividend' | 'securities_lending' | 'interest'> = [
+        'dividend',
+        'securities_lending',
+        'interest',
+      ];
+      for (let i = 0; i < dividendCategories.length; i++) {
+        const incomeCategory = dividendCategories[i];
+        const divEvent: SyncedInvestmentEvent = {
+          id: 30 + i,
+          accountId: 1,
+          date: '2026-04-02',
+          type: 'dividend',
+          incomeCategory,
+          currency: 'TWD',
+          ...(incomeCategory === 'dividend'
+            ? { symbol: '2330', assetName: '台積電', assetType: 'tw_stock' as const }
+            : {}),
+          amount: 2000 + i * 100,
+          note: '委託書號：A98765，入帳帳號 01234567890123，現金股利',
+          createdAt: 2010 + i,
+          updatedAt: 2010 + i,
+        };
+        const syncedDiv = await syncInvestmentEventToDaily(
+          divEvent,
+          {
+            enabled: true,
+            category: '投資收益',
+            incomeSource: '證券帳戶',
+          },
+          isolatedDailyDb
+        );
+        expect(syncedDiv?.syncedDailyType).toBe('income');
+        const divIncome = await isolatedDailyDb.incomes.get(syncedDiv!.syncedDailyRecordId);
+        expect(divIncome?.note).toBe('現金股利');
+      }
+
+      // 3. note 僅含敏感資訊、剝除後無剩餘文字時，日常端 note 應為 undefined
+      const sensitiveOnlyEvent: SyncedInvestmentEvent = {
+        id: 40,
+        accountId: 1,
+        date: '2026-04-03',
+        type: 'dividend',
+        incomeCategory: 'dividend',
+        currency: 'TWD',
+        symbol: '0050',
+        assetName: '元大台灣50',
+        assetType: 'tw_etf',
+        amount: 3500,
+        note: '委託書號：A98765，入帳帳號 01234567890123',
+        createdAt: 2020,
+        updatedAt: 2020,
+      };
+      const syncedSensitiveOnly = await syncInvestmentEventToDaily(
+        sensitiveOnlyEvent,
+        {
+          enabled: true,
+          category: '投資收益',
+          incomeSource: '證券帳戶',
+        },
+        isolatedDailyDb
+      );
+      const sensitiveOnlyIncome = await isolatedDailyDb.incomes.get(
+        syncedSensitiveOnly!.syncedDailyRecordId
+      );
+      expect(sensitiveOnlyIncome?.note).toBeUndefined();
+
+      // 4. updateSyncedDailyRecord('income', ...) 更新時亦須脫敏並僅保留剩餘備註
+      await updateSyncedDailyRecord(
+        'income',
+        syncedWithdraw!.syncedDailyRecordId,
+        { note: '委託書號: ORDER99，帳戶 0130000123456789，補發股息' },
+        isolatedDailyDb
+      );
+      const updatedIncome = await isolatedDailyDb.incomes.get(syncedWithdraw!.syncedDailyRecordId);
+      expect(updatedIncome?.note).toBe('補發股息');
+    });
   });
 
   // ==========================================================================

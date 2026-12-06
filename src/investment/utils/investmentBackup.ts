@@ -228,6 +228,7 @@ function parseAndValidateBackupJson(
     if (
       !acc ||
       typeof acc !== 'object' ||
+      Array.isArray(acc) ||
       typeof acc.name !== 'string' ||
       !acc.name.trim() ||
       typeof acc.initialCapitalTwd !== 'number' ||
@@ -243,6 +244,7 @@ function parseAndValidateBackupJson(
     if (
       !ev ||
       typeof ev !== 'object' ||
+      Array.isArray(ev) ||
       typeof ev.accountId !== 'number' ||
       typeof ev.date !== 'string' ||
       !ev.date.trim() ||
@@ -250,6 +252,42 @@ function parseAndValidateBackupJson(
       typeof ev.currency !== 'string'
     ) {
       return { valid: false, error: '投資備份格式錯誤：events 包含不合法的事件資料' };
+    }
+  }
+
+  for (const snap of priceSnapshots) {
+    if (
+      !snap ||
+      typeof snap !== 'object' ||
+      Array.isArray(snap) ||
+      typeof snap.symbol !== 'string' ||
+      !snap.symbol.trim() ||
+      typeof snap.date !== 'string' ||
+      !snap.date.trim() ||
+      typeof snap.price !== 'number' ||
+      !Number.isFinite(snap.price) ||
+      snap.price <= 0
+    ) {
+      return { valid: false, error: '投資備份格式錯誤：priceSnapshots 包含不合法的行情快照資料' };
+    }
+  }
+
+  for (const fx of fxSnapshots) {
+    if (
+      !fx ||
+      typeof fx !== 'object' ||
+      Array.isArray(fx) ||
+      typeof fx.baseCurrency !== 'string' ||
+      !fx.baseCurrency.trim() ||
+      typeof fx.quoteCurrency !== 'string' ||
+      !fx.quoteCurrency.trim() ||
+      typeof fx.date !== 'string' ||
+      !fx.date.trim() ||
+      typeof fx.rate !== 'number' ||
+      !Number.isFinite(fx.rate) ||
+      fx.rate <= 0
+    ) {
+      return { valid: false, error: '投資備份格式錯誤：fxSnapshots 包含不合法的匯率快照資料' };
     }
   }
 
@@ -266,6 +304,93 @@ function parseAndValidateBackupJson(
         ...(Array.isArray(symbols) ? { symbols } : {}),
       },
     },
+  };
+}
+
+/**
+ * 以明確欄位白名單清洗備份投資帳戶資料，剝除 `id` 與任何未知屬性
+ */
+function sanitizeBackupAccount(src: InvestmentAccount): Omit<InvestmentAccount, 'id'> {
+  const now = Date.now();
+  return {
+    name: src.name,
+    initialCapitalTwd: src.initialCapitalTwd,
+    initialCapitalDate: src.initialCapitalDate,
+    ...(typeof src.note === 'string' ? { note: src.note } : {}),
+    createdAt: normNum(src.createdAt) ?? now,
+    updatedAt: normNum(src.updatedAt) ?? now,
+  };
+}
+
+/**
+ * 以明確欄位白名單清洗備份投資事件資料，刻意排除 `id`、`syncedDailyType`、`syncedDailyRecordId` 與未知屬性
+ */
+function sanitizeBackupEvent(
+  src: InvestmentEvent,
+  resolvedAccountId: number,
+  resolvedTargetAccountId: number | undefined,
+  resolvedLotAllocations: Array<{ buyEventId: number; quantity: number }> | undefined,
+): Omit<InvestmentEvent, 'id'> {
+  const now = Date.now();
+  return {
+    accountId: resolvedAccountId,
+    date: src.date,
+    type: src.type,
+    ...(src.tradeKind !== undefined ? { tradeKind: src.tradeKind } : {}),
+    ...(src.incomeCategory !== undefined ? { incomeCategory: src.incomeCategory } : {}),
+    currency: src.currency,
+    ...(src.amount !== undefined ? { amount: src.amount } : {}),
+    ...(src.twdEquivalent !== undefined ? { twdEquivalent: src.twdEquivalent } : {}),
+    ...(resolvedTargetAccountId !== undefined ? { targetAccountId: resolvedTargetAccountId } : {}),
+    ...(src.fromCurrency !== undefined ? { fromCurrency: src.fromCurrency } : {}),
+    ...(src.fromAmount !== undefined ? { fromAmount: src.fromAmount } : {}),
+    ...(src.toCurrency !== undefined ? { toCurrency: src.toCurrency } : {}),
+    ...(src.toAmount !== undefined ? { toAmount: src.toAmount } : {}),
+    ...(src.symbol !== undefined ? { symbol: src.symbol } : {}),
+    ...(src.assetName !== undefined ? { assetName: src.assetName } : {}),
+    ...(src.assetType !== undefined ? { assetType: src.assetType } : {}),
+    ...(src.quantity !== undefined ? { quantity: src.quantity } : {}),
+    ...(src.unitPrice !== undefined ? { unitPrice: src.unitPrice } : {}),
+    ...(src.fee !== undefined ? { fee: src.fee } : {}),
+    ...(src.feeCurrency !== undefined ? { feeCurrency: src.feeCurrency } : {}),
+    ...(src.tax !== undefined ? { tax: src.tax } : {}),
+    ...(src.allocationMode !== undefined ? { allocationMode: src.allocationMode } : {}),
+    ...(resolvedLotAllocations !== undefined ? { lotAllocations: resolvedLotAllocations } : {}),
+    ...(src.actionKind !== undefined ? { actionKind: src.actionKind } : {}),
+    ...(src.ratioNumerator !== undefined ? { ratioNumerator: src.ratioNumerator } : {}),
+    ...(src.ratioDenominator !== undefined ? { ratioDenominator: src.ratioDenominator } : {}),
+    ...(src.note !== undefined ? { note: src.note } : {}),
+    ...(src.externalRefHash !== undefined ? { externalRefHash: src.externalRefHash } : {}),
+    createdAt: normNum(src.createdAt) ?? now,
+    updatedAt: normNum(src.updatedAt) ?? now,
+  };
+}
+
+/**
+ * 以明確欄位白名單清洗備份行情快照資料，剝除 `id` 與未知屬性並補齊選填欄位預設值
+ */
+function sanitizeBackupPriceSnapshot(src: MarketPriceSnapshot): Omit<MarketPriceSnapshot, 'id'> {
+  return {
+    symbol: src.symbol,
+    date: src.date,
+    price: src.price,
+    currency: normStr(src.currency) || 'TWD',
+    source: normStr(src.source),
+    updatedAt: normNum(src.updatedAt) ?? Date.now(),
+  };
+}
+
+/**
+ * 以明確欄位白名單清洗備份匯率快照資料，剝除 `id` 與未知屬性並補齊選填欄位預設值
+ */
+function sanitizeBackupFxSnapshot(src: MarketFxSnapshot): Omit<MarketFxSnapshot, 'id'> {
+  return {
+    baseCurrency: src.baseCurrency,
+    quoteCurrency: src.quoteCurrency,
+    date: src.date,
+    rate: src.rate,
+    source: normStr(src.source),
+    updatedAt: normNum(src.updatedAt) ?? Date.now(),
   };
 }
 
@@ -311,8 +436,8 @@ async function computeInvestmentMergePlan(
     } else {
       const tempId = nextTempAccountId;
       nextTempAccountId -= 1;
-      const { id: oldId, ...rest } = srcAcc;
-      accountsToAdd.push({ tempId, record: { ...rest } });
+      const oldId = srcAcc.id;
+      accountsToAdd.push({ tempId, record: sanitizeBackupAccount(srcAcc) });
       if (oldId !== undefined) {
         accountIdMap.set(oldId, tempId);
       }
@@ -410,13 +535,13 @@ async function computeInvestmentMergePlan(
     const tempEventId = nextTempEventId;
     nextTempEventId -= 1;
 
-    const { id: oldEventId, ...rest } = srcEv;
-    const remappedRecord: Omit<InvestmentEvent, 'id'> = {
-      ...rest,
-      accountId: resolvedAccountId,
-      ...(resolvedTargetAccountId !== undefined ? { targetAccountId: resolvedTargetAccountId } : {}),
-      ...(resolvedLotAllocations !== undefined ? { lotAllocations: resolvedLotAllocations } : {}),
-    };
+    const oldEventId = srcEv.id;
+    const remappedRecord = sanitizeBackupEvent(
+      srcEv,
+      resolvedAccountId,
+      resolvedTargetAccountId,
+      resolvedLotAllocations,
+    );
 
     eventsToAdd.push({ tempId: tempEventId, record: remappedRecord });
     if (oldEventId !== undefined) {
@@ -437,8 +562,7 @@ async function computeInvestmentMergePlan(
       skippedCount.priceSnapshots += 1;
     } else {
       existingPriceKeys.add(key);
-      const { id: _id, ...rest } = snap;
-      priceSnapshotsToAdd.push({ ...rest });
+      priceSnapshotsToAdd.push(sanitizeBackupPriceSnapshot(snap));
     }
   }
 
@@ -452,8 +576,7 @@ async function computeInvestmentMergePlan(
       skippedCount.fxSnapshots += 1;
     } else {
       existingFxKeys.add(key);
-      const { id: _id, ...rest } = snap;
-      fxSnapshotsToAdd.push({ ...rest });
+      fxSnapshotsToAdd.push(sanitizeBackupFxSnapshot(snap));
     }
   }
 
