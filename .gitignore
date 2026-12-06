@@ -3,8 +3,11 @@
 GEMINI.md
 
 # Local specifications and test reports
+docs/
 docs/spec/
 docs/test_report/
+*_plan.md
+*_spec.md
 
 # Dependencies
 node_modules/
@@ -44,3 +47,11 @@ pnpm-debug.log*
 # Test reports and artifacts
 playwright-report/
 test-results/
+
+# 個人財務資料與本地匯出備份檔（禁止誤入版本控制）
+*.csv
+*.pdf
+*.xlsx
+*.xls
+*backup*.json
+*.local.*
