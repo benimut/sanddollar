@@ -421,13 +421,23 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     const { container, cleanup } = mountComponent(InvestmentHoldingsView);
     await flushUi();
 
-    // 按鈕外應顯示最新資料時間（2026/11/10），按鈕內不含時間文字
+    // 依執行環境本地時區推算預期的 YYYY/MM/DD 與 YYYY/MM/DD HH:mm 字串（對應植入的 2026-11-10T22:30:00Z）
+    const expectedDate = new Date('2026-11-10T22:30:00Z');
+    const expectedDatePart = [
+      expectedDate.getFullYear(),
+      String(expectedDate.getMonth() + 1).padStart(2, '0'),
+      String(expectedDate.getDate()).padStart(2, '0'),
+    ].join('/');
+    const expectedLocalLabel = `${expectedDatePart} ${String(expectedDate.getHours()).padStart(2, '0')}:${String(expectedDate.getMinutes()).padStart(2, '0')}`;
+
+    // 按鈕外應顯示本地化最新資料時間，按鈕內不含該本地日期與時間文字
     const syncBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('同步最新報價'),
     ) as HTMLButtonElement;
     expect(syncBtn).toBeDefined();
-    expect(syncBtn.textContent).not.toContain('2026/11/10');
-    expect(container.textContent).toContain('2026/11/10');
+    expect(syncBtn.textContent).not.toContain(expectedDatePart);
+    expect(syncBtn.textContent).not.toContain(expectedLocalLabel);
+    expect(container.textContent).toContain(`最新資料：${expectedLocalLabel}`);
 
     syncBtn.click();
     await flushUi(5);

@@ -1,0 +1,352 @@
+/**
+ * @file tests/unit/workerQuotaGuard.spec.ts
+ * @description Worker 資源配額與每日軟上限保護（`POST /api/parse-invoice` 與 `MARKET_KV` 合併寫入節流守衛）單元測試
+ *
+ * 驗證範圍：
+ * - 垂直切片 3（`POST /api/parse-invoice` 每日上限保護）：
+ *   1. 綁定 `MARKET_KV` 且設定自訂 `DAILY_PARSE_INVOICE_LIMIT` 時，額度內放行並以 48 小時 TTL 寫入每日計數鍵，超額回傳 HTTP 429 且不再呼叫外部 Gemini API。
+ *   2. 未設定 `DAILY_PARSE_INVOICE_LIMIT` 時套用預設每日上限 50，已達上限時直接回傳 HTTP 429 且外部 fetch 次數為 0。
+ *   3. 未綁定 `MARKET_KV` 時向下相容，維持既有發票辨識流程回傳 HTTP 200。
+ * - 垂直切片 4（`MARKET_KV` 非必要合併寫入每日軟上限保護，預設 200 次/天）：
+ *   1. 同日多次合併寫入累計 `dailyMergeDate` 與 `dailyMergeWrites`。
+ *   2. 達預設每日軟上限 200 次時略過非必要合併寫入且不呼叫 `kv.put`。
+ *   3. 跨 UTC 日期後自動重置計數並恢復寫入。
+ *   4. 每日台股排程 `refreshTwSymbolsInKv` 不受軟上限阻擋，且保留當日計數不歸零。
+ */
+
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import worker from '../../worker/index';
+import { createMockKvNamespace } from './investment/helpers/mockCloudflare';
+import {
+  mergeDiscoveredSymbolsIntoKv,
+  refreshTwSymbolsInKv,
+  SYMBOL_DIRECTORY_KV_KEY,
+  type KVNamespaceLike,
+  type SymbolDirectoryEntry,
+} from '../../worker/market/kvDirectory';
+
+/** 測試用 Worker 環境綁定介面（擴充每日限額環境變數以驗證契約） */
+interface TestQuotaWorkerEnv {
+  ASSETS: { fetch: (request: Request) => Promise<Response> };
+  GEMINI_API_KEY?: string;
+  MARKET_KV?: KVNamespaceLike;
+  DAILY_PARSE_INVOICE_LIMIT?: string;
+}
+
+/** 每日計數鍵預期自動過期秒數（48 小時） */
+const EXPECTED_QUOTA_TTL_SECONDS = 172800;
+
+/** 符合 `extractParseInvoiceRequest` 最小驗證之合成 JPEG Base64 酬載 */
+const MINIMAL_VALID_JPEG_BASE64 = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAs=';
+
+/**
+ * 取得今日 UTC 日期對應之發票辨識每日計數 KV 鍵名
+ */
+function getTodayParseInvoiceQuotaKey(): string {
+  const utcDate = new Date().toISOString().slice(0, 10);
+  return `quota:parse_invoice:${utcDate}`;
+}
+
+/**
+ * 建立測試用 `POST http://localhost:8788/api/parse-invoice` 合法 JSON 請求
+ * （使用 `localhost` 使 Cloudflare Access JWT 依本機規則自動豁免）
+ */
+function createValidParseInvoiceRequest(): Request {
+  return new Request('http://localhost:8788/api/parse-invoice', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      imageBase64: MINIMAL_VALID_JPEG_BASE64,
+      mimeType: 'image/jpeg',
+      categories: ['餐飲'],
+    }),
+  });
+}
+
+/**
+ * 建立模擬 Gemini Interactions REST API 成功回應之 Response
+ */
+function createMockGeminiSuccessResponse(): Response {
+  const structuredInvoice = {
+    merchant: '測試便利商店',
+    invoiceNumber: 'AB12345678',
+    date: '2026-12-07',
+    randomCode: '1234',
+    totalAmount: 100,
+    items: [
+      {
+        name: '拿鐵咖啡',
+        quantity: 1,
+        unitPrice: 100,
+        subtotal: 100,
+        category: '餐飲',
+      },
+    ],
+    discounts: [],
+  };
+
+  return new Response(
+    JSON.stringify({
+      status: 'completed',
+      steps: [
+        {
+          type: 'model_output',
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify(structuredInvoice),
+            },
+          ],
+        },
+      ],
+      usage: {
+        total_input_tokens: 120,
+        total_output_tokens: 60,
+        total_thought_tokens: 0,
+      },
+    }),
+    {
+      status: 200,
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    }
+  );
+}
+
+/**
+ * 建立測試用靜態資源替身（本測試僅驗證 /api/parse-invoice，不應觸碰 ASSETS）
+ */
+function createStubAssets(): TestQuotaWorkerEnv['ASSETS'] {
+  return {
+    fetch: async () => new Response('not-found', { status: 404 }),
+  };
+}
+
+/**
+ * 以測試環境綁定呼叫 `worker.fetch`
+ */
+async function invokeWorker(request: Request, env: TestQuotaWorkerEnv): Promise<Response> {
+  return worker.fetch(request, env as Parameters<typeof worker.fetch>[1]);
+}
+
+describe('POST /api/parse-invoice 每日呼叫上限保護 (workerQuotaGuard.spec.ts)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('設定 DAILY_PARSE_INVOICE_LIMIT=2 且綁定 MARKET_KV 時，前 2 次成功、第 3 次回傳 429 且不再呼叫外部 Gemini API，並以 48 小時 TTL 寫入 KV', async () => {
+    const mockKv = createMockKvNamespace();
+    const kvPutSpy = vi.spyOn(mockKv, 'put');
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => createMockGeminiSuccessResponse());
+
+    const env: TestQuotaWorkerEnv = {
+      ASSETS: createStubAssets(),
+      GEMINI_API_KEY: 'test-gemini-key',
+      MARKET_KV: mockKv,
+      DAILY_PARSE_INVOICE_LIMIT: '2',
+    };
+
+    const expectedQuotaKey = getTodayParseInvoiceQuotaKey();
+
+    // 第 1、2 次請求在每日上限（2 次）內，應正常呼叫外部 Gemini API 並回傳 HTTP 200
+    const res1 = await invokeWorker(createValidParseInvoiceRequest(), env);
+    expect(res1.status).toBe(200);
+
+    const res2 = await invokeWorker(createValidParseInvoiceRequest(), env);
+    expect(res2.status).toBe(200);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    // 第 3 次請求已達每日上限，必須被擋下回傳 HTTP 429 且不觸發外部 fetch
+    const res3 = await invokeWorker(createValidParseInvoiceRequest(), env);
+    expect(res3.status).toBe(429);
+    expect(res3.headers.get('Cache-Control')).toBe('no-store');
+
+    const body3 = (await res3.json()) as { error?: string };
+    expect(typeof body3.error).toBe('string');
+    expect(body3.error).toMatch(/每日|上限/);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    // 驗證 KV 計數鍵名、累積值與 48 小時過期 TTL
+    expect(mockKv.store.get(expectedQuotaKey)).toBe('2');
+    expect(kvPutSpy).toHaveBeenCalledWith(expectedQuotaKey, '1', {
+      expirationTtl: EXPECTED_QUOTA_TTL_SECONDS,
+    });
+    expect(kvPutSpy).toHaveBeenCalledWith(expectedQuotaKey, '2', {
+      expirationTtl: EXPECTED_QUOTA_TTL_SECONDS,
+    });
+  });
+
+  it('未設定 DAILY_PARSE_INVOICE_LIMIT（預設上限 50）且 KV 今日計數已為 50 時，應直接回傳 HTTP 429 且零呼叫外部 Gemini API', async () => {
+    const expectedQuotaKey = getTodayParseInvoiceQuotaKey();
+    const mockKv = createMockKvNamespace({
+      [expectedQuotaKey]: '50',
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => createMockGeminiSuccessResponse());
+
+    const env: TestQuotaWorkerEnv = {
+      ASSETS: createStubAssets(),
+      GEMINI_API_KEY: 'test-gemini-key',
+      MARKET_KV: mockKv,
+    };
+
+    const res = await invokeWorker(createValidParseInvoiceRequest(), env);
+    expect(res.status).toBe(429);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+
+    const body = (await res.json()) as { error?: string };
+    expect(typeof body.error).toBe('string');
+    expect(body.error).toMatch(/每日|上限/);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('未綁定 MARKET_KV 時應維持向下相容，合法請求正常呼叫外部 Gemini API 並回傳 HTTP 200', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => createMockGeminiSuccessResponse());
+
+    const env: TestQuotaWorkerEnv = {
+      ASSETS: createStubAssets(),
+      GEMINI_API_KEY: 'test-gemini-key',
+      MARKET_KV: undefined,
+    };
+
+    const res = await invokeWorker(createValidParseInvoiceRequest(), env);
+    expect(res.status).toBe(200);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    const body = (await res.json()) as {
+      result?: { merchant?: string; totalAmount?: number };
+    };
+    expect(body.result?.merchant).toBe('測試便利商店');
+    expect(body.result?.totalAmount).toBe(100);
+  });
+});
+
+/** 測試驗證用 KV 符號對照表酬載結構（含每日合併寫入計數欄位） */
+interface StoredKvSymbolDirectoryPayload {
+  updatedAt: string;
+  items: SymbolDirectoryEntry[];
+  dailyMergeDate?: string;
+  dailyMergeWrites?: number;
+}
+
+/**
+ * 解析 Mock KV 中儲存之 `symbol_directory:v1` JSON 酬載
+ */
+function readStoredDirectoryPayload(
+  kv: ReturnType<typeof createMockKvNamespace>
+): StoredKvSymbolDirectoryPayload {
+  const raw = kv.store.get(SYMBOL_DIRECTORY_KV_KEY);
+  expect(raw, 'KV 應已寫入 symbol_directory:v1 酬載').toBeDefined();
+  return JSON.parse(raw as string) as StoredKvSymbolDirectoryPayload;
+}
+
+describe('MARKET_KV 非必要合併寫入每日軟上限保護 (worker/market/kvDirectory.ts)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('同 UTC 日期連續呼叫 mergeDiscoveredSymbolsIntoKv 寫入新標的時，應累計 dailyMergeDate 與 dailyMergeWrites', async () => {
+    const mockKv = createMockKvNamespace();
+
+    const firstWritten = await mergeDiscoveredSymbolsIntoKv(
+      mockKv,
+      [{ symbol: 'SNOW', name: 'Snowflake Inc.', assetType: 'us_stock' }],
+      '2026-12-07T08:00:00Z'
+    );
+    expect(firstWritten).toBe(true);
+
+    const secondWritten = await mergeDiscoveredSymbolsIntoKv(
+      mockKv,
+      [{ symbol: 'CRWD', name: 'CrowdStrike Holdings, Inc.', assetType: 'us_stock' }],
+      '2026-12-07T09:00:00Z'
+    );
+    expect(secondWritten).toBe(true);
+
+    const stored = readStoredDirectoryPayload(mockKv);
+    expect(stored.dailyMergeDate).toBe('2026-12-07');
+    expect(stored.dailyMergeWrites).toBe(2);
+    expect(stored.items.some((it) => it.symbol === 'SNOW')).toBe(true);
+    expect(stored.items.some((it) => it.symbol === 'CRWD')).toBe(true);
+  });
+
+  it('同日 dailyMergeWrites 已達預設每日軟上限 200 次時，mergeDiscoveredSymbolsIntoKv 應回傳 false 且完全不呼叫 kv.put', async () => {
+    const mockKv = createMockKvNamespace({
+      [SYMBOL_DIRECTORY_KV_KEY]: {
+        updatedAt: '2026-12-07T09:00:00Z',
+        items: [{ symbol: 'AAPL', name: 'Apple Inc.', assetType: 'us_stock' }],
+        dailyMergeDate: '2026-12-07',
+        dailyMergeWrites: 200,
+      },
+    });
+    const kvPutSpy = vi.spyOn(mockKv, 'put');
+
+    const written = await mergeDiscoveredSymbolsIntoKv(
+      mockKv,
+      [{ symbol: 'DDOG', name: 'Datadog, Inc.', assetType: 'us_stock' }],
+      '2026-12-07T10:00:00Z'
+    );
+
+    expect(written).toBe(false);
+    expect(kvPutSpy).not.toHaveBeenCalled();
+    expect(mockKv.putCount).toBe(0);
+  });
+
+  it('跨 UTC 日期後應自動重置計數，允許 mergeDiscoveredSymbolsIntoKv 恢復寫入並記錄新日期與計數 1', async () => {
+    const mockKv = createMockKvNamespace({
+      [SYMBOL_DIRECTORY_KV_KEY]: {
+        updatedAt: '2026-12-07T23:55:00Z',
+        items: [{ symbol: 'AAPL', name: 'Apple Inc.', assetType: 'us_stock' }],
+        dailyMergeDate: '2026-12-07',
+        dailyMergeWrites: 200,
+      },
+    });
+    const kvPutSpy = vi.spyOn(mockKv, 'put');
+
+    const written = await mergeDiscoveredSymbolsIntoKv(
+      mockKv,
+      [{ symbol: 'NET', name: 'Cloudflare, Inc.', assetType: 'us_stock' }],
+      '2026-12-08T00:05:00Z'
+    );
+
+    expect(written).toBe(true);
+    expect(kvPutSpy).toHaveBeenCalledTimes(1);
+
+    const stored = readStoredDirectoryPayload(mockKv);
+    expect(stored.dailyMergeDate).toBe('2026-12-08');
+    expect(stored.dailyMergeWrites).toBe(1);
+    expect(stored.items.some((it) => it.symbol === 'NET')).toBe(true);
+  });
+
+  it('同日 dailyMergeWrites 已滿 200 時，每日台股排程 refreshTwSymbolsInKv 仍應正常寫入最新台股清單並保留當日計數不歸零', async () => {
+    const mockKv = createMockKvNamespace({
+      [SYMBOL_DIRECTORY_KV_KEY]: {
+        updatedAt: '2026-12-07T06:00:00Z',
+        items: [{ symbol: 'SNOW', name: 'Snowflake Inc.', assetType: 'us_stock' }],
+        dailyMergeDate: '2026-12-07',
+        dailyMergeWrites: 200,
+      },
+    });
+    const kvPutSpy = vi.spyOn(mockKv, 'put');
+
+    const refreshed = await refreshTwSymbolsInKv(
+      mockKv,
+      [{ symbol: '2330', name: '台積電', assetType: 'tw_stock', market: 'TWSE' }],
+      '2026-12-07T07:00:00Z'
+    );
+
+    expect(refreshed).toBe(true);
+    expect(kvPutSpy).toHaveBeenCalledTimes(1);
+
+    const stored = readStoredDirectoryPayload(mockKv);
+    expect(stored.items.some((it) => it.symbol === '2330' && it.name === '台積電')).toBe(true);
+    expect(stored.items.some((it) => it.symbol === 'SNOW')).toBe(true);
+    expect(stored.dailyMergeDate).toBe('2026-12-07');
+    expect(stored.dailyMergeWrites).toBe(200);
+  });
+});
