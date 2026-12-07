@@ -1,14 +1,15 @@
 /**
  * @file marketApi.ts
- * @description Sand Dollar 公開市場行情與匯率 API 用戶端服務
+ * @description Sand Dollar 公開市場行情與匯率 API 用戶端服務（Cloudflare D1 + KV）
  *
  * 核心職責：
  * 1. syncHeldMarketQuotes：自本機投資帳務提取目前持有標的與外幣，呼叫 POST /api/market/quotes 同步最新報價與匯率並寫入本機快照。
- * 2. fetchMarketHistory：呼叫 POST /api/market/history 補抓區間歷史收盤價與匯率並寫入本機快照。
- * 3. fetchTrackedAssets / updateTrackedAsset：查詢與調整 Cloudflare + Supabase 自動排程追蹤清單設定（僅支援 isActive 與 providerHint 切換）。
- * 4. fetchTwSymbolDirectory / clearTwSymbolDirectoryCache：查詢與快取免 Supabase 之台股名稱對照表。
- * 5. fetchMarketSplits：去識別化歷史股票分割查詢（自動分批每批最多 20 檔）。
- * 6. 複用 cloudflareApi.ts 分級錯誤分類，於離線、未登入、HTTP 429 免費額度上限或伺服器異常時優雅降級，絕不拋出未捕捉例外阻斷主流程。
+ * 2. fetchMarketHistory：呼叫 POST /api/market/history 按需補抓區間歷史收盤價與匯率並寫入本機快照。
+ * 3. fetchMarketIntraday：呼叫 GET /api/market/intraday 取得盤中當日 1D 分時波動與即時漲跌幅。
+ * 4. fetchTrackedAssets / updateTrackedAsset：查詢與調整 Cloudflare D1 自動排程追蹤清單設定（僅支援 isActive 與 providerHint 切換）。
+ * 5. fetchSymbolDirectory / fetchTwSymbolDirectory：查詢與快取 Cloudflare KV 公開代號-名稱對照表。
+ * 6. fetchMarketSplits：去識別化歷史股票分割查詢（自動分批每批最多 20 檔）。
+ * 7. 複用 cloudflareApi.ts 分級錯誤分類，於離線、未登入、HTTP 429 免費額度上限或伺服器異常時優雅降級，絕不拋出未捕捉例外阻斷主流程。
  */
 
 import {
@@ -21,6 +22,7 @@ import {
   applyMarketIncrementalBackup,
   getInvestmentAccounts,
   getInvestmentEvents,
+  getInvestmentSymbols,
   getMarketSyncMetadata,
   investmentDb,
   saveMarketSyncMetadata,
@@ -28,12 +30,15 @@ import {
   upsertPriceSnapshot,
   type InvestmentDatabase,
 } from '@/db/investmentDb';
+import { INVESTMENT_PREFERRED_SYMBOLS_STORAGE_KEY } from '@/investment/composables/useInvestmentPreferences';
 import { LEDGER_EPSILON, replayLedger } from '@/investment/engine/ledgerEngine';
 import type {
   InvestmentAssetType,
   MarketBackupResponseDto,
+  MarketIntradayResponseDto,
   MarketSyncMetadata,
   MarketSyncStatusDto,
+  SymbolDirectoryItem,
 } from '@/types/investment';
 
 /** 行情 API 執行狀態分類 */
@@ -87,7 +92,12 @@ export interface TrackedAssetItem {
   currency: string;
   providerHint: 'auto' | 'manual_only' | string;
   lastSource: string;
+  isPinned?: boolean;
   isActive: boolean;
+  lastAccessedAt?: string;
+  backfillStatus?: 'pending' | 'done' | 'failed';
+  backfillAttempts?: number;
+  historyBackfilledFrom?: string | null;
   lastFetchedDate: string | null;
   lastError: string | null;
   updatedAt: string;
@@ -584,6 +594,75 @@ export interface MarketBackupSyncResult {
 }
 
 /**
+ * 自本機投資帳本（歷史事件、投資標的字典與常用偏好標的）提取使用者相關之標的代碼與非 TWD 外幣清單，
+ * 用於縮小 `/api/market/backup` 同步範圍，避免一次性拉取 D1 全部 500 檔多年歷史日線。
+ */
+async function extractRelevantUserSymbolsAndCurrencies(
+  dbInstance: InvestmentDatabase,
+): Promise<{
+  symbols: string[];
+  currencies: string[];
+  symbolsKey: string;
+}> {
+  const [accounts, events, managedSymbols] = await Promise.all([
+    getInvestmentAccounts(dbInstance).catch(() => []),
+    getInvestmentEvents(dbInstance).catch(() => []),
+    getInvestmentSymbols(dbInstance).catch(() => []),
+  ]);
+
+  const symbolSet = new Set<string>();
+  const currencySet = new Set<string>();
+
+  for (const ev of events) {
+    const sym = ev.symbol?.trim();
+    if (sym) symbolSet.add(sym);
+    const cur = ev.currency?.trim().toUpperCase();
+    if (cur && cur !== 'TWD') currencySet.add(cur);
+  }
+
+  for (const rec of managedSymbols) {
+    const sym = rec.symbol?.trim();
+    if (sym) symbolSet.add(sym);
+  }
+
+  for (const acc of accounts) {
+    if (acc.id === undefined) continue;
+    // 若外幣帳戶初期有入金等紀錄已於 events 涵蓋，無須額外掃描
+  }
+
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const rawPref = window.localStorage.getItem(INVESTMENT_PREFERRED_SYMBOLS_STORAGE_KEY);
+      if (rawPref) {
+        const parsed = JSON.parse(rawPref) as unknown;
+        if (Array.isArray(parsed)) {
+          for (const entry of parsed) {
+            if (typeof entry === 'string' && entry.trim()) {
+              symbolSet.add(entry.trim());
+            }
+          }
+        }
+      }
+    } catch {
+      // localStorage 解析異常時安全略過
+    }
+  }
+
+  const symbols = Array.from(symbolSet)
+    .sort((a, b) => a.localeCompare(b))
+    .slice(0, 50);
+  const currencies = Array.from(currencySet)
+    .sort((a, b) => a.localeCompare(b))
+    .slice(0, 15);
+
+  return {
+    symbols,
+    currencies,
+    symbolsKey: symbols.join(','),
+  };
+}
+
+/**
  * 將後端備份 DTO 轉換為本機 IndexedDB 格式並執行完整或增量寫入
  */
 async function persistMarketBackupPayload(
@@ -591,6 +670,7 @@ async function persistMarketBackupPayload(
   mode: 'full' | 'incremental',
   dbInstance: InvestmentDatabase,
   checkedAt: number,
+  syncedSymbolsKey: string,
 ): Promise<void> {
   const now = Date.now();
   const prices = (Array.isArray(backup.prices) ? backup.prices : []).map((p) => ({
@@ -619,6 +699,7 @@ async function persistMarketBackupPayload(
     trackedCount: backup.status?.trackedCount ?? trackedAssets.length,
     pricesCount: backup.status?.pricesCount ?? prices.length,
     fxCount: backup.status?.fxCount ?? fx.length,
+    syncedSymbolsKey,
     lastCheckedAt: checkedAt,
     lastSyncedAt: now,
   };
@@ -631,10 +712,10 @@ async function persistMarketBackupPayload(
 }
 
 /**
- * 開 App 輕量檢查與最小化備份同步：
- * 1. 先呼叫極小化的 GET /api/market/sync-status 比對全域最新 updated_at 與筆數（間接維持 Supabase 7 天活躍）。
- * 2. 若本機與遠端完全一致，則不呼叫 /api/market/backup，零價格資料傳輸。
- * 3. 若本機尚未備份或遠端筆數減少，則執行全量同步；若遠端有新增／更新，則以 since 執行增量同步。
+ * 開 App 輕量檢查與持倉導向備份同步：
+ * 1. 先呼叫極小化的 GET /api/market/sync-status 比對全域最新 updated_at 與筆數。
+ * 2. 若本機與遠端完全一致且使用者相關標的清單未變動，則不呼叫 /api/market/backup，零價格資料傳輸。
+ * 3. 僅拉取使用者持倉／歷史／常用標的之價格日線（無標的時加上 latestOnly=1），大幅節省 Cloudflare D1 與網路流量。
  */
 export async function checkAndSyncMarketBackup(
   options: { dbInstance?: InvestmentDatabase; fetcher?: typeof fetch } = {},
@@ -671,10 +752,17 @@ export async function checkAndSyncMarketBackup(
   }
 
   const remote = statusRes.data;
-  const localMeta = await getMarketSyncMetadata(dbInstance);
+  const [localMeta, relevant] = await Promise.all([
+    getMarketSyncMetadata(dbInstance),
+    extractRelevantUserSymbolsAndCurrencies(dbInstance),
+  ]);
+
+  const prevSymbolsKey = localMeta?.syncedSymbolsKey ?? '';
+  const symbolsChanged = prevSymbolsKey !== relevant.symbolsKey;
 
   const isUpToDate =
     localMeta !== null &&
+    !symbolsChanged &&
     localMeta.trackedUpdatedAt === remote.trackedUpdatedAt &&
     localMeta.trackedCount === remote.trackedCount &&
     localMeta.pricesUpdatedAt === remote.pricesUpdatedAt &&
@@ -702,6 +790,15 @@ export async function checkAndSyncMarketBackup(
     remote.fxCount < localMeta.fxCount;
 
   const queryParams = new URLSearchParams();
+  if (relevant.symbols.length > 0) {
+    queryParams.set('symbols', relevant.symbols.join(','));
+  } else {
+    queryParams.set('latestOnly', '1');
+  }
+  if (relevant.currencies.length > 0) {
+    queryParams.set('currencies', relevant.currencies.join(','));
+  }
+
   if (!needFullSync && localMeta) {
     if (
       localMeta.trackedUpdatedAt === remote.trackedUpdatedAt &&
@@ -713,11 +810,13 @@ export async function checkAndSyncMarketBackup(
     }
 
     if (
+      !symbolsChanged &&
       localMeta.pricesUpdatedAt === remote.pricesUpdatedAt &&
       localMeta.pricesCount === remote.pricesCount
     ) {
       queryParams.set('skipPrices', '1');
-    } else if (localMeta.pricesUpdatedAt) {
+    } else if (!symbolsChanged && localMeta.pricesUpdatedAt) {
+      // 僅在相關標的指紋未變時才套用 sincePrices，若剛新增持倉則完整拉取該批標的歷史
       queryParams.set('sincePrices', localMeta.pricesUpdatedAt);
     }
 
@@ -762,13 +861,22 @@ export async function checkAndSyncMarketBackup(
   }
 
   const syncMode: 'full' | 'incremental' = needFullSync ? 'full' : 'incremental';
-  await persistMarketBackupPayload(backupRes.data, syncMode, dbInstance, checkedAt);
+  await persistMarketBackupPayload(
+    backupRes.data,
+    syncMode,
+    dbInstance,
+    checkedAt,
+    relevant.symbolsKey,
+  );
 
   return {
     ok: true,
     statusKind: 'ok',
     mode: syncMode,
-    message: syncMode === 'full' ? '已完成 Supabase 完整行情備份' : '已增量同步最新 Supabase 行情',
+    message:
+      syncMode === 'full'
+        ? '已完成雲端行情快取（Cloudflare D1）同步'
+        : '已增量同步最新雲端行情快取',
     syncedPricesCount: backupRes.data.prices?.length ?? 0,
     syncedFxCount: backupRes.data.fx?.length ?? 0,
     syncedTrackedCount: backupRes.data.trackedAssets?.length ?? 0,
@@ -776,15 +884,29 @@ export async function checkAndSyncMarketBackup(
 }
 
 /**
- * 強制拉取 Supabase 完整行情備份並覆寫本機遠端快取（保留本機手動改價紀錄）
+ * 強制拉取使用者相關標的之雲端行情快取並覆寫本機遠端快取（保留本機手動改價紀錄）
  */
 export async function forceFullMarketBackup(
   options: { dbInstance?: InvestmentDatabase; fetcher?: typeof fetch } = {},
 ): Promise<MarketBackupSyncResult> {
   const dbInstance = options.dbInstance ?? investmentDb;
   const checkedAt = Date.now();
+  const relevant = await extractRelevantUserSymbolsAndCurrencies(dbInstance);
 
-  const backupRes = await requestMarketJson<MarketBackupResponseDto>('/api/market/backup', {
+  const queryParams = new URLSearchParams();
+  if (relevant.symbols.length > 0) {
+    queryParams.set('symbols', relevant.symbols.join(','));
+  } else {
+    queryParams.set('latestOnly', '1');
+  }
+  if (relevant.currencies.length > 0) {
+    queryParams.set('currencies', relevant.currencies.join(','));
+  }
+
+  const queryStr = queryParams.toString();
+  const backupUrl = queryStr ? `/api/market/backup?${queryStr}` : '/api/market/backup';
+
+  const backupRes = await requestMarketJson<MarketBackupResponseDto>(backupUrl, {
     method: 'GET',
     fetcher: options.fetcher,
   });
@@ -812,13 +934,19 @@ export async function forceFullMarketBackup(
     };
   }
 
-  await persistMarketBackupPayload(backupRes.data, 'full', dbInstance, checkedAt);
+  await persistMarketBackupPayload(
+    backupRes.data,
+    'full',
+    dbInstance,
+    checkedAt,
+    relevant.symbolsKey,
+  );
 
   return {
     ok: true,
     statusKind: 'ok',
     mode: 'full',
-    message: '已完成 Supabase 完整行情備份',
+    message: '已完成雲端行情快取（Cloudflare D1）同步',
     syncedPricesCount: backupRes.data.prices?.length ?? 0,
     syncedFxCount: backupRes.data.fx?.length ?? 0,
     syncedTrackedCount: backupRes.data.trackedAssets?.length ?? 0,
@@ -833,7 +961,7 @@ export interface TwSymbolDirectoryItem {
   market: 'TWSE' | 'TPEx';
 }
 
-/** fetchTwSymbolDirectory 呼叫選項 */
+/** fetchTwSymbolDirectory / fetchSymbolDirectory 呼叫選項 */
 export interface FetchTwSymbolDirectoryOptions {
   /** 是否強制略過 session 記憶體快取重新抓取 */
   forceRefresh?: boolean;
@@ -848,6 +976,32 @@ export interface FetchTwSymbolDirectoryResult {
   message: string;
   items: TwSymbolDirectoryItem[];
   errors: string[];
+}
+
+/** fetchSymbolDirectory 回傳結果（含台股、美股與已追蹤基金） */
+export interface FetchSymbolDirectoryResult {
+  ok: boolean;
+  statusKind: MarketApiStatusKind;
+  message: string;
+  items: SymbolDirectoryItem[];
+  updatedAt: string;
+  errors: string[];
+}
+
+/** fetchMarketIntraday 呼叫選項 */
+export interface FetchMarketIntradayOptions {
+  symbol: string;
+  assetType?: InvestmentAssetType;
+  interval?: '1m' | '5m';
+  fetcher?: typeof fetch;
+}
+
+/** fetchMarketIntraday 回傳結果 */
+export interface FetchMarketIntradayResult {
+  ok: boolean;
+  statusKind: MarketApiStatusKind;
+  message: string;
+  data: MarketIntradayResponseDto | null;
 }
 
 /** 歷史股票分割查詢之去識別化標的輸入 */
@@ -888,6 +1042,13 @@ export interface FetchMarketSplitsResult {
 /** /api/market/splits 單批請求標的數量上限 */
 const MARKET_SPLITS_BATCH_SIZE = 20;
 
+/** Cloudflare KV 公開代號名稱對照表之 session 記憶體快取 */
+let symbolDirectorySessionCache: {
+  items: SymbolDirectoryItem[];
+  updatedAt: string;
+  errors: string[];
+} | null = null;
+
 /** 台股名稱對照表之 session 記憶體快取 */
 let twSymbolDirectorySessionCache: {
   items: TwSymbolDirectoryItem[];
@@ -895,14 +1056,87 @@ let twSymbolDirectorySessionCache: {
 } | null = null;
 
 /**
+ * 清除 Cloudflare KV 公開對照表之 session 記憶體快取
+ */
+export function clearSymbolDirectoryCache(): void {
+  symbolDirectorySessionCache = null;
+}
+
+/**
  * 清除台股名稱對照表之 session 記憶體快取（供手動重新整理或測試重置使用）
  */
 export function clearTwSymbolDirectoryCache(): void {
   twSymbolDirectorySessionCache = null;
+  symbolDirectorySessionCache = null;
 }
 
 /**
- * 查詢免 Supabase 之台股名稱對照表（GET /api/market/tw-symbols），具備 session 記憶體快取與離線優雅降級。
+ * 查詢 Cloudflare KV 公開「代號-名稱對照表」（GET /api/market/symbols），涵蓋台股、美股 ETF 與累積標的，具備 session 快取與離線降級。
+ */
+export async function fetchSymbolDirectory(
+  options: FetchTwSymbolDirectoryOptions = {},
+): Promise<FetchSymbolDirectoryResult> {
+  if (!options.forceRefresh && symbolDirectorySessionCache !== null) {
+    return {
+      ok: true,
+      statusKind: 'ok',
+      message: '',
+      items: symbolDirectorySessionCache.items,
+      updatedAt: symbolDirectorySessionCache.updatedAt,
+      errors: symbolDirectorySessionCache.errors,
+    };
+  }
+
+  const res = await requestMarketJson<{
+    items?: SymbolDirectoryItem[];
+    updatedAt?: string;
+    errors?: string[];
+  }>('/api/market/symbols', {
+    method: 'GET',
+    fetcher: options.fetcher,
+  });
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      statusKind: res.statusKind,
+      message: res.message,
+      items: [],
+      updatedAt: '',
+      errors: [],
+    };
+  }
+
+  const items = Array.isArray(res.data?.items)
+    ? res.data.items.filter(
+        (item): item is SymbolDirectoryItem =>
+          Boolean(item) &&
+          typeof item.symbol === 'string' &&
+          typeof item.name === 'string' &&
+          typeof item.assetType === 'string',
+      )
+    : [];
+  const updatedAt = typeof res.data?.updatedAt === 'string' ? res.data.updatedAt : '';
+  const errors = Array.isArray(res.data?.errors)
+    ? res.data.errors.filter((e): e is string => typeof e === 'string')
+    : [];
+
+  if (items.length > 0 && errors.length === 0) {
+    symbolDirectorySessionCache = { items, updatedAt, errors };
+  }
+
+  return {
+    ok: true,
+    statusKind: 'ok',
+    message: '',
+    items,
+    updatedAt,
+    errors,
+  };
+}
+
+/**
+ * 查詢台股名稱對照表（GET /api/market/tw-symbols），具備 session 記憶體快取與離線優雅降級。
  */
 export async function fetchTwSymbolDirectory(
   options: FetchTwSymbolDirectoryOptions = {},
@@ -959,6 +1193,55 @@ export async function fetchTwSymbolDirectory(
     message: '',
     items,
     errors,
+  };
+}
+
+/**
+ * 按需查詢盤中當日 1D 分時波動與即時漲跌幅（GET /api/market/intraday，由後端 Edge Cache 快取 60 秒）。
+ */
+export async function fetchMarketIntraday(
+  options: FetchMarketIntradayOptions,
+): Promise<FetchMarketIntradayResult> {
+  const symbol = options.symbol.trim();
+  if (!symbol) {
+    return {
+      ok: false,
+      statusKind: 'client_error',
+      message: '標的代碼不可為空',
+      data: null,
+    };
+  }
+
+  const params = new URLSearchParams({ symbol });
+  if (options.assetType) {
+    params.set('assetType', options.assetType);
+  }
+  if (options.interval) {
+    params.set('interval', options.interval);
+  }
+
+  const res = await requestMarketJson<MarketIntradayResponseDto>(
+    `/api/market/intraday?${params.toString()}`,
+    {
+      method: 'GET',
+      fetcher: options.fetcher,
+    },
+  );
+
+  if (!res.ok || !res.data) {
+    return {
+      ok: false,
+      statusKind: res.ok ? 'server_error' : res.statusKind,
+      message: res.ok ? '查無當日盤中分時資料' : res.message,
+      data: null,
+    };
+  }
+
+  return {
+    ok: true,
+    statusKind: 'ok',
+    message: '',
+    data: res.data,
   };
 }
 

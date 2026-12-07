@@ -1,6 +1,6 @@
 /**
  * @file marketChartEngine.ts
- * @description Supabase 本地備份市場行情之圖表與表格純函式運算引擎
+ * @description 本地快取市場行情之圖表與表格純函式運算引擎
  *
  * 核心職責：
  * 1. 整合本地備份之追蹤清單、股價快照與匯率快照，產生可選標的清單並將 Prefer 標的置頂。

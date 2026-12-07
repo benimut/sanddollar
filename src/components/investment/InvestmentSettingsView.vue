@@ -25,7 +25,6 @@ import {
   getMarketSyncMetadata,
   investmentDb,
   updateInvestmentAccount,
-  updateInvestmentSymbol,
 } from '@/db/investmentDb';
 import { replayLedger, validateLedgerMutation } from '@/investment/engine/ledgerEngine';
 import {
@@ -54,6 +53,7 @@ import {
   type TrackedAssetItem,
 } from '@/investment/utils/marketApi';
 import InvestmentImportWizardModal from './InvestmentImportWizardModal.vue';
+import SymbolSearchInput from './SymbolSearchInput.vue';
 
 /** 共用投資模組盈虧色系與 Prefer 追蹤標的偏好 */
 const {
@@ -68,12 +68,10 @@ const {
 const accounts = ref<InvestmentAccount[]>([]);
 /** 已管理之投資標的清單 */
 const managedSymbols = ref<InvestmentSymbolRecord[]>([]);
-/** 投資標的管理表單與回饋狀態 */
+/** 投資標的管理與公開追蹤搜尋狀態 */
 const newSymbolInput = ref('');
-const newAssetNameInput = ref('');
-const editingSymbolId = ref<number | null>(null);
-const editSymbolInput = ref('');
-const editAssetNameInput = ref('');
+const newPublicAssetName = ref('');
+const trackedSearchQuery = ref('');
 const symbolFeedback = ref<{ type: 'success' | 'error'; message: string } | null>(null);
 
 /** 投資事件總筆數摘要 */
@@ -121,11 +119,51 @@ const cacheFeedback = ref('');
 const syncMeta = ref<MarketSyncMetadata | null>(null);
 const isSyncingBackup = ref(false);
 
-/** 公開行情追蹤清單（Supabase 排程用）狀態 */
+/** 公開行情追蹤清單（Cloudflare D1 500 檔排程用）狀態 */
 const trackedAssets = ref<TrackedAssetItem[]>([]);
 const isLoadingTracked = ref(false);
 const trackedErrorMessage = ref('');
 const trackedUpdatingSymbol = ref<string | null>(null);
+
+/** 依代號或名稱即時篩選公開行情追蹤清單 */
+const filteredTrackedAssets = computed<TrackedAssetItem[]>(() => {
+  const q = trackedSearchQuery.value.trim().toLowerCase();
+  if (!q) return trackedAssets.value;
+  return trackedAssets.value.filter(
+    (item) =>
+      item.symbol.toLowerCase().includes(q) ||
+      (item.assetName || '').toLowerCase().includes(q),
+  );
+});
+
+/** 目前啟用追蹤的標的數（供顯示 500 檔上限用量） */
+const activeTrackedCount = computed(
+  () => trackedAssets.value.filter((item) => item.isActive).length,
+);
+
+/** 取得歷史價格回補狀態之顯示標籤與樣式 */
+function getBackfillStatusBadge(item: TrackedAssetItem): {
+  label: string;
+  classes: string;
+} {
+  if (item.backfillStatus === 'done') {
+    const fromLabel = item.historyBackfilledFrom ? `（${item.historyBackfilledFrom} 起）` : '';
+    return {
+      label: `已補齊${fromLabel}`,
+      classes: 'bg-emerald-100 text-emerald-700',
+    };
+  }
+  if (item.backfillStatus === 'failed') {
+    return {
+      label: '回補失敗',
+      classes: 'bg-rose-100 text-rose-700',
+    };
+  }
+  return {
+    label: '排程回補中',
+    classes: 'bg-amber-100 text-amber-800',
+  };
+}
 
 /** 二次確認清空投資資料庫步驟 */
 const clearConfirmDialogRef = ref<HTMLDialogElement | null>(null);
@@ -189,19 +227,19 @@ async function loadInvestmentOverview() {
   managedSymbols.value = Array.from(symbolMap.values());
 }
 
-/** 新增投資標的至字典資料庫 */
+/** 新增投資標的至字典資料庫（公開名稱由 KV 對照表或行情回補提供，不接受手動自訂名稱） */
 async function handleAddManagedSymbol(): Promise<void> {
   symbolFeedback.value = null;
   try {
     await addInvestmentSymbol(
       {
         symbol: newSymbolInput.value,
-        assetName: newAssetNameInput.value,
+        assetName: newPublicAssetName.value.trim() || undefined,
       },
       investmentDb,
     );
     newSymbolInput.value = '';
-    newAssetNameInput.value = '';
+    newPublicAssetName.value = '';
     await loadInvestmentOverview();
     symbolFeedback.value = { type: 'success', message: '已新增投資標的' };
   } catch (err) {
@@ -212,54 +250,12 @@ async function handleAddManagedSymbol(): Promise<void> {
   }
 }
 
-/** 進入編輯指定投資標的模式 */
-function startEditManagedSymbol(item: InvestmentSymbolRecord): void {
-  if (item.id === undefined) return;
-  editingSymbolId.value = item.id;
-  editSymbolInput.value = item.symbol;
-  editAssetNameInput.value = item.assetName ?? '';
-  symbolFeedback.value = null;
-}
-
-/** 取消編輯投資標的 */
-function cancelEditManagedSymbol(): void {
-  editingSymbolId.value = null;
-  editSymbolInput.value = '';
-  editAssetNameInput.value = '';
-}
-
-/** 儲存投資標的修改並同步更新歷史交易事件 */
-async function handleSaveManagedSymbol(id: number): Promise<void> {
-  symbolFeedback.value = null;
-  try {
-    await updateInvestmentSymbol(
-      id,
-      {
-        symbol: editSymbolInput.value,
-        assetName: editAssetNameInput.value,
-      },
-      investmentDb,
-    );
-    editingSymbolId.value = null;
-    await loadInvestmentOverview();
-    symbolFeedback.value = { type: 'success', message: '已更新投資標的並同步歷史紀錄' };
-  } catch (err) {
-    symbolFeedback.value = {
-      type: 'error',
-      message: err instanceof Error ? err.message : '更新投資標的失敗',
-    };
-  }
-}
-
 /** 刪除指定投資標的（保留既有歷史交易事件） */
 async function handleDeleteManagedSymbol(item: InvestmentSymbolRecord): Promise<void> {
   if (item.id === undefined) return;
   symbolFeedback.value = null;
   try {
     await deleteInvestmentSymbol(item.id, investmentDb);
-    if (editingSymbolId.value === item.id) {
-      cancelEditManagedSymbol();
-    }
     await loadInvestmentOverview();
     symbolFeedback.value = { type: 'success', message: `已移除標的「${item.symbol}」` };
   } catch (err) {
@@ -334,7 +330,7 @@ async function loadTrackedAssets(forceRemote = false): Promise<void> {
   }
 }
 
-/** 手動檢查並同步 Supabase 完整行情備份 */
+/** 手動檢查並同步雲端完整行情備份 */
 async function handleManualBackupSync(): Promise<void> {
   if (isSyncingBackup.value) return;
   isSyncingBackup.value = true;
@@ -342,7 +338,7 @@ async function handleManualBackupSync(): Promise<void> {
   try {
     const res = await checkAndSyncMarketBackup({ dbInstance: investmentDb });
     if (!res.ok) {
-      cacheFeedback.value = res.message || '檢查 Supabase 備份狀態失敗';
+      cacheFeedback.value = res.message || '檢查雲端備份狀態失敗';
       return;
     }
     await Promise.all([loadInvestmentOverview(), loadTrackedAssets(false)]);
@@ -1068,7 +1064,7 @@ onMounted(async () => {
       </div>
     </section>
 
-    <!-- 3. 投資標的管理（代號與選填名稱，修改同步歷史事件、刪除不影響歷史） -->
+    <!-- 3. 投資標的管理（代號統一由 KV 對照表或行情回補提供名稱，不開放手動改名） -->
     <section
       data-testid="investment-symbols-section"
       class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3"
@@ -1076,7 +1072,7 @@ onMounted(async () => {
       <div>
         <h2 class="text-sm font-bold text-slate-800">投資標的管理</h2>
         <p class="text-[11px] text-slate-500">
-          統一管理代號與名稱（選填）；修改標的將同步更新歷史交易紀錄，刪除不影響既有紀錄
+          以代號或名稱檢索新增常用標的（公開名稱自動對照 Cloudflare KV）；刪除不影響既有歷史紀錄
         </p>
       </div>
 
@@ -1093,28 +1089,22 @@ onMounted(async () => {
         {{ symbolFeedback.message }}
       </div>
 
-      <!-- 新增標的輸入列 -->
-      <div class="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2">
-        <input
-          v-model="newSymbolInput"
-          type="text"
-          data-testid="input-new-symbol-code"
-          placeholder="代號（如 0050、2330）"
-          class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800"
-          @keyup.enter="handleAddManagedSymbol"
-        />
-        <input
-          v-model="newAssetNameInput"
-          type="text"
-          data-testid="input-new-symbol-name"
-          placeholder="名稱（選填，如 元大台灣50）"
-          class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-800"
-          @keyup.enter="handleAddManagedSymbol"
-        />
+      <!-- 新增標的輸入列（代號或名稱即時檢索） -->
+      <div class="flex flex-col sm:flex-row sm:items-start gap-2">
+        <div class="flex-1 min-w-0">
+          <SymbolSearchInput
+            v-model="newSymbolInput"
+            v-model:asset-name="newPublicAssetName"
+            input-name="newManagedSymbol"
+            input-test-id="input-new-symbol-code"
+            placeholder="輸入代號或名稱檢索（如 0050、台積電、VOO）"
+            :local-symbols="managedSymbols"
+          />
+        </div>
         <button
           type="button"
           data-testid="btn-add-managed-symbol"
-          class="rounded-lg bg-teal-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-teal-700 shrink-0"
+          class="rounded-lg bg-teal-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-teal-700 shrink-0"
           @click="handleAddManagedSymbol"
         >
           新增
@@ -1135,45 +1125,7 @@ onMounted(async () => {
           :data-testid="`managed-symbol-${sym.symbol}`"
           class="p-2.5"
         >
-          <div v-if="editingSymbolId === sym.id" class="space-y-2">
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <input
-                v-model="editSymbolInput"
-                type="text"
-                data-testid="input-edit-symbol-code"
-                placeholder="代號"
-                class="rounded-lg border border-teal-500 bg-white px-2.5 py-1 text-xs text-slate-800"
-                @keyup.enter="handleSaveManagedSymbol(sym.id!)"
-              />
-              <input
-                v-model="editAssetNameInput"
-                type="text"
-                data-testid="input-edit-symbol-name"
-                placeholder="名稱（選填）"
-                class="rounded-lg border border-teal-500 bg-white px-2.5 py-1 text-xs text-slate-800"
-                @keyup.enter="handleSaveManagedSymbol(sym.id!)"
-              />
-            </div>
-            <div class="flex justify-end gap-1.5">
-              <button
-                type="button"
-                class="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600"
-                @click="cancelEditManagedSymbol"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                data-testid="btn-save-managed-symbol"
-                class="rounded-lg bg-teal-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-teal-700"
-                @click="handleSaveManagedSymbol(sym.id!)"
-              >
-                儲存
-              </button>
-            </div>
-          </div>
-
-          <div v-else class="flex items-center justify-between gap-2 text-xs">
+          <div class="flex items-center justify-between gap-2 text-xs">
             <div class="min-w-0 flex items-center gap-2">
               <button
                 type="button"
@@ -1198,15 +1150,6 @@ onMounted(async () => {
               <button
                 v-if="sym.id !== undefined"
                 type="button"
-                :data-testid="`btn-edit-symbol-${sym.symbol}`"
-                class="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-teal-50 hover:text-teal-700"
-                @click="startEditManagedSymbol(sym)"
-              >
-                編輯
-              </button>
-              <button
-                v-if="sym.id !== undefined"
-                type="button"
                 :data-testid="`btn-delete-symbol-${sym.symbol}`"
                 class="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                 @click="handleDeleteManagedSymbol(sym)"
@@ -1219,16 +1162,16 @@ onMounted(async () => {
       </ul>
     </section>
 
-    <!-- 4. 公開行情追蹤清單（Supabase 排程用） -->
+    <!-- 4. 公開行情追蹤清單（Cloudflare D1 500 檔排程用） -->
     <section
       data-testid="tracked-assets-section"
       class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3"
     >
       <header class="flex items-center justify-between gap-2">
         <div>
-          <h2 class="text-sm font-bold text-slate-800">公開行情追蹤清單（Supabase 排程用）</h2>
+          <h2 class="text-sm font-bold text-slate-800">公開行情追蹤清單（Cloudflare D1 500 檔排程用）</h2>
           <p class="text-[11px] text-slate-500">
-            管理自動抓取報價之排程追蹤標的與啟用狀態
+            固定追蹤 0050 及 50 檔成分股，結合使用者持倉採 LRU 總上限 500 檔（目前啟用 {{ activeTrackedCount }} / 500 檔）
           </p>
         </div>
         <button
@@ -1241,6 +1184,16 @@ onMounted(async () => {
           {{ isLoadingTracked ? '載入中...' : '重新整理' }}
         </button>
       </header>
+
+      <div v-if="trackedAssets.length > 0">
+        <input
+          v-model="trackedSearchQuery"
+          type="search"
+          data-testid="input-search-tracked-assets"
+          placeholder="依代號或名稱篩選追蹤清單..."
+          class="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-800 focus:border-teal-500 focus:bg-white focus:outline-none"
+        />
+      </div>
 
       <div
         v-if="trackedErrorMessage"
@@ -1264,9 +1217,16 @@ onMounted(async () => {
         目前尚無已登記之追蹤標的（於持倉頁同步最新報價後將自動納入排程）。
       </div>
 
-      <ul v-else class="divide-y divide-slate-100 rounded-xl border border-slate-200">
+      <div
+        v-else-if="filteredTrackedAssets.length === 0"
+        class="rounded-xl bg-slate-50 p-4 text-center text-xs text-slate-500"
+      >
+        查無符合搜尋條件之追蹤標的。
+      </div>
+
+      <ul v-else class="divide-y divide-slate-100 rounded-xl border border-slate-200 max-h-96 overflow-y-auto">
         <li
-          v-for="item in trackedAssets"
+          v-for="item in filteredTrackedAssets"
           :key="item.symbol"
           :data-testid="`tracked-asset-${item.symbol}`"
           class="p-3 space-y-2"
@@ -1280,6 +1240,18 @@ onMounted(async () => {
                 </span>
                 <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
                   {{ getTrackedAssetTypeLabel(item.assetType) }}
+                </span>
+                <span
+                  v-if="item.isPinned"
+                  class="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700"
+                >
+                  0050 固定
+                </span>
+                <span
+                  class="rounded px-1.5 py-0.5 text-[10px] font-semibold"
+                  :class="getBackfillStatusBadge(item).classes"
+                >
+                  {{ getBackfillStatusBadge(item).label }}
                 </span>
               </div>
               <div class="text-[11px] text-slate-500 space-x-2">
@@ -1447,7 +1419,7 @@ onMounted(async () => {
           class="w-full rounded-xl border border-cyan-300 bg-cyan-50 px-3 py-2.5 text-xs font-bold text-cyan-900 hover:bg-cyan-100 disabled:opacity-50"
           @click="handleManualBackupSync"
         >
-          {{ isSyncingBackup ? '檢查與同步中...' : '立即檢查並同步 Supabase 行情備份' }}
+          {{ isSyncingBackup ? '檢查與同步中...' : '立即檢查並同步雲端行情備份' }}
         </button>
 
         <button

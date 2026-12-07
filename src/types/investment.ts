@@ -675,7 +675,7 @@ export function normalizeEventIncomeCategoryForFingerprint(
 }
 
 /**
- * 本機快取之 Supabase 公開行情追蹤標的（IndexedDB trackedAssets 表）
+ * 本機快取之雲端公開行情追蹤標的（IndexedDB trackedAssets 表，對應 Cloudflare D1）
  */
 export interface TrackedAssetCacheRecord {
   /** 標的代號（主鍵） */
@@ -690,8 +690,18 @@ export interface TrackedAssetCacheRecord {
   providerHint: string;
   /** 上次成功抓取之報價來源 */
   lastSource: string;
+  /** 是否為固定追蹤標的（如 0050 及其成分股，永不遭 LRU 淘汰） */
+  isPinned?: boolean;
   /** 是否啟用排程 */
   isActive: boolean;
+  /** 最近查詢時間（ISO 8601，供 LRU 排序） */
+  lastAccessedAt?: string;
+  /** 2020 歷史價格回補狀態 */
+  backfillStatus?: 'pending' | 'done' | 'failed';
+  /** 歷史價格回補連續失敗次數 */
+  backfillAttempts?: number;
+  /** 已完成回補之起始日期（YYYY-MM-DD） */
+  historyBackfilledFrom?: string | null;
   /** 上次成功抓取日期（YYYY-MM-DD） */
   lastFetchedDate: string | null;
   /** 最近一次錯誤訊息 */
@@ -701,7 +711,7 @@ export interface TrackedAssetCacheRecord {
 }
 
 /**
- * 本機 Supabase 行情備份同步中繼資料（IndexedDB syncMetadata 表）
+ * 本機 Cloudflare D1 行情備份同步中繼資料（IndexedDB syncMetadata 表）
  */
 export interface MarketSyncMetadata {
   /** 固定鍵名 */
@@ -718,6 +728,8 @@ export interface MarketSyncMetadata {
   pricesCount: number;
   /** 遠端每日匯率總筆數 */
   fxCount: number;
+  /** 最近一次同步涵蓋之使用者持倉／常用標的代碼指紋 */
+  syncedSymbolsKey?: string;
   /** 本機最後比對檢查時間（毫秒 Epoch） */
   lastCheckedAt: number;
   /** 本機最後實際寫入同步時間（毫秒 Epoch） */
@@ -758,6 +770,45 @@ export interface MarketBackupResponseDto {
     updatedAt: string;
   }>;
   status: MarketSyncStatusDto;
+}
+
+/**
+ * Cloudflare KV 公開「代號-名稱對照表」單一條目
+ */
+export interface SymbolDirectoryItem {
+  symbol: string;
+  name: string;
+  assetType: InvestmentAssetType;
+  market?: 'TWSE' | 'TPEx';
+}
+
+/**
+ * 單筆當日盤中分時走勢資料點
+ */
+export interface MarketIntradayPoint {
+  timestamp: number;
+  timeLabel: string;
+  price: number;
+}
+
+/**
+ * Worker /api/market/intraday 回傳之當日分時即時報價資料
+ */
+export interface MarketIntradayResponseDto {
+  symbol: string;
+  assetName?: string;
+  currency: string;
+  interval: '1m' | '5m';
+  timezone: string;
+  asOfDate: string;
+  latestPrice: number;
+  previousClose: number | null;
+  changeAmount: number | null;
+  changePercent: number | null;
+  marketState: string;
+  source: string;
+  points: MarketIntradayPoint[];
+  cachedAt: string;
 }
 
 /**

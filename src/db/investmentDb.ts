@@ -426,7 +426,7 @@ export async function getFxSnapshotsByRange(
 }
 
 // ============================================================================
-// Supabase 公開行情完整備份與同步狀態維護
+// 雲端公開行情完整備份與同步狀態維護
 // ============================================================================
 
 /**
@@ -549,7 +549,7 @@ async function batchUpsertSnapshotsInTx(
 }
 
 /**
- * 套用完整 Supabase 行情備份至本機 IndexedDB
+ * 套用完整雲端行情備份至本機 IndexedDB
  * 保留使用者本機「手動輸入」之改價紀錄，其餘遠端資料原子覆寫對齊。
  *
  * @param payload - 完整備份資料與最新同步中繼資料
@@ -605,7 +605,7 @@ export async function applyMarketFullBackup(
 }
 
 /**
- * 套用增量 Supabase 行情更新至本機 IndexedDB
+ * 套用增量雲端行情更新至本機 IndexedDB
  *
  * @param payload - 增量更新資料與最新同步中繼資料
  * @param dbInstance - 選填之資料庫實例，預設使用 investmentDb
