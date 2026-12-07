@@ -12,6 +12,8 @@
  */
 
 import { handleMarketRequest, runMarketCronSync } from './market/handlers';
+import type { D1DatabaseLike } from './market/d1Store';
+import type { KVNamespaceLike } from './market/kvDirectory';
 import {
   resolveConfiguredTeamDomain,
   verifyCloudflareAccessRequest,
@@ -21,6 +23,10 @@ import {
 interface Env {
   /** Workers Static Assets 靜態資源綁定 */
   ASSETS: Fetcher;
+  /** Cloudflare D1 市場行情資料庫綁定 */
+  MARKET_DB?: D1DatabaseLike;
+  /** Cloudflare KV 公開代號名稱對照表綁定 */
+  MARKET_KV?: KVNamespaceLike;
   /** Cloudflare Access Application AUD（設定後於 /api/* 啟用完整 RS256 JWKS 驗簽） */
   CF_ACCESS_AUD?: string;
   /** Cloudflare Access Team Domain（選填；設定後強制核對 JWT iss） */
@@ -35,10 +41,6 @@ interface Env {
   GITHUB_OWNER?: string;
   /** 目標 GitHub 倉庫名稱（預設為 sanddollar） */
   GITHUB_REPO?: string;
-  /** 透過 Cloudflare Worker Secret 注入之 Supabase 專案網址 */
-  SUPABASE_URL?: string;
-  /** 透過 Cloudflare Worker Secret 注入之 Supabase Service Role / Secret 金鑰 */
-  SUPABASE_SERVICE_ROLE_KEY?: string;
 }
 
 /** 支援之圖片 MIME 類型白名單 */

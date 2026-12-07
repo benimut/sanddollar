@@ -1,33 +1,50 @@
 /**
  * @file worker/market/handlers.ts
- * @description Cloudflare Worker 投資市場行情 API 路由處理與 Cron 排程同步模組。
+ * @description Cloudflare Worker 投資市場行情 API 路由處理與 Cron 排程同步模組（Cloudflare D1 + KV）。
  *
  * 提供端點：
- * - POST /api/market/quotes：自動登記持倉至追蹤清單並以 Cache-Aside 模式回傳最新行情與匯率
- * - POST /api/market/history：查詢指定標的與幣別區間之每日歷史行情與匯率
- * - GET /api/market/tracked：查詢已自動登記之公開行情追蹤清單（camelCase）
- * - PATCH /api/market/tracked/:symbol：僅允許切換 isActive 與 providerHint ('auto' | 'manual_only')
- * - POST /api/market/tracked：固定回傳 405（嚴禁手動新增非持倉代碼）
- * - GET /api/market/tw-symbols：免 Supabase 查詢 TWSE / TPEx 台股名稱對照表
- * - POST /api/market/splits：免 Supabase 之去識別化歷史股票分割查詢
+ * - GET /api/market/symbols：自 Cloudflare KV 讀取完整公開代號-名稱對照表（台股全市場 + 美股/基金）
+ * - GET /api/market/tw-symbols：向下相容之台股名稱對照表查詢（優先 Edge Cache / KV，免 D1）
+ * - GET /api/market/intraday：開盤按需當日 1D 分時波動與即時漲跌幅（Edge Cache 60 秒快取，0 D1/KV 寫入）
+ * - POST /api/market/splits：免 D1 之去識別化歷史股票分割查詢
+ * - POST /api/market/quotes：自動登記／觸碰持倉（LRU 500 淘汰，0050 pinned 豁免）並以 Cache-Aside 回傳最新報價
+ * - POST /api/market/history：查詢指定標的與幣別區間之每日歷史行情與匯率（並刷新 LRU 最近存取時間）
+ * - GET /api/market/tracked / PATCH /api/market/tracked/:symbol / POST (405)：公開追蹤清單管理
+ * - GET /api/market/sync-status / GET /api/market/backup：輕量比對與依持倉標的過濾之增量同步端點
  */
 
 import {
-  createSupabaseClient,
-  maskSensitiveKey,
-  SupabaseClientError,
+  createD1MarketStore,
+  D1MarketStoreError,
+  DEFAULT_BACKFILL_MAX_ATTEMPTS,
+  DEFAULT_LRU_MAX_ACTIVE,
+  isValidMarketSymbol,
+  type D1DatabaseLike,
   type MarketDailyFxRow,
   type MarketDailyPriceRow,
   type MarketTrackedAssetRow,
-} from './supabaseClient';
+} from './d1Store';
+import {
+  fetch0050ConstituentsFromPublicSource,
+} from './constituents0050';
+import {
+  getSymbolDirectoryFromKv,
+  mergeDiscoveredSymbolsIntoKv,
+  refreshTwSymbolsInKv,
+  type KVNamespaceLike,
+} from './kvDirectory';
 import {
   fetchFxRate,
+  fetchHistoricalDailyFx,
+  fetchHistoricalDailyPrices,
+  fetchIntradayPrices,
   fetchMarketQuote,
   fetchMarketSplits,
   fetchTwMarketBatchQuotes,
   fetchTwSymbolDirectory,
   getTaipeiToday,
-  isValidMarketSymbol,
+  inferTwAssetType,
+  type IntradayInterval,
   type MarketAssetType,
   type MarketQuoteResult,
   type ProviderHint,
@@ -38,14 +55,17 @@ import {
 
 /** Market API 與 Cron 所需的 Worker 環境變數介面 */
 export interface MarketEnv {
-  SUPABASE_URL?: string;
-  SUPABASE_SERVICE_ROLE_KEY?: string;
+  MARKET_DB?: D1DatabaseLike;
+  MARKET_KV?: KVNamespaceLike;
 }
 
-/** 供單元測試注入 Mock fetch 與固定日期的依賴選項 */
+/** 供單元測試注入 Mock fetch、時間與 Edge Cache 的依賴選項 */
 export interface MarketHandlerDeps {
   fetcher?: typeof fetch;
   today?: string;
+  nowIso?: string;
+  edgeCache?: Cache;
+  forceSync0050?: boolean;
 }
 
 /** 允許的資產類型集合 */
@@ -76,7 +96,13 @@ export interface TrackedAssetDto {
   currency: string;
   providerHint: string;
   lastSource: string;
+  isPinned: boolean;
   isActive: boolean;
+  createdAt: string;
+  lastAccessedAt: string;
+  backfillStatus: 'pending' | 'done' | 'failed';
+  backfillAttempts: number;
+  historyBackfilledFrom: string | null;
   lastFetchedDate: string | null;
   lastError: string | null;
   updatedAt: string;
@@ -97,11 +123,24 @@ const MAX_ASSET_NAME_LENGTH = 80;
 /** Cron 排程單檔降級查詢次數上限（保護 Worker 子請求配額） */
 const MAX_CRON_SINGLE_FALLBACKS = 10;
 
-/** Cron 排程單次最多執行追蹤狀態 PATCH 更新筆數上限（保護 Worker 子請求預算） */
-const MAX_CRON_PATCH_UPDATES = 25;
+/** 美股／基金單次 Cron 最多查詢檔數（嚴格低於免費版 50 子請求上限） */
+const MAX_CRON_US_FUND_QUOTES = 35;
+
+/** 每日 FIFO 歷史回補排程單次最多處理標的數 */
+const MAX_CRON_BACKFILL_BATCH = 5;
+
+/** 歷史回補起始日期（2020 年起） */
+const BACKFILL_START_DATE = '2020-01-01';
 
 /** 台股名稱對照表 Edge Cache 固定去識別化鍵值 */
 const TW_SYMBOLS_CACHE_KEY = 'https://market-cache.internal/api/market/tw-symbols/v1';
+
+/** 嚴格的三碼大寫 ISO 幣別代碼正規表示式 */
+const STRICT_CURRENCY_CODE_REGEX = /^[A-Z]{3}$/;
+
+/** 嚴格的增量備份 ISO 8601 日期／時間戳記正規表示式 */
+const STRICT_SINCE_ISO_REGEX =
+  /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2}))?$/;
 
 /**
  * 建構標準 JSON 回應並附上基礎安全與快取控制標頭。
@@ -118,22 +157,7 @@ function jsonResponse(payload: unknown, status = 200, cacheControl = 'no-store')
 }
 
 /**
- * 驗證並取得 Supabase 連線設定，若任一 Secret 缺漏則回傳 null。
- */
-function resolveSupabaseConfig(env: MarketEnv): { url: string; serviceRoleKey: string } | null {
-  const url = typeof env.SUPABASE_URL === 'string' ? env.SUPABASE_URL.trim() : '';
-  const serviceRoleKey =
-    typeof env.SUPABASE_SERVICE_ROLE_KEY === 'string'
-      ? env.SUPABASE_SERVICE_ROLE_KEY.trim()
-      : '';
-  if (!url || !serviceRoleKey) {
-    return null;
-  }
-  return { url, serviceRoleKey };
-}
-
-/**
- * 將資料庫 snake_case 追蹤列轉換為前端所需的 camelCase DTO。
+ * 將資料庫追蹤列轉換為前端所需的 camelCase DTO。
  */
 function toTrackedAssetDto(row: MarketTrackedAssetRow): TrackedAssetDto {
   return {
@@ -143,7 +167,13 @@ function toTrackedAssetDto(row: MarketTrackedAssetRow): TrackedAssetDto {
     currency: row.currency,
     providerHint: row.provider_hint,
     lastSource: row.last_source,
+    isPinned: row.is_pinned,
     isActive: row.is_active,
+    createdAt: row.created_at,
+    lastAccessedAt: row.last_accessed_at,
+    backfillStatus: row.backfill_status,
+    backfillAttempts: row.backfill_attempts,
+    historyBackfilledFrom: row.history_backfilled_from,
     lastFetchedDate: row.last_fetched_date,
     lastError: row.last_error,
     updatedAt: row.updated_at,
@@ -177,14 +207,13 @@ function toFxDto(row: MarketDailyFxRow) {
 }
 
 /**
- * 將例外物件安全轉換為 HTTP 錯誤回應（全面遮罩任何 Supabase Secret / JWT / 專案網址；5xx 對外收斂為通用安全訊息）。
+ * 將例外物件安全轉換為 HTTP 錯誤回應（5xx 對外收斂為通用安全訊息）。
  */
-function buildSafeErrorResponse(err: unknown, rawSecret: string, rawUrl?: string): Response {
+function buildSafeErrorResponse(err: unknown): Response {
   const rawMessage = err instanceof Error ? err.message : String(err || '市場行情服務異常');
-  const safeMessage =
-    maskSensitiveKey(rawMessage, rawSecret, rawUrl).slice(0, 240) || '市場行情服務異常';
+  const safeMessage = rawMessage.slice(0, 240) || '市場行情服務異常';
   const status =
-    err instanceof SupabaseClientError && err.status && err.status >= 400 ? err.status : 502;
+    err instanceof D1MarketStoreError && err.status && err.status >= 400 ? err.status : 502;
 
   if (status >= 500) {
     console.error('[market-api] 伺服器內部錯誤:', safeMessage);
@@ -316,14 +345,16 @@ function sanitizeCurrencyList(raw: unknown): string[] {
 
 /**
  * 處理 POST /api/market/quotes：
- * 1. 自動補登未追蹤標的（保留既有 is_active 與 provider_hint 不被覆寫）
- * 2. Cache-Aside 查詢今日快取，命中直接回傳
- * 3. 未命中且允許自動更新時抓取外部公開報價／匯率並寫回 Supabase
- * 4. manual_only 或 is_active=false 時絕不呼叫外部 API，僅回傳現有最新快取
+ * 1. 自動登記／觸碰追蹤標的（刷新 last_accessed_at 並套用 LRU 500 軟淘汰，0050 固定不淘汰）
+ * 2. 以極簡查詢比對今日快取，命中直接回傳
+ * 3. 未命中且允許自動更新時抓取外部公開報價／匯率並寫回 D1（不寫入個人自訂名稱）
+ * 4. 取得新公開名稱時同步累積寫入 Cloudflare KV 對照表
+ * 5. manual_only 或 is_active=false 時絕不呼叫外部 API，僅回傳現有最新快取
  */
 async function handleMarketQuotes(
   request: Request,
-  client: ReturnType<typeof createSupabaseClient>,
+  env: MarketEnv,
+  store: ReturnType<typeof createD1MarketStore>,
   deps?: MarketHandlerDeps
 ): Promise<Response> {
   if (request.method !== 'POST') {
@@ -339,6 +370,7 @@ async function handleMarketQuotes(
   if (limitError) return limitError;
 
   const today = deps?.today || getTaipeiToday();
+  const nowIso = deps?.nowIso || new Date().toISOString();
   const fetcher = deps?.fetcher;
 
   const pricesOut: Array<ReturnType<typeof toPriceDto>> = [];
@@ -347,52 +379,37 @@ async function handleMarketQuotes(
 
   // 1. 處理資產報價
   if (assets.length > 0) {
-    const symbols = assets.map((a) => a.symbol);
-    const existingTracked = await client.getTrackedAssets({ symbols });
+    const trackedRows = await store.registerOrTouchTrackedAssets(
+      assets.map((a) => ({
+        symbol: a.symbol,
+        assetType: a.assetType,
+        currency: a.currency,
+      })),
+      nowIso,
+      DEFAULT_LRU_MAX_ACTIVE
+    );
     const trackedMap = new Map<string, MarketTrackedAssetRow>(
-      existingTracked.map((row) => [row.symbol, row])
+      trackedRows.map((row) => [row.symbol, row])
     );
 
-    // 僅新增尚未存在於 market_tracked_assets 的標的，保留既有 is_active 與 provider_hint；絕不將使用者自訂名稱寫入共享資料庫
-    const newTrackedPayloads = assets
-      .filter((a) => !trackedMap.has(a.symbol))
-      .map((a) => ({
-        symbol: a.symbol,
-        asset_name: '',
-        asset_type: a.assetType,
-        currency: a.currency,
-        provider_hint: 'auto',
-        last_source: '',
-        is_active: true,
-        last_fetched_date: null,
-        last_error: null,
-      }));
+    const symbols = assets.map((a) => a.symbol);
+    const { todayMap: todayPriceMap, latestMap: latestPriceMap } =
+      await store.getLatestPricesBySymbols(symbols, today);
 
-    if (newTrackedPayloads.length > 0) {
-      const inserted = await client.insertTrackedAssetsIgnoreDuplicates(newTrackedPayloads);
-      for (const row of inserted) {
-        trackedMap.set(row.symbol, row);
-      }
-    }
-
-    // 一次查詢所有請求標的之歷史快取（依日期降冪），在記憶體內拆出今日快取與最新保底快取
-    const cachedPriceRows = await client.getDailyPrices({
-      symbols,
-      order: 'price_date.desc',
-    });
-
-    const todayPriceMap = new Map<string, MarketDailyPriceRow>();
-    const latestPriceMap = new Map<string, MarketDailyPriceRow>();
-    for (const row of cachedPriceRows) {
-      if (!latestPriceMap.has(row.symbol)) {
-        latestPriceMap.set(row.symbol, row);
-      }
-      if (row.price_date === today && !todayPriceMap.has(row.symbol)) {
-        todayPriceMap.set(row.symbol, row);
-      }
-    }
-
-    const pricesToUpsert: Array<Omit<MarketDailyPriceRow, 'updated_at'>> = [];
+    const pricesToUpsert: Array<Omit<MarketDailyPriceRow, 'updated_at'> & { updated_at?: string }> = [];
+    const statusUpdates: Array<{
+      symbol: string;
+      lastSource?: string;
+      lastFetchedDate?: string | null;
+      lastError?: string | null;
+      assetName?: string;
+      updatedAt?: string;
+    }> = [];
+    const discoveredForKv: Array<{
+      symbol: string;
+      name: string;
+      assetType: MarketAssetType;
+    }> = [];
 
     for (const asset of assets) {
       const tracked = trackedMap.get(asset.symbol);
@@ -415,7 +432,7 @@ async function handleMarketQuotes(
         continue;
       }
 
-      // 情況 C：快取未命中且允許自動抓取 → 呼叫外部公開來源並寫回快取與追蹤狀態（不帶入自訂名稱）
+      // 情況 C：快取未命中且允許自動抓取 → 呼叫外部公開來源並寫回 D1 與 KV（不帶入自訂名稱）
       const quoteRes = await fetchMarketQuote(
         {
           symbol: asset.symbol,
@@ -428,14 +445,14 @@ async function handleMarketQuotes(
 
       if (quoteRes.ok) {
         const priceDate = quoteRes.date || today;
-        const priceRow: Omit<MarketDailyPriceRow, 'updated_at'> = {
+        pricesToUpsert.push({
           symbol: asset.symbol,
           price_date: priceDate,
           close_price: quoteRes.price,
           currency: quoteRes.currency,
           source: quoteRes.source,
-        };
-        pricesToUpsert.push(priceRow);
+          updated_at: nowIso,
+        });
         pricesOut.push({
           symbol: asset.symbol,
           date: priceDate,
@@ -444,17 +461,28 @@ async function handleMarketQuotes(
           source: quoteRes.source,
         });
 
-        await client.patchTrackedAsset(asset.symbol, {
-          last_source: quoteRes.source,
-          last_fetched_date: priceDate,
-          last_error: null,
-          ...((!tracked || !tracked.asset_name) && quoteRes.assetName
-            ? { asset_name: quoteRes.assetName.slice(0, MAX_ASSET_NAME_LENGTH) }
-            : {}),
+        const publicName = quoteRes.assetName?.trim().slice(0, MAX_ASSET_NAME_LENGTH) || '';
+        statusUpdates.push({
+          symbol: asset.symbol,
+          lastSource: quoteRes.source,
+          lastFetchedDate: priceDate,
+          lastError: null,
+          ...(publicName && (!tracked || !tracked.asset_name) ? { assetName: publicName } : {}),
+          updatedAt: nowIso,
         });
+
+        if (publicName) {
+          discoveredForKv.push({
+            symbol: asset.symbol,
+            name: publicName,
+            assetType: asset.assetType,
+          });
+        }
       } else {
-        await client.patchTrackedAsset(asset.symbol, {
-          last_error: quoteRes.error,
+        statusUpdates.push({
+          symbol: asset.symbol,
+          lastError: quoteRes.error,
+          updatedAt: nowIso,
         });
         errorsOut.push({ symbol: asset.symbol, error: quoteRes.error });
 
@@ -466,13 +494,19 @@ async function handleMarketQuotes(
     }
 
     if (pricesToUpsert.length > 0) {
-      await client.upsertDailyPrices(pricesToUpsert);
+      await store.upsertDailyPrices(pricesToUpsert, 'upsert');
+    }
+    if (statusUpdates.length > 0) {
+      await store.batchUpdateTrackedStatuses(statusUpdates);
+    }
+    if (discoveredForKv.length > 0 && env.MARKET_KV) {
+      await mergeDiscoveredSymbolsIntoKv(env.MARKET_KV, discoveredForKv, nowIso);
     }
   }
 
   // 2. 處理外幣匯率（對 TWD）
   if (currencies.length > 0) {
-    const cachedFxRows = await client.getDailyFx({
+    const cachedFxRows = await store.getDailyFx({
       baseCurrencies: currencies,
       quoteCurrency: 'TWD',
       order: 'rate_date.desc',
@@ -489,7 +523,7 @@ async function handleMarketQuotes(
       }
     }
 
-    const fxToUpsert: Array<Omit<MarketDailyFxRow, 'updated_at'>> = [];
+    const fxToUpsert: Array<Omit<MarketDailyFxRow, 'updated_at'> & { updated_at?: string }> = [];
 
     for (const baseCurrency of currencies) {
       const todayFx = todayFxMap.get(baseCurrency);
@@ -507,6 +541,7 @@ async function handleMarketQuotes(
           rate_date: rateDate,
           rate: fxRes.rate,
           source: fxRes.source,
+          updated_at: nowIso,
         });
         fxOut.push({
           baseCurrency,
@@ -525,22 +560,15 @@ async function handleMarketQuotes(
     }
 
     if (fxToUpsert.length > 0) {
-      await client.upsertDailyFx(fxToUpsert);
+      await store.upsertDailyFx(fxToUpsert, 'upsert');
     }
   }
 
   return jsonResponse({ prices: pricesOut, fx: fxOut, errors: errorsOut }, 200);
 }
 
-/** 嚴格的三碼大寫 ISO 幣別代碼正規表示式 */
-const STRICT_CURRENCY_CODE_REGEX = /^[A-Z]{3}$/;
-
-/** 嚴格的增量備份 ISO 8601 日期／時間戳記正規表示式 */
-const STRICT_SINCE_ISO_REGEX =
-  /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2}))?$/;
-
 /**
- * 驗證是否為嚴格的 YYYY-MM-DD 真實曆法日期（排除如 2026-02-30 或夾帶 PostgREST 運算子之字串）
+ * 驗證是否為嚴格的 YYYY-MM-DD 真實曆法日期
  */
 function isValidIsoCalendarDate(raw: string): boolean {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
@@ -614,11 +642,12 @@ function parseStrictHistoryCurrencies(
 }
 
 /**
- * 處理 POST /api/market/history：查詢指定代碼、幣別與起訖日期之每日歷史行情與匯率。
+ * 處理 POST /api/market/history：查詢指定代碼、幣別與起訖日期之每日歷史行情與匯率，並更新 LRU 最近查詢時間。
  */
 async function handleMarketHistory(
   request: Request,
-  client: ReturnType<typeof createSupabaseClient>
+  store: ReturnType<typeof createD1MarketStore>,
+  deps?: MarketHandlerDeps
 ): Promise<Response> {
   if (request.method !== 'POST') {
     return jsonResponse({ error: '僅支援 POST 請求' }, 405);
@@ -670,9 +699,14 @@ async function handleMarketHistory(
   const startDate = rawStartDate || undefined;
   const endDate = rawEndDate || undefined;
 
+  if (symbols.length > 0) {
+    const nowIso = deps?.nowIso || new Date().toISOString();
+    await store.touchTrackedAssets(symbols, nowIso, DEFAULT_LRU_MAX_ACTIVE);
+  }
+
   const priceRows =
     symbols.length > 0
-      ? await client.getDailyPrices({
+      ? await store.getDailyPrices({
           symbols,
           startDate,
           endDate,
@@ -682,7 +716,7 @@ async function handleMarketHistory(
 
   const fxRows =
     currencies.length > 0
-      ? await client.getDailyFx({
+      ? await store.getDailyFx({
           baseCurrencies: currencies,
           quoteCurrency: 'TWD',
           startDate,
@@ -706,18 +740,18 @@ async function handleMarketHistory(
 async function handleMarketTracked(
   request: Request,
   url: URL,
-  client: ReturnType<typeof createSupabaseClient>
+  store: ReturnType<typeof createD1MarketStore>
 ): Promise<Response> {
   const pathname = url.pathname.replace(/\/+$/, '');
 
   // 路徑 1：/api/market/tracked（僅支援 GET，嚴禁 POST 手動新增觀察代碼）
   if (pathname === '/api/market/tracked') {
     if (request.method === 'GET') {
-      const rows = await client.getTrackedAssets();
+      const rows = await store.getTrackedAssets();
       return jsonResponse({ items: rows.map(toTrackedAssetDto) }, 200);
     }
     return jsonResponse(
-      { error: '不允許手動新增追蹤標的，追蹤清單由持倉自動登記。' },
+      { error: '不允許手動新增追蹤標的，追蹤清單由 0050 成分股與持倉自動登記。' },
       405
     );
   }
@@ -743,7 +777,7 @@ async function handleMarketTracked(
     const parsed = await parseJsonObjectBody(request);
     if (!parsed.ok) return parsed.response;
 
-    const patchPayload: Partial<Omit<MarketTrackedAssetRow, 'symbol'>> = {};
+    const patchPayload: Partial<Pick<MarketTrackedAssetRow, 'is_active' | 'provider_hint'>> = {};
 
     if ('isActive' in parsed.body) {
       if (typeof parsed.body.isActive !== 'boolean') {
@@ -771,7 +805,7 @@ async function handleMarketTracked(
       );
     }
 
-    const updated = await client.patchTrackedAsset(symbol, patchPayload);
+    const updated = await store.patchTrackedAsset(symbol, patchPayload);
     if (!updated) {
       return jsonResponse({ error: `找不到追蹤標的：${symbol}` }, 404);
     }
@@ -783,21 +817,20 @@ async function handleMarketTracked(
 }
 
 /**
- * 處理 GET /api/market/sync-status：最小化查詢三張表之全域最新 updated_at 與總筆數，
- * 供前端開 App 時比對是否需要增量／全量同步，同時維持 Supabase 免費版 7 天活躍條件。
+ * 處理 GET /api/market/sync-status：最小化查詢三張表之全域最新 updated_at 與總筆數。
  */
 async function handleMarketSyncStatus(
   request: Request,
-  client: ReturnType<typeof createSupabaseClient>
+  store: ReturnType<typeof createD1MarketStore>
 ): Promise<Response> {
   if (request.method !== 'GET') {
     return jsonResponse({ error: '僅支援 GET 請求' }, 405);
   }
 
   const [trackedMeta, pricesMeta, fxMeta] = await Promise.all([
-    client.getTableSyncMeta('market_tracked_assets'),
-    client.getTableSyncMeta('market_daily_prices'),
-    client.getTableSyncMeta('market_daily_fx'),
+    store.getTableSyncMeta('market_tracked_assets'),
+    store.getTableSyncMeta('market_daily_prices'),
+    store.getTableSyncMeta('market_daily_fx'),
   ]);
 
   return jsonResponse(
@@ -814,7 +847,7 @@ async function handleMarketSyncStatus(
 }
 
 /**
- * 嚴格驗證並正規化選填的 ISO 8601 時間戳記查詢參數；格式或曆法日期不合法時回傳失敗結果
+ * 嚴格驗證並正規化選填的 ISO 8601 時間戳記查詢參數
  */
 function parseStrictSinceParam(
   raw: string | null
@@ -838,12 +871,68 @@ function parseStrictSinceParam(
 }
 
 /**
- * 處理 GET /api/market/backup：支援全量備份與依 sinceTracked / sincePrices / sinceFx 增量拉取。
+ * 解析逗號分隔的查詢標的參數並執行白名單與筆數上限驗證。
+ */
+function parseCommaSymbolsParam(
+  raw: string | null
+): { ok: true; symbols: string[] | undefined } | { ok: false; error: string } {
+  if (raw === null) return { ok: true, symbols: undefined };
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, symbols: [] };
+
+  const parts = trimmed.split(',').map((s) => s.trim()).filter(Boolean);
+  const seen = new Set<string>();
+  const symbols: string[] = [];
+  for (const sym of parts) {
+    if (!isValidMarketSymbol(sym)) {
+      return { ok: false, error: '包含無效的標的代碼格式' };
+    }
+    if (!seen.has(sym)) {
+      seen.add(sym);
+      symbols.push(sym);
+    }
+  }
+  if (symbols.length > MAX_QUOTE_ASSETS) {
+    return { ok: false, error: `單次查詢標的數量不可超過 ${MAX_QUOTE_ASSETS} 檔` };
+  }
+  return { ok: true, symbols };
+}
+
+/**
+ * 解析逗號分隔的查詢外幣參數並執行白名單與筆數上限驗證。
+ */
+function parseCommaCurrenciesParam(
+  raw: string | null
+): { ok: true; currencies: string[] | undefined } | { ok: false; error: string } {
+  if (raw === null) return { ok: true, currencies: undefined };
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, currencies: [] };
+
+  const parts = trimmed.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+  const seen = new Set<string>();
+  const currencies: string[] = [];
+  for (const code of parts) {
+    if (!isValidCurrencyCode(code)) {
+      return { ok: false, error: '包含無效的幣別代碼格式' };
+    }
+    if (code !== 'TWD' && !seen.has(code)) {
+      seen.add(code);
+      currencies.push(code);
+    }
+  }
+  if (currencies.length > MAX_QUOTE_CURRENCIES) {
+    return { ok: false, error: `單次查詢外幣數量不可超過 ${MAX_QUOTE_CURRENCIES} 種` };
+  }
+  return { ok: true, currencies };
+}
+
+/**
+ * 處理 GET /api/market/backup：支援增量比對、指定持倉標的過濾（symbols/currencies）與 latestOnly=1 最小化同步。
  */
 async function handleMarketBackup(
   request: Request,
   url: URL,
-  client: ReturnType<typeof createSupabaseClient>
+  store: ReturnType<typeof createD1MarketStore>
 ): Promise<Response> {
   if (request.method !== 'GET') {
     return jsonResponse({ error: '僅支援 GET 請求' }, 405);
@@ -856,22 +945,43 @@ async function handleMarketBackup(
     return jsonResponse({ error: '無效的增量備份時間戳記參數格式' }, 400);
   }
 
+  const symbolsParamRes = parseCommaSymbolsParam(url.searchParams.get('symbols'));
+  if (!symbolsParamRes.ok) {
+    return jsonResponse({ error: symbolsParamRes.error }, 400);
+  }
+
+  const currenciesParamRes = parseCommaCurrenciesParam(url.searchParams.get('currencies'));
+  if (!currenciesParamRes.ok) {
+    return jsonResponse({ error: currenciesParamRes.error }, 400);
+  }
+
   const sinceTracked = sinceTrackedRes.value;
   const sincePrices = sincePricesRes.value;
   const sinceFx = sinceFxRes.value;
+  const latestOnly = url.searchParams.get('latestOnly') === '1';
 
-  // 若帶入 skipTracked=1 / skipPrices=1 / skipFx=1（表無變動），可完全跳過該表查詢
   const skipTracked = url.searchParams.get('skipTracked') === '1';
   const skipPrices = url.searchParams.get('skipPrices') === '1';
   const skipFx = url.searchParams.get('skipFx') === '1';
 
   const [trackedRows, priceRows, fxRows, trackedMeta, pricesMeta, fxMeta] = await Promise.all([
-    skipTracked ? Promise.resolve([]) : client.getAllTrackedAssetsSince(sinceTracked),
-    skipPrices ? Promise.resolve([]) : client.getAllDailyPricesPaged(sincePrices),
-    skipFx ? Promise.resolve([]) : client.getAllDailyFxPaged(sinceFx),
-    client.getTableSyncMeta('market_tracked_assets'),
-    client.getTableSyncMeta('market_daily_prices'),
-    client.getTableSyncMeta('market_daily_fx'),
+    skipTracked ? Promise.resolve([]) : store.getAllTrackedAssetsSince(sinceTracked),
+    skipPrices
+      ? Promise.resolve([])
+      : store.getDailyPricesForBackup({
+          symbols: symbolsParamRes.symbols,
+          sinceUpdatedAt: sincePrices,
+          latestOnly,
+        }),
+    skipFx
+      ? Promise.resolve([])
+      : store.getDailyFxForBackup({
+          baseCurrencies: currenciesParamRes.currencies,
+          sinceUpdatedAt: sinceFx,
+        }),
+    store.getTableSyncMeta('market_tracked_assets'),
+    store.getTableSyncMeta('market_daily_prices'),
+    store.getTableSyncMeta('market_daily_fx'),
   ]);
 
   return jsonResponse(
@@ -905,18 +1015,59 @@ const MAX_SPLITS_BODY_BYTES = 16 * 1024;
 const MAX_SPLITS_SYMBOLS = 20;
 
 /**
- * 安全取得 Cloudflare Workers `caches.default` 實例（測試或非 Workers 環境安全回傳 undefined）。
+ * 安全取得 Cloudflare Workers `caches.default` 實例（測試環境支援 deps.edgeCache 注入）。
  */
-function getCloudflareDefaultCache(): Cache | undefined {
+function getEdgeCache(deps?: MarketHandlerDeps): Cache | undefined {
+  if (deps?.edgeCache) return deps.edgeCache;
   if (typeof caches === 'undefined') return undefined;
   const cacheStorage = caches as unknown as { default?: Cache };
   return cacheStorage?.default;
 }
 
 /**
- * 處理 GET /api/market/tw-symbols（免 Supabase）：
- * 並行向 TWSE 與 TPEx 取得台股名稱對照表並合併去重；僅於雙市場皆成功且無誤時寫入去識別化 Edge Cache，
- * 並以 `Cache-Control: private, max-age=3600` 回應客戶端。
+ * 處理 GET /api/market/symbols（使用 Cloudflare KV，免 D1）：
+ * 讀取或冷啟動組建公開「代號-名稱對照表」（涵蓋台股全市場 + 常見與累積美股/基金）。
+ */
+async function handleMarketSymbols(
+  request: Request,
+  env: MarketEnv,
+  deps?: MarketHandlerDeps
+): Promise<Response> {
+  if (request.method !== 'GET') {
+    return jsonResponse({ error: '僅支援 GET 請求' }, 405);
+  }
+
+  const directory = await getSymbolDirectoryFromKv(env.MARKET_KV, {
+    fetcher: deps?.fetcher,
+  });
+
+  if (directory.items.length === 0) {
+    return jsonResponse(
+      {
+        error: '無法取得公開標的代號名稱對照表',
+        errors: directory.errors,
+      },
+      502
+    );
+  }
+
+  const cacheControl =
+    directory.errors.length === 0 ? 'private, max-age=3600' : 'no-store';
+
+  return jsonResponse(
+    {
+      items: directory.items,
+      updatedAt: directory.updatedAt,
+      errors: directory.errors,
+    },
+    200,
+    cacheControl
+  );
+}
+
+/**
+ * 處理 GET /api/market/tw-symbols（向下相容端點，免 D1）：
+ * 並行向 TWSE 與 TPEx 取得台股名稱對照表並合併去重，保留 Edge Cache 3600 秒快取契約。
  */
 async function handleMarketTwSymbols(
   request: Request,
@@ -926,7 +1077,7 @@ async function handleMarketTwSymbols(
     return jsonResponse({ error: '僅支援 GET 請求' }, 405);
   }
 
-  const edgeCache = getCloudflareDefaultCache();
+  const edgeCache = getEdgeCache(deps);
   const cacheKeyRequest = new Request(TW_SYMBOLS_CACHE_KEY, { method: 'GET' });
   if (edgeCache) {
     try {
@@ -936,7 +1087,7 @@ async function handleMarketTwSymbols(
         return jsonResponse(cachedPayload, 200, 'private, max-age=3600');
       }
     } catch {
-      // Cache API 異常時安全略過，直接降級查詢上游
+      // Cache API 異常時安全略過
     }
   }
 
@@ -956,7 +1107,6 @@ async function handleMarketTwSymbols(
     errors: result.errors,
   };
 
-  // 僅當 TWSE 與 TPEx 雙市場皆成功且無任何錯誤時，寫入邊緣快取並回傳 private 快取 3600 秒
   const bothMarketsSucceeded =
     result.sources.includes('TWSE') &&
     result.sources.includes('TPEx') &&
@@ -978,9 +1128,103 @@ async function handleMarketTwSymbols(
 }
 
 /**
- * 處理 POST /api/market/splits（免 Supabase）：
- * 嚴格驗證位元組上限（≤ 16 KB）、標的數量上限（≤ 20 檔）與代碼白名單，執行去識別化歷史分割查詢。
- * 嚴禁於任何 console 或錯誤回應中洩漏請求標的清單或請求本文。
+ * 處理 GET /api/market/intraday（免 D1、免 KV）：
+ * 盤中按需查詢單一標的當日分時走勢與即時漲跌幅，並以 Edge Cache 快取 60 秒（零資料庫寫入成本）。
+ */
+async function handleMarketIntraday(
+  request: Request,
+  url: URL,
+  deps?: MarketHandlerDeps
+): Promise<Response> {
+  if (request.method !== 'GET') {
+    return jsonResponse({ error: '僅支援 GET 請求' }, 405);
+  }
+
+  const rawSymbol = url.searchParams.get('symbol')?.trim() ?? '';
+  if (!rawSymbol || !isValidMarketSymbol(rawSymbol)) {
+    return jsonResponse({ error: '請提供有效的標的代碼' }, 400);
+  }
+
+  const rawAssetType = url.searchParams.get('assetType')?.trim() ?? '';
+  let assetType: MarketAssetType | undefined;
+  if (rawAssetType) {
+    if (!VALID_ASSET_TYPES.has(rawAssetType as MarketAssetType)) {
+      return jsonResponse({ error: '不支援的資產類型' }, 400);
+    }
+    assetType = rawAssetType as MarketAssetType;
+  }
+
+  const rawInterval = url.searchParams.get('interval')?.trim() ?? '1m';
+  if (rawInterval !== '1m' && rawInterval !== '5m') {
+    return jsonResponse({ error: '分時週期僅支援 1m 或 5m' }, 400);
+  }
+  const interval: IntradayInterval = rawInterval;
+
+  const inferredType =
+    assetType ??
+    (/^\d{4,6}[A-Z]?$/i.test(rawSymbol) ? inferTwAssetType(rawSymbol) : 'us_stock');
+
+  const edgeCache = getEdgeCache(deps);
+  const cacheKeyUrl = `https://market-cache.internal/api/market/intraday/v1?symbol=${encodeURIComponent(
+    rawSymbol.toUpperCase()
+  )}&assetType=${encodeURIComponent(inferredType)}&interval=${interval}`;
+  const cacheKeyRequest = new Request(cacheKeyUrl, { method: 'GET' });
+
+  if (edgeCache) {
+    try {
+      const cachedRes = await edgeCache.match(cacheKeyRequest);
+      if (cachedRes && cachedRes.ok) {
+        const cachedPayload = (await cachedRes.json()) as unknown;
+        return jsonResponse(cachedPayload, 200, 'private, max-age=60');
+      }
+    } catch {
+      // Cache API 異常時安全略過
+    }
+  }
+
+  const intradayRes = await fetchIntradayPrices(
+    { symbol: rawSymbol, assetType: inferredType, interval },
+    { fetcher: deps?.fetcher, today: deps?.today }
+  );
+
+  if (!intradayRes.ok) {
+    return jsonResponse({ error: intradayRes.error }, 502);
+  }
+
+  const responsePayload = {
+    symbol: intradayRes.symbol,
+    assetName: intradayRes.assetName,
+    currency: intradayRes.currency,
+    interval: intradayRes.interval,
+    timezone: intradayRes.timezone,
+    asOfDate: intradayRes.asOfDate,
+    latestPrice: intradayRes.latestPrice,
+    previousClose: intradayRes.previousClose,
+    changeAmount: intradayRes.changeAmount,
+    changePercent: intradayRes.changePercent,
+    marketState: intradayRes.marketState,
+    source: intradayRes.source,
+    points: intradayRes.points,
+    cachedAt: deps?.nowIso || new Date().toISOString(),
+  };
+
+  if (edgeCache) {
+    try {
+      await edgeCache.put(
+        cacheKeyRequest,
+        jsonResponse(responsePayload, 200, 'public, max-age=60')
+      );
+    } catch {
+      // Cache API 寫入異常時安全略過
+    }
+  }
+
+  return jsonResponse(responsePayload, 200, 'private, max-age=60');
+}
+
+/**
+ * 處理 POST /api/market/splits（免 D1）：
+ * 嚴格驗證位元組上限（<= 16 KB）、標的數量上限（<= 20 檔）與代碼白名單，執行去識別化歷史分割查詢。
  */
 async function handleMarketSplits(
   request: Request,
@@ -1095,8 +1339,7 @@ async function handleMarketSplits(
     return jsonResponse({ splits: [], errors: [] }, 200);
   }
 
-  // 構造完全去識別化的 Cloudflare Cache Key（僅含排序後的標的與市場提示，不含任何個人欄位）
-  const edgeCache = getCloudflareDefaultCache();
+  const edgeCache = getEdgeCache(deps);
   const normalizedCacheKey = [...assets]
     .sort((a, b) => a.symbol.localeCompare(b.symbol))
     .map((item) => `${item.symbol.toUpperCase()}:${item.market ?? ''}:${item.assetType ?? ''}`)
@@ -1114,7 +1357,7 @@ async function handleMarketSplits(
         return jsonResponse(cachedPayload, 200);
       }
     } catch {
-      // Cache API 異常時安全略過，直接降級查詢上游
+      // Cache API 異常時安全略過
     }
   }
 
@@ -1149,12 +1392,28 @@ export async function handleMarketRequest(
 ): Promise<Response> {
   const pathname = url.pathname.replace(/\/+$/, '');
 
-  // 免依賴 Supabase Secrets 之公開市場資料端點，於驗證 Supabase 設定前優先攔截處理
+  // 免依賴 D1 之公開市場資料端點，於驗證 D1 綁定前優先處理
+  if (pathname === '/api/market/symbols') {
+    try {
+      return await handleMarketSymbols(request, env, deps);
+    } catch (err: unknown) {
+      return buildSafeErrorResponse(err);
+    }
+  }
+
   if (pathname === '/api/market/tw-symbols') {
     try {
       return await handleMarketTwSymbols(request, deps);
     } catch (err: unknown) {
-      return buildSafeErrorResponse(err, '');
+      return buildSafeErrorResponse(err);
+    }
+  }
+
+  if (pathname === '/api/market/intraday') {
+    try {
+      return await handleMarketIntraday(request, url, deps);
+    } catch (err: unknown) {
+      return buildSafeErrorResponse(err);
     }
   }
 
@@ -1162,89 +1421,212 @@ export async function handleMarketRequest(
     try {
       return await handleMarketSplits(request, deps);
     } catch (err: unknown) {
-      return buildSafeErrorResponse(err, '');
+      return buildSafeErrorResponse(err);
     }
   }
 
-  const config = resolveSupabaseConfig(env);
-  if (!config) {
+  if (!env.MARKET_DB) {
     return jsonResponse(
       {
         error:
-          '伺服器尚未設定 Supabase 行情快取連線資訊（SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY），請先於 Cloudflare Worker Secrets 完成設定。',
+          '伺服器尚未綁定 Cloudflare D1 市場行情資料庫（MARKET_DB），請先於 wrangler.jsonc 完成設定。',
       },
       503
     );
   }
 
-  const client = createSupabaseClient({
-    url: config.url,
-    serviceRoleKey: config.serviceRoleKey,
-    fetcher: deps?.fetcher,
-  });
+  const store = createD1MarketStore(env.MARKET_DB);
 
   try {
     if (pathname === '/api/market/quotes') {
-      return await handleMarketQuotes(request, client, deps);
+      return await handleMarketQuotes(request, env, store, deps);
     }
 
     if (pathname === '/api/market/history') {
-      return await handleMarketHistory(request, client);
+      return await handleMarketHistory(request, store, deps);
     }
 
     if (pathname === '/api/market/sync-status') {
-      return await handleMarketSyncStatus(request, client);
+      return await handleMarketSyncStatus(request, store);
     }
 
     if (pathname === '/api/market/backup') {
-      return await handleMarketBackup(request, url, client);
+      return await handleMarketBackup(request, url, store);
     }
 
     if (pathname === '/api/market/tracked' || pathname.startsWith('/api/market/tracked/')) {
-      return await handleMarketTracked(request, url, client);
+      return await handleMarketTracked(request, url, store);
     }
 
     return jsonResponse({ error: '找不到對應的市場行情 API 路徑' }, 404);
   } catch (err: unknown) {
-    return buildSafeErrorResponse(err, config.serviceRoleKey, config.url);
+    return buildSafeErrorResponse(err);
+  }
+}
+
+/**
+ * 判斷指定日期（YYYY-MM-DD）是否為星期一（用以每週嘗試刷新 0050 成分股清單）。
+ */
+function isMondayDate(dateStr: string): boolean {
+  const parsed = Date.parse(`${dateStr}T00:00:00Z`);
+  if (!Number.isFinite(parsed)) return false;
+  return new Date(parsed).getUTCDay() === 1;
+}
+
+/**
+ * 執行每日 FIFO 歷史價格回補排程（`0 18 * * *`，每天台北 02:00）：
+ * 1. 先檢查追蹤清單出現過的外幣與 USD 是否已補齊 2020-01-01 至今歷史匯率（單次最多補 1 種外幣）。
+ * 2. 依 FIFO 順序取出前 5 檔待回補標的，逐檔隔離抓取 2020-01-01 至今原始收盤價並以 `INSERT OR IGNORE` 寫入 D1。
+ * 3. 單檔失敗不影響其餘標的，失敗次數加 1 並自動退排至未失敗標的之後；連續失敗 3 次則標為 `failed`。
+ */
+async function runDailyFifoBackfillCron(
+  store: ReturnType<typeof createD1MarketStore>,
+  today: string,
+  nowIso: string,
+  fetcher?: typeof fetch
+): Promise<void> {
+  // 1. 外幣歷史匯率補齊（確保 USD 及活躍持倉外幣具備 2020 年起歷史匯率）
+  const allTracked = await store.getTrackedAssets({ isActive: true });
+  const foreignCurrencies = Array.from(
+    new Set([
+      'USD',
+      ...allTracked
+        .map((r) => r.currency.trim().toUpperCase())
+        .filter((c) => Boolean(c) && c !== 'TWD' && isValidCurrencyCode(c)),
+    ])
+  );
+
+  for (const baseCurrency of foreignCurrencies) {
+    const earliestFx = await store.getEarliestFxDate(baseCurrency, 'TWD');
+    if (!earliestFx || earliestFx > '2020-01-15') {
+      const fxHistoryRes = await fetchHistoricalDailyFx(
+        {
+          baseCurrency,
+          quoteCurrency: 'TWD',
+          startDate: BACKFILL_START_DATE,
+          endDate: today,
+        },
+        { fetcher, today }
+      );
+      if (fxHistoryRes.ok && fxHistoryRes.points.length > 0) {
+        await store.upsertDailyFx(
+          fxHistoryRes.points.map((pt) => ({
+            base_currency: baseCurrency,
+            quote_currency: 'TWD',
+            rate_date: pt.date,
+            rate: pt.rate,
+            source: fxHistoryRes.source,
+            updated_at: nowIso,
+          })),
+          'insert_ignore'
+        );
+      }
+      // 每次 Cron 最多補齊 1 種外幣，避免耗盡子請求與 D1 每日寫入額度
+      break;
+    }
+  }
+
+  // 2. FIFO 取前 5 檔標的進行 2020-01-01 至今原始收盤價回補
+  const batch = await store.getNextBackfillBatch(MAX_CRON_BACKFILL_BATCH);
+  for (const asset of batch) {
+    if (!VALID_ASSET_TYPES.has(asset.asset_type as MarketAssetType)) {
+      await store.markBackfillFailure(
+        asset.symbol,
+        `不支援的資產類型：${asset.asset_type}`,
+        nowIso,
+        DEFAULT_BACKFILL_MAX_ATTEMPTS
+      );
+      continue;
+    }
+
+    try {
+      const histRes = await fetchHistoricalDailyPrices(
+        {
+          symbol: asset.symbol,
+          assetType: asset.asset_type as MarketAssetType,
+          startDate: BACKFILL_START_DATE,
+          endDate: today,
+          currency: asset.currency,
+        },
+        { fetcher, today }
+      );
+
+      if (histRes.ok && histRes.points.length > 0) {
+        await store.upsertDailyPrices(
+          histRes.points.map((pt) => ({
+            symbol: asset.symbol,
+            price_date: pt.date,
+            close_price: pt.price,
+            currency: histRes.currency,
+            source: histRes.source,
+            updated_at: nowIso,
+          })),
+          'insert_ignore'
+        );
+        await store.markBackfillSuccess(asset.symbol, BACKFILL_START_DATE, nowIso);
+      } else {
+        const errMsg = histRes.ok ? '查無歷史收盤價資料' : histRes.error;
+        await store.markBackfillFailure(
+          asset.symbol,
+          errMsg,
+          nowIso,
+          DEFAULT_BACKFILL_MAX_ATTEMPTS
+        );
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err || '歷史回補發生異常');
+      await store.markBackfillFailure(asset.symbol, msg, nowIso, DEFAULT_BACKFILL_MAX_ATTEMPTS);
+    }
   }
 }
 
 /**
  * 執行 Cloudflare Worker Cron 每日行情排程同步：
- * - `0 7 * * 1-5`（台灣 15:00）：抓取啟用自動更新之台股／台股 ETF 與啟用之外幣匯率
- * - `30 22 * * 1-5`（台灣 06:30）：抓取啟用自動更新之美股／美股 ETF 與台灣基金淨值
+ * - `0 7 * * 1-5`（台北 15:00）：抓取台股全市場批次收盤價、刷新 KV 台股對照表、同步外幣匯率、每週一嘗試同步 0050 成分股
+ * - `30 22 * * 1-5`（台北 06:30）：抓取美股／美股 ETF／台灣基金淨值（單次最多 35 檔保護子請求上限）
+ * - `0 18 * * *`（台北 02:00）：每日 FIFO 取前 5 檔補齊 2020-01-01 至今歷史收盤價與匯率
  */
 export async function runMarketCronSync(
   cron: string,
   env: MarketEnv,
   deps?: MarketHandlerDeps
 ): Promise<void> {
-  const config = resolveSupabaseConfig(env);
-  if (!config) {
-    console.warn('[market-cron] 略過排程同步：尚未設定 SUPABASE_URL 或 SUPABASE_SERVICE_ROLE_KEY');
+  if (!env.MARKET_DB) {
+    console.warn('[market-cron] 略過排程同步：尚未綁定 MARKET_DB');
     return;
   }
 
-  const client = createSupabaseClient({
-    url: config.url,
-    serviceRoleKey: config.serviceRoleKey,
-    fetcher: deps?.fetcher,
-  });
-
+  const store = createD1MarketStore(env.MARKET_DB);
   const today = deps?.today || getTaipeiToday();
+  const nowIso = deps?.nowIso || new Date().toISOString();
   const fetcher = deps?.fetcher;
 
   try {
-    const allTracked = await client.getTrackedAssets();
-    const activeAutoAssets = allTracked.filter(
-      (row) => row.is_active && row.provider_hint !== 'manual_only'
-    );
+    // 排程 3：每日 FIFO 前 5 檔 2020 歷史價格回補
+    if (cron === '0 18 * * *') {
+      await runDailyFifoBackfillCron(store, today, nowIso, fetcher);
+      return;
+    }
 
     const isTwCron = cron === '0 7 * * 1-5';
     const isUsFundCron = cron === '30 22 * * 1-5';
 
-    const targetAssets = activeAutoAssets.filter((row) => {
+    // 排程 1 週一順帶嘗試從公開來源同步最新 0050 成分股清單（失敗安全略過不覆寫）
+    if (isTwCron && (deps?.forceSync0050 || isMondayDate(today))) {
+      const c0050 = await fetch0050ConstituentsFromPublicSource({ fetcher });
+      if (c0050.ok) {
+        await store.syncPinned0050Constituents(c0050.items, nowIso, DEFAULT_LRU_MAX_ACTIVE);
+      } else {
+        console.warn('[market-cron] 0050 成分股清單同步未更新:', c0050.error);
+      }
+    }
+
+    const allTracked = await store.getTrackedAssets();
+    const activeAutoAssets = allTracked.filter(
+      (row) => row.is_active && row.provider_hint !== 'manual_only'
+    );
+
+    let targetAssets = activeAutoAssets.filter((row) => {
       if (isTwCron) {
         return row.asset_type === 'tw_stock' || row.asset_type === 'tw_etf';
       }
@@ -1258,9 +1640,34 @@ export async function runMarketCronSync(
       return true;
     });
 
-    const pricesToUpsert: Array<Omit<MarketDailyPriceRow, 'updated_at'>> = [];
+    // 美股／基金場無批次 API，依 last_fetched_date 最舊優先排序並截斷為 35 檔以保護 Worker 50 子請求上限
+    if (isUsFundCron) {
+      targetAssets = [...targetAssets]
+        .sort((a, b) => {
+          const da = a.last_fetched_date ?? '';
+          const db = b.last_fetched_date ?? '';
+          if (da !== db) return da.localeCompare(db);
+          return a.symbol.localeCompare(b.symbol);
+        })
+        .slice(0, MAX_CRON_US_FUND_QUOTES);
+    }
 
-    // 若目標包含可使用批次清單之台股／台股 ETF，迴圈前先抓一次 TWSE + TPEx 全市場收盤清單降載
+    const pricesToUpsert: Array<Omit<MarketDailyPriceRow, 'updated_at'> & { updated_at?: string }> = [];
+    const statusUpdates: Array<{
+      symbol: string;
+      lastSource?: string;
+      lastFetchedDate?: string | null;
+      lastError?: string | null;
+      assetName?: string;
+      updatedAt?: string;
+    }> = [];
+    const discoveredForKv: Array<{
+      symbol: string;
+      name: string;
+      assetType: MarketAssetType;
+    }> = [];
+
+    // 若目標包含可使用批次清單之台股／台股 ETF，迴圈前僅以 2 次請求抓一次 TWSE + TPEx 全市場清單
     const hasBatchEligibleTwAssets = targetAssets.some(
       (row) =>
         (row.asset_type === 'tw_stock' || row.asset_type === 'tw_etf') &&
@@ -1272,8 +1679,20 @@ export async function runMarketCronSync(
       ? await fetchTwMarketBatchQuotes({ fetcher, today })
       : null;
 
+    // 台股場若雙市場皆成功取得目錄，順便刷新 Cloudflare KV 中的台股對照表
+    if (
+      isTwCron &&
+      twBatch &&
+      env.MARKET_KV &&
+      twBatch.directorySources.includes('TWSE') &&
+      twBatch.directorySources.includes('TPEx') &&
+      twBatch.directoryErrors.length === 0 &&
+      twBatch.directoryItems.length > 0
+    ) {
+      await refreshTwSymbolsInKv(env.MARKET_KV, twBatch.directoryItems, nowIso);
+    }
+
     let fallbackCount = 0;
-    let patchCount = 0;
 
     for (const asset of targetAssets) {
       if (!VALID_ASSET_TYPES.has(asset.asset_type as MarketAssetType)) continue;
@@ -1297,7 +1716,7 @@ export async function runMarketCronSync(
       }
 
       if (!quoteRes) {
-        if (fallbackCount >= MAX_CRON_SINGLE_FALLBACKS) {
+        if (fallbackCount >= MAX_CRON_SINGLE_FALLBACKS && !isUsFundCron) {
           continue;
         }
         fallbackCount += 1;
@@ -1320,49 +1739,66 @@ export async function runMarketCronSync(
           close_price: quoteRes.price,
           currency: quoteRes.currency,
           source: quoteRes.source,
+          updated_at: nowIso,
         });
 
+        const publicName = quoteRes.assetName?.trim().slice(0, MAX_ASSET_NAME_LENGTH) || '';
         const isStatusUnchanged =
           asset.last_source === quoteRes.source &&
           asset.last_fetched_date === priceDate &&
           asset.last_error === null &&
           Boolean(asset.asset_name);
 
-        if (!isStatusUnchanged && patchCount < MAX_CRON_PATCH_UPDATES) {
-          patchCount += 1;
-          await client.patchTrackedAsset(asset.symbol, {
-            last_source: quoteRes.source,
-            last_fetched_date: priceDate,
-            last_error: null,
-            ...(!asset.asset_name && quoteRes.assetName
-              ? { asset_name: quoteRes.assetName.slice(0, MAX_ASSET_NAME_LENGTH) }
-              : {}),
+        if (!isStatusUnchanged) {
+          statusUpdates.push({
+            symbol: asset.symbol,
+            lastSource: quoteRes.source,
+            lastFetchedDate: priceDate,
+            lastError: null,
+            ...(!asset.asset_name && publicName ? { assetName: publicName } : {}),
+            updatedAt: nowIso,
           });
         }
-      } else if (asset.last_error !== quoteRes.error && patchCount < MAX_CRON_PATCH_UPDATES) {
-        patchCount += 1;
-        await client.patchTrackedAsset(asset.symbol, {
-          last_error: quoteRes.error,
+
+        if (publicName && !asset.asset_name) {
+          discoveredForKv.push({
+            symbol: asset.symbol,
+            name: publicName,
+            assetType: asset.asset_type as MarketAssetType,
+          });
+        }
+      } else if (asset.last_error !== quoteRes.error) {
+        statusUpdates.push({
+          symbol: asset.symbol,
+          lastError: quoteRes.error,
+          updatedAt: nowIso,
         });
       }
     }
 
     if (pricesToUpsert.length > 0) {
-      await client.upsertDailyPrices(pricesToUpsert);
+      await store.upsertDailyPrices(pricesToUpsert, 'upsert');
+    }
+    if (statusUpdates.length > 0) {
+      await store.batchUpdateTrackedStatuses(statusUpdates);
+    }
+    if (discoveredForKv.length > 0 && env.MARKET_KV) {
+      await mergeDiscoveredSymbolsIntoKv(env.MARKET_KV, discoveredForKv, nowIso);
     }
 
-    // 僅台灣下午場（0 7 * * 1-5）或通用排程同步啟用外幣匯率
+    // 僅台灣下午場（0 7 * * 1-5）或通用排程同步啟用外幣匯率（至少保底包含 USD）
     if (isTwCron || !isUsFundCron) {
       const activeForeignCurrencies = Array.from(
-        new Set(
-          allTracked
+        new Set([
+          'USD',
+          ...allTracked
             .filter((row) => row.is_active)
             .map((row) => row.currency.trim().toUpperCase())
-            .filter((c) => Boolean(c) && c !== 'TWD')
-        )
+            .filter((c) => Boolean(c) && c !== 'TWD' && isValidCurrencyCode(c)),
+        ])
       );
 
-      const fxToUpsert: Array<Omit<MarketDailyFxRow, 'updated_at'>> = [];
+      const fxToUpsert: Array<Omit<MarketDailyFxRow, 'updated_at'> & { updated_at?: string }> = [];
       for (const baseCurrency of activeForeignCurrencies) {
         const fxRes = await fetchFxRate(baseCurrency, 'TWD', { fetcher, today });
         if (fxRes.ok) {
@@ -1372,17 +1808,17 @@ export async function runMarketCronSync(
             rate_date: fxRes.date || today,
             rate: fxRes.rate,
             source: fxRes.source,
+            updated_at: nowIso,
           });
         }
       }
 
       if (fxToUpsert.length > 0) {
-        await client.upsertDailyFx(fxToUpsert);
+        await store.upsertDailyFx(fxToUpsert, 'upsert');
       }
     }
   } catch (err: unknown) {
     const rawMsg = err instanceof Error ? err.message : String(err || '未知錯誤');
-    const safeMsg = maskSensitiveKey(rawMsg, config.serviceRoleKey, config.url).slice(0, 240);
-    console.error('[market-cron] 排程執行異常:', safeMsg);
+    console.error('[market-cron] 排程執行異常:', rawMsg.slice(0, 240));
   }
 }

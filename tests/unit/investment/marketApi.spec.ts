@@ -28,8 +28,11 @@ import {
   fetchMarketHistory,
   fetchTrackedAssets,
   updateTrackedAsset,
+  fetchSymbolDirectory,
+  clearSymbolDirectoryCache,
   fetchTwSymbolDirectory,
   clearTwSymbolDirectoryCache,
+  fetchMarketIntraday,
   fetchMarketSplits,
 } from '@/investment/utils/marketApi';
 
@@ -834,6 +837,133 @@ describe('公開行情與匯率用戶端服務 (marketApi)', () => {
         expect(res.statusKind).toBe(expectedKind);
         expect(res.splits).toEqual([]);
       }
+    });
+  });
+
+  describe('fetchSymbolDirectory & clearSymbolDirectoryCache KV 對照表查詢', () => {
+    beforeEach(() => {
+      clearSymbolDirectoryCache();
+    });
+
+    afterEach(() => {
+      clearSymbolDirectoryCache();
+    });
+
+    it('呼叫 GET /api/market/symbols 回傳台美股與基金對照表，二次命中快取，清除後或 forceRefresh 重拉', async () => {
+      const sampleItems = [
+        { symbol: '0050', name: '元大台灣50', assetType: 'tw_etf', market: 'TWSE' },
+        { symbol: 'AAPL', name: 'Apple Inc.', assetType: 'us_stock' },
+      ];
+      const requests: string[] = [];
+      const mockFetcher = vi.fn(async (input: RequestInfo | URL) => {
+        requests.push(typeof input === 'string' ? input : input.toString());
+        return createJsonResponse({
+          items: sampleItems,
+          updatedAt: '2026-12-01T07:00:00Z',
+        });
+      });
+
+      const res1 = await fetchSymbolDirectory({ fetcher: mockFetcher as unknown as typeof fetch });
+      expect(res1.ok).toBe(true);
+      expect(res1.items).toEqual(sampleItems);
+      expect(requests).toEqual(['/api/market/symbols']);
+
+      const res2 = await fetchSymbolDirectory({ fetcher: mockFetcher as unknown as typeof fetch });
+      expect(res2.ok).toBe(true);
+      expect(mockFetcher).toHaveBeenCalledTimes(1);
+
+      clearSymbolDirectoryCache();
+      await fetchSymbolDirectory({ fetcher: mockFetcher as unknown as typeof fetch });
+      expect(mockFetcher).toHaveBeenCalledTimes(2);
+
+      await fetchSymbolDirectory({
+        forceRefresh: true,
+        fetcher: mockFetcher as unknown as typeof fetch,
+      });
+      expect(mockFetcher).toHaveBeenCalledTimes(3);
+    });
+
+    it('離線或授權／伺服器異常時應安全降級回傳空陣列', async () => {
+      vi.stubGlobal('navigator', { onLine: false });
+      const offRes = await fetchSymbolDirectory({ fetcher: vi.fn() as unknown as typeof fetch });
+      expect(offRes.ok).toBe(false);
+      expect(offRes.statusKind).toBe('offline');
+      expect(offRes.items).toEqual([]);
+
+      vi.stubGlobal('navigator', { onLine: true });
+      const errRes = await fetchSymbolDirectory({
+        fetcher: vi.fn(async () => createJsonResponse({ error: 'Err' }, 500)) as unknown as typeof fetch,
+      });
+      expect(errRes.ok).toBe(false);
+      expect(errRes.statusKind).toBe('server_error');
+      expect(errRes.items).toEqual([]);
+    });
+  });
+
+  describe('fetchMarketIntraday 開盤當日 1D 分時查詢', () => {
+    it('應呼叫 GET /api/market/intraday?symbol=...&interval=... 並回傳標準分時結構', async () => {
+      let requestedUrl = '';
+      const mockPayload = {
+        symbol: '2330',
+        assetName: '台積電',
+        currency: 'TWD',
+        interval: '5m',
+        timezone: 'Asia/Taipei',
+        asOfDate: '2026-12-01',
+        latestPrice: 985,
+        previousClose: 970,
+        changeAmount: 15,
+        changePercent: 1.5464,
+        marketState: 'REGULAR',
+        source: 'Yahoo Finance',
+        points: [
+          { timestamp: 1700000000, timeLabel: '09:05', price: 975 },
+          { timestamp: 1700000300, timeLabel: '09:10', price: 985 },
+        ],
+        cachedAt: '2026-12-01T01:10:00.000Z',
+      };
+
+      const mockFetcher = vi.fn(async (input: RequestInfo | URL) => {
+        requestedUrl = typeof input === 'string' ? input : input.toString();
+        return createJsonResponse(mockPayload);
+      });
+
+      const res = await fetchMarketIntraday({
+        symbol: '2330',
+        interval: '5m',
+        fetcher: mockFetcher as unknown as typeof fetch,
+      });
+      expect(requestedUrl).toBe('/api/market/intraday?symbol=2330&interval=5m');
+      expect(res.ok).toBe(true);
+      expect(res.data?.latestPrice).toBe(985);
+      expect(res.data?.points).toHaveLength(2);
+    });
+
+    it('空代碼、離線或伺服器失敗應回傳 { ok: false, data: null } 而不拋例外', async () => {
+      const emptyRes = await fetchMarketIntraday({
+        symbol: '   ',
+        fetcher: vi.fn() as unknown as typeof fetch,
+      });
+      expect(emptyRes.ok).toBe(false);
+      expect(emptyRes.statusKind).toBe('client_error');
+
+      vi.stubGlobal('navigator', { onLine: false });
+      const offRes = await fetchMarketIntraday({
+        symbol: '0050',
+        fetcher: vi.fn() as unknown as typeof fetch,
+      });
+      expect(offRes.ok).toBe(false);
+      expect(offRes.statusKind).toBe('offline');
+      expect(offRes.data).toBeNull();
+
+      vi.stubGlobal('navigator', { onLine: true });
+      const errRes = await fetchMarketIntraday({
+        symbol: '0050',
+        fetcher: vi.fn(async () => createJsonResponse({ error: '502' }, 502)) as unknown as typeof fetch,
+      });
+      expect(errRes.ok).toBe(false);
+      expect(errRes.statusKind).toBe('server_error');
+      expect(errRes.data).toBeNull();
     });
   });
 });

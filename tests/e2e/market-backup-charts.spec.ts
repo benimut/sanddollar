@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 
 /**
- * Supabase 行情完整備份、市場行情圖表、持倉走勢跳轉與 Prefer 追蹤標的（複選）E2E 驗收
+ * Cloudflare D1 行情局部同步、市場行情圖表、持倉走勢跳轉與 Prefer 追蹤標的（複選）E2E 驗收
  */
 test.describe('市場行情備份與圖表表格 E2E 驗收', () => {
   test('開 App 最小化同步、持倉跳轉走勢與買賣標記、Prefer 複選與離線圖表切換', async ({ page }) => {
@@ -20,6 +20,49 @@ test.describe('市場行情備份與圖表表格 E2E 驗收', () => {
     await page.route('**/api/market/**', async (route) => {
       const url = new URL(route.request().url());
       const pathname = url.pathname.replace(/\/+$/, '');
+
+      if (pathname === '/api/market/symbols') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            items: [
+              { symbol: '0050', name: '元大台灣50', assetType: 'tw_etf', market: 'TWSE' },
+              { symbol: '2330', name: '台積電', assetType: 'tw_stock', market: 'TWSE' },
+              { symbol: 'VOO', name: 'Vanguard S&P 500 ETF', assetType: 'us_etf' },
+            ],
+            updatedAt: '2026-11-10T07:00:00Z',
+          }),
+        });
+      }
+
+      if (pathname === '/api/market/intraday') {
+        const sym = url.searchParams.get('symbol') || '0050';
+        const interval = url.searchParams.get('interval') || '5m';
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            symbol: sym,
+            assetName: sym === '0050' ? '元大台灣50' : sym,
+            currency: sym === 'VOO' ? 'USD' : 'TWD',
+            interval,
+            timezone: 'Asia/Taipei',
+            asOfDate: '2026-11-10',
+            latestPrice: 199,
+            previousClose: 198,
+            changeAmount: 1,
+            changePercent: 0.51,
+            marketState: 'REGULAR',
+            source: 'Yahoo Finance',
+            points: [
+              { timestamp: 1700000000, timeLabel: '09:05', price: 198.5 },
+              { timestamp: 1700000300, timeLabel: '09:10', price: 199 },
+            ],
+            cachedAt: '2026-11-10T01:10:00Z',
+          }),
+        });
+      }
 
       if (pathname === '/api/market/sync-status') {
         syncStatusCalls += 1;
@@ -87,7 +130,7 @@ test.describe('市場行情備份與圖表表格 E2E 驗收', () => {
       return route.fulfill({ status: 404, body: '{}' });
     });
 
-    // 1. 首次開啟 App：應呼叫 sync-status 並完成一次完整備份
+    // 1. 首次開啟 App：應呼叫 sync-status 並完成一次備份同步
     await page.goto('/?mode=investment');
     await expect.poll(() => syncStatusCalls).toBe(1);
     await expect.poll(() => backupCalls).toBe(1);
@@ -110,8 +153,9 @@ test.describe('市場行情備份與圖表表格 E2E 驗收', () => {
     await page.getByRole('tab', { name: /紀錄/ }).click();
     await page.locator('input[name="date"]').fill('2026-11-01');
     await page.locator('select[name="assetType"]').selectOption('tw_etf');
+    await expect(page.locator('input[name="assetName"]')).toHaveCount(0);
     await page.locator('input[name="symbol"]').fill('0050');
-    await page.locator('input[name="assetName"]').fill('元大台灣50');
+    await expect(page.getByTestId('resolved-asset-name')).toContainText('元大台灣50');
     await page.locator('input[name="quantity"]').fill('1000');
     await page.locator('input[name="unitPrice"]').fill('180');
     await page.locator('input[name="fee"]').fill('255');

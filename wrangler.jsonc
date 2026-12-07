@@ -21,7 +21,23 @@
     "logs": { "enabled": true, "head_sampling_rate": 1 },
     "traces": { "enabled": true, "head_sampling_rate": 0.1 }
   },
+  // 部署前請先執行 wrangler d1 create / kv namespace create 並將實際 ID 填入下方欄位
+  "d1_databases": [
+    {
+      "binding": "MARKET_DB",
+      "database_name": "sanddollar-market",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "MARKET_KV",
+      "id": "00000000000000000000000000000000"
+    }
+  ],
   "triggers": {
-    "crons": ["0 7 * * 1-5", "30 22 * * 1-5"]
+    // 0 7 * * 1-5: 平日台股收盤/匯率/KV對照表/週一0050成分股；30 22 * * 1-5: 平日美股與基金；0 18 * * *: 每日FIFO前5檔2020歷史回補
+    "crons": ["0 7 * * 1-5", "30 22 * * 1-5", "0 18 * * *"]
   }
 }

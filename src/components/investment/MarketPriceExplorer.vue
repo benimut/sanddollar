@@ -1,12 +1,12 @@
 <script setup lang="ts">
 /**
  * @file MarketPriceExplorer.vue
- * @description Supabase 本地備份市場行情之圖表與價格明細表檢視元件
+ * @description 本地快取與雲端隨選行情之圖表與價格明細表檢視元件
  *
  * 核心業務職責：
- * 1. 100% 讀取本機 IndexedDB（SandDollarInvestmentDB）完整備份資料，絕不觸發遠端 API 更新。
- * 2. 提供「單一標的走勢」與「多標的比較」明確切換按鈕；兩模式預設皆不預選任何標的（僅由持倉頁跳轉帶入時自動選取）。
- * 3. Prefer 追蹤標的於選單置頂顯示星號，多標的模式提供一鍵「套用 Prefer 標的」按鈕。
+ * 1. 優先讀取本機 IndexedDB（SandDollarInvestmentDB）行情快照，並支援非持倉標的之隨選歷史日線查詢。
+ * 2. 支援「當日（1D）」開盤按需盤中分時波動圖（Edge Cache 60 秒快取，1m / 5m 粒度與手動刷新）。
+ * 3. 提供「單一標的走勢」與「多標的比較」明確切換按鈕；兩模式預設皆不預選任何標的（僅由持倉頁跳轉帶入時自動選取）。
  * 4. 單一標的走勢圖疊加本地買入／賣出時間點標記，Tooltip 顯示買賣方向、股數、單價與實際交易金額。
  */
 
@@ -38,9 +38,14 @@ import {
   type ChartTradeMarkerPoint,
   type SelectableMarketTarget,
 } from '@/investment/engine/marketChartEngine';
+import {
+  fetchMarketHistory,
+  fetchMarketIntraday,
+} from '@/investment/utils/marketApi';
 import type {
   InvestmentEvent,
   MarketFxSnapshot,
+  MarketIntradayResponseDto,
   MarketPriceSnapshot,
   MarketSyncMetadata,
   TrackedAssetCacheRecord,
@@ -75,7 +80,7 @@ type ExplorerMode = 'single' | 'multi';
 const activeMode = ref<ExplorerMode>('single');
 
 /** 區間快選類型 */
-type QuickRange = '1m' | '3m' | '6m' | 'ytd' | '1y' | 'all' | 'custom';
+type QuickRange = '1d' | '1m' | '3m' | '6m' | 'ytd' | '1y' | 'all' | 'custom';
 const quickRange = ref<QuickRange>('all');
 const startDate = ref<string>('');
 const endDate = ref<string>('');
@@ -95,6 +100,22 @@ const priceSnapshots = ref<MarketPriceSnapshot[]>([]);
 const fxSnapshots = ref<MarketFxSnapshot[]>([]);
 const investmentEvents = ref<InvestmentEvent[]>([]);
 const syncMeta = ref<MarketSyncMetadata | null>(null);
+
+/** 當日（1D）盤中分時即時報價狀態 */
+const intradayInterval = ref<'1m' | '5m'>('5m');
+const intradayData = ref<MarketIntradayResponseDto | null>(null);
+const isLoadingIntraday = ref(false);
+const intradayError = ref('');
+
+/** 非持倉標的隨選歷史日線載入狀態 */
+const isLoadingHistory = ref(false);
+const historyNotice = ref('');
+const onDemandFetchedSymbols = new Set<string>();
+
+/** 是否處於單一標的「當日（1D）」盤中分時模式 */
+const isIntradayMode = computed(
+  () => activeMode.value === 'single' && quickRange.value === '1d',
+);
 
 /** Chart.js Canvas 與實例 */
 const chartCanvasRef = ref<HTMLCanvasElement | null>(null);
@@ -298,6 +319,9 @@ const formattedSyncTime = computed(() => {
 
 /** 切換單一標的／多標的模式 */
 function switchExplorerMode(mode: ExplorerMode) {
+  if (mode === 'multi' && quickRange.value === '1d') {
+    quickRange.value = '1m';
+  }
   activeMode.value = mode;
 }
 
@@ -330,6 +354,79 @@ function renderChart() {
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
+
+  if (isIntradayMode.value) {
+    const intra = intradayData.value;
+    if (!intra || intra.points.length === 0) {
+      return;
+    }
+
+    const labels = intra.points.map((pt) => pt.timeLabel);
+    const prices = intra.points.map((pt) => pt.price);
+    const datasets: Chart['data']['datasets'] = [
+      {
+        label: `${intra.symbol} 分時價格 (${intra.interval})`,
+        data: prices,
+        borderColor: '#0284c7',
+        backgroundColor: 'rgba(2, 132, 199, 0.10)',
+        borderWidth: 2,
+        pointRadius: labels.length > 80 ? 0 : 2,
+        pointHoverRadius: 5,
+        spanGaps: true,
+        fill: true,
+        tension: 0.15,
+        order: 1,
+      },
+    ];
+
+    if (intra.previousClose !== null && Number.isFinite(intra.previousClose)) {
+      const prevClose = intra.previousClose;
+      datasets.push({
+        label: '昨收參考價',
+        data: labels.map(() => prevClose),
+        borderColor: '#94a3b8',
+        borderDash: [4, 4],
+        borderWidth: 1,
+        pointRadius: 0,
+        pointHoverRadius: 0,
+        fill: false,
+        order: 2,
+      });
+    }
+
+    chartInstance = new Chart(ctx, {
+      type: 'line',
+      data: { labels, datasets },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: {
+            display: true,
+            position: 'top',
+            labels: { boxWidth: 10, font: { size: 11 } },
+          },
+        },
+        scales: {
+          x: {
+            ticks: {
+              maxTicksLimit: 8,
+              font: { size: 10 },
+              minRotation: 0,
+              maxRotation: 0,
+              autoSkip: true,
+            },
+            grid: { display: false },
+          },
+          y: {
+            ticks: { font: { size: 10 } },
+          },
+        },
+      },
+    });
+    return;
+  }
 
   if (activeMode.value === 'single') {
     const res = singleResult.value;
@@ -555,6 +652,73 @@ async function loadLocalData() {
   }
 }
 
+/** 針對本機少於 2 筆之單一非匯率標的，按需向雲端 D1 查詢 2020 至今歷史日線並寫回 IndexedDB */
+async function ensureOnDemandHistory(rawKey: string) {
+  const cleaned = rawKey.trim();
+  if (!cleaned || cleaned.startsWith('FX:')) return;
+
+  const upper = cleaned.toUpperCase();
+  if (onDemandFetchedSymbols.has(upper)) return;
+
+  const localCount = priceSnapshots.value.filter(
+    (p) => p.symbol.toUpperCase() === upper,
+  ).length;
+  onDemandFetchedSymbols.add(upper);
+
+  // 若本機已有 >= 2 筆日線快照，直接沿用本機資料（保護離線檢視效能與測試隔離）
+  if (localCount > 1) return;
+
+  isLoadingHistory.value = true;
+  historyNotice.value = '';
+  try {
+    const res = await fetchMarketHistory({
+      symbols: [cleaned],
+      startDate: '2020-01-01',
+      endDate: getTodayDateString(),
+    });
+    if (res.ok && res.prices.length > 0) {
+      priceSnapshots.value = await getAllPriceSnapshots();
+    } else if (!res.ok) {
+      historyNotice.value = res.message || '暫時無法從雲端載入完整歷史日線';
+    }
+  } finally {
+    isLoadingHistory.value = false;
+  }
+}
+
+/** 按需取得單一標的當日（1D）盤中分時波動報價 */
+async function loadIntradayData() {
+  const cleaned = singleSelectedKey.value.trim();
+  if (!cleaned || !isIntradayMode.value) {
+    intradayData.value = null;
+    intradayError.value = '';
+    return;
+  }
+
+  if (cleaned.startsWith('FX:')) {
+    intradayData.value = null;
+    intradayError.value = '匯率標的暫不提供當日分時走勢，請切換近 1 月以上歷史日線。';
+    return;
+  }
+
+  isLoadingIntraday.value = true;
+  intradayError.value = '';
+  try {
+    const res = await fetchMarketIntraday({
+      symbol: cleaned,
+      interval: intradayInterval.value,
+    });
+    if (!res.ok || !res.data) {
+      intradayData.value = null;
+      intradayError.value = res.message || '目前無當日盤中分時資料';
+      return;
+    }
+    intradayData.value = res.data;
+  } finally {
+    isLoadingIntraday.value = false;
+  }
+}
+
 watch(
   () => props.initialSymbol,
   (sym) => {
@@ -568,7 +732,29 @@ watch(
 );
 
 watch(
-  [activeMode, singleResult, multiResult, singleTradeMarkers],
+  [activeMode, singleSelectedKey, quickRange],
+  ([mode, sym, range]) => {
+    if (mode !== 'single' || !sym?.trim()) {
+      intradayData.value = null;
+      intradayError.value = '';
+      return;
+    }
+    if (range === '1d') {
+      void loadIntradayData();
+    } else {
+      void ensureOnDemandHistory(sym);
+    }
+  },
+);
+
+watch(intradayInterval, () => {
+  if (isIntradayMode.value && singleSelectedKey.value.trim()) {
+    void loadIntradayData();
+  }
+});
+
+watch(
+  [activeMode, quickRange, singleResult, multiResult, singleTradeMarkers, intradayData],
   async () => {
     await nextTick();
     renderChart();
@@ -578,6 +764,13 @@ watch(
 
 onMounted(async () => {
   await loadLocalData();
+  if (activeMode.value === 'single' && singleSelectedKey.value.trim()) {
+    if (quickRange.value === '1d') {
+      await loadIntradayData();
+    } else {
+      await ensureOnDemandHistory(singleSelectedKey.value);
+    }
+  }
   await nextTick();
   renderChart();
 });
@@ -595,7 +788,7 @@ onUnmounted(() => {
         <div>
           <h3 class="text-sm font-bold text-slate-800">行情報表</h3>
           <p class="text-[11px] text-slate-500">
-            離線讀取本機完整備份（{{ priceSnapshots.length }} 筆股價 / {{ fxSnapshots.length }} 筆匯率）
+            本機快取（{{ priceSnapshots.length }} 筆股價 / {{ fxSnapshots.length }} 筆匯率）｜支援隨選歷史與盤中分時
           </p>
         </div>
         <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
@@ -639,6 +832,7 @@ onUnmounted(() => {
       <div class="flex flex-wrap gap-1.5">
         <button
           v-for="item in [
+            { id: '1d', label: '當日' },
             { id: '1m', label: '近1月' },
             { id: '3m', label: '近3月' },
             { id: '6m', label: '近6月' },
@@ -649,13 +843,21 @@ onUnmounted(() => {
           ]"
           :key="item.id"
           type="button"
+          :data-testid="`quick-range-${item.id}`"
           class="rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors"
           :class="
             quickRange === item.id
               ? 'bg-cyan-800 text-white'
               : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
           "
-          @click="quickRange = item.id as QuickRange"
+          @click="
+            () => {
+              if (item.id === '1d' && activeMode === 'multi') {
+                activeMode = 'single';
+              }
+              quickRange = item.id as QuickRange;
+            }
+          "
         >
           {{ item.label }}
         </button>
@@ -679,10 +881,10 @@ onUnmounted(() => {
 
     <!-- 無備份資料空狀態 -->
     <div
-      v-if="!isLoading && selectableTargets.length === 0"
+      v-if="!isLoading && selectableTargets.length === 0 && !singleSelectedKey"
       class="rounded-2xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-500"
     >
-      目前本機尚無 Supabase 行情備份資料，請先於「⚙️ 管理」頁執行同步備份，或透過持倉更新報價。
+      目前本機尚無雲端行情快取資料，請先於「⚙️ 管理」頁執行同步備份，或透過持倉更新報價（也可直接於上方選取標的載入歷史日線或盤中分時）。
     </div>
 
     <!-- 模式 A：單一標的走勢 -->
@@ -725,7 +927,141 @@ onUnmounted(() => {
           請從上方下拉選單選擇一檔標的，檢視價格走勢圖與買賣標記。
         </div>
 
-        <template v-else-if="singleResult">
+        <!-- 當日（1D）按需盤中分時面板 -->
+        <template v-else-if="isIntradayMode">
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-100 bg-sky-50/70 px-3 py-2">
+            <div class="flex items-center gap-1.5">
+              <span class="text-[11px] font-bold text-sky-900">盤中粒度</span>
+              <button
+                type="button"
+                data-testid="intraday-interval-1m"
+                class="rounded-lg px-2 py-0.5 text-[11px] font-bold transition-colors"
+                :class="
+                  intradayInterval === '1m'
+                    ? 'bg-sky-700 text-white'
+                    : 'bg-white text-slate-600 border border-slate-200'
+                "
+                @click="intradayInterval = '1m'"
+              >
+                1m
+              </button>
+              <button
+                type="button"
+                data-testid="intraday-interval-5m"
+                class="rounded-lg px-2 py-0.5 text-[11px] font-bold transition-colors"
+                :class="
+                  intradayInterval === '5m'
+                    ? 'bg-sky-700 text-white'
+                    : 'bg-white text-slate-600 border border-slate-200'
+                "
+                @click="intradayInterval = '5m'"
+              >
+                5m
+              </button>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="text-[10px] text-sky-800">Edge Cache 60 秒節流，不寫入歷史快照</span>
+              <button
+                type="button"
+                data-testid="btn-refresh-intraday"
+                :disabled="isLoadingIntraday"
+                class="rounded-lg border border-sky-300 bg-white px-2.5 py-1 text-[11px] font-bold text-sky-900 hover:bg-sky-100 disabled:opacity-50"
+                @click="loadIntradayData"
+              >
+                {{ isLoadingIntraday ? '更新中...' : '刷新分時' }}
+              </button>
+            </div>
+          </div>
+
+          <div
+            v-if="isLoadingIntraday && !intradayData"
+            class="rounded-xl bg-slate-50 p-6 text-center text-xs text-slate-500"
+          >
+            正在載入 {{ singleSelectedKey }} 當日盤中分時報價...
+          </div>
+
+          <div
+            v-else-if="intradayError"
+            role="alert"
+            class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-center text-xs text-amber-800"
+          >
+            {{ intradayError }}
+          </div>
+
+          <template v-else-if="intradayData">
+            <div class="grid grid-cols-2 gap-2 sm:grid-cols-4" data-testid="intraday-summary-cards">
+              <div class="rounded-xl bg-slate-50 p-2.5">
+                <div class="text-[10px] text-slate-500">盤中最新價</div>
+                <div class="text-sm font-extrabold text-slate-900 tabular-nums">
+                  {{ formatPrice(intradayData.latestPrice) }}
+                </div>
+                <div class="text-[10px] text-slate-400 tabular-nums">
+                  {{ intradayData.asOfDate }} · {{ intradayData.currency }}
+                </div>
+              </div>
+              <div class="rounded-xl bg-slate-50 p-2.5">
+                <div class="text-[10px] text-slate-500">當日漲跌幅</div>
+                <div
+                  class="text-sm font-extrabold tabular-nums"
+                  :class="
+                    (intradayData.changePercent ?? 0) > 0
+                      ? 'text-emerald-600'
+                      : (intradayData.changePercent ?? 0) < 0
+                        ? 'text-rose-600'
+                        : 'text-slate-700'
+                  "
+                >
+                  {{ formatPercent(intradayData.changePercent) }}
+                </div>
+                <div class="text-[10px] text-slate-400 tabular-nums">
+                  {{
+                    intradayData.changeAmount !== null
+                      ? `${intradayData.changeAmount > 0 ? '+' : ''}${formatPrice(intradayData.changeAmount)}`
+                      : '—'
+                  }}
+                </div>
+              </div>
+              <div class="rounded-xl bg-slate-50 p-2.5">
+                <div class="text-[10px] text-slate-500">昨收參考價</div>
+                <div class="text-sm font-bold text-slate-800 tabular-nums">
+                  {{ formatPrice(intradayData.previousClose) }}
+                </div>
+                <div class="text-[10px] text-slate-400">
+                  {{ intradayData.source }}
+                </div>
+              </div>
+              <div class="rounded-xl bg-slate-50 p-2.5">
+                <div class="text-[10px] text-slate-500">分時點數</div>
+                <div class="text-sm font-bold text-slate-800 tabular-nums">
+                  {{ intradayData.points.length }} 筆
+                </div>
+                <div class="text-[10px] text-slate-400">
+                  狀態：{{ intradayData.marketState }}
+                </div>
+              </div>
+            </div>
+
+            <div class="h-64 w-full" data-testid="intraday-chart-container">
+              <canvas ref="chartCanvasRef" />
+            </div>
+          </template>
+        </template>
+
+        <template v-else>
+          <div
+            v-if="isLoadingHistory"
+            class="rounded-xl border border-cyan-100 bg-cyan-50 px-3 py-2 text-xs text-cyan-800"
+          >
+            正在從雲端資料庫補充 {{ singleSelectedKey }} 歷史日線...
+          </div>
+          <div
+            v-else-if="historyNotice"
+            class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800"
+          >
+            {{ historyNotice }}
+          </div>
+
+          <template v-if="singleResult">
           <!-- 統計摘要卡片 -->
           <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <div class="rounded-xl bg-slate-50 p-2.5">
@@ -856,6 +1192,7 @@ onUnmounted(() => {
               </tbody>
             </table>
           </div>
+          </template>
         </template>
       </section>
     </template>
