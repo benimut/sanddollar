@@ -111,10 +111,90 @@ export type FxRateResult =
       error: string;
     };
 
+/** 歷史日收盤價查詢單筆資料點 */
+export interface HistoricalPricePoint {
+  date: string;
+  price: number;
+}
+
+/** 歷史日收盤價查詢結果 */
+export type HistoricalPricesResult =
+  | {
+      ok: true;
+      symbol: string;
+      currency: string;
+      source: 'Yahoo Finance';
+      points: HistoricalPricePoint[];
+    }
+  | {
+      ok: false;
+      symbol: string;
+      error: string;
+    };
+
+/** 歷史每日匯率查詢單筆資料點 */
+export interface HistoricalFxPoint {
+  date: string;
+  rate: number;
+}
+
+/** 歷史每日匯率查詢結果 */
+export type HistoricalFxResult =
+  | {
+      ok: true;
+      baseCurrency: string;
+      quoteCurrency: string;
+      source: 'Yahoo Finance';
+      points: HistoricalFxPoint[];
+    }
+  | {
+      ok: false;
+      baseCurrency: string;
+      quoteCurrency: string;
+      error: string;
+    };
+
+/** 盤中分時走勢支援之週期 */
+export type IntradayInterval = '1m' | '5m';
+
+/** 單筆盤中分時資料點 */
+export interface IntradayPoint {
+  timestamp: number;
+  timeLabel: string;
+  price: number;
+}
+
+/** 盤中分時即時報價與走勢查詢結果 */
+export type IntradayPricesResult =
+  | {
+      ok: true;
+      symbol: string;
+      assetName?: string;
+      currency: string;
+      interval: IntradayInterval;
+      timezone: string;
+      asOfDate: string;
+      latestPrice: number;
+      previousClose: number | null;
+      changeAmount: number | null;
+      changePercent: number | null;
+      marketState: string;
+      source: 'Yahoo Finance';
+      points: IntradayPoint[];
+    }
+  | {
+      ok: false;
+      symbol: string;
+      error: string;
+    };
+
 /** 台股全市場批次收盤報價查詢結果 */
 export interface TwMarketBatchQuotesResult {
   twseMap: Map<string, MarketQuoteResult & { ok: true }>;
   tpexMap: Map<string, MarketQuoteResult & { ok: true }>;
+  directoryItems: TwSymbolDirectoryEntry[];
+  directorySources: TwMarketExchange[];
+  directoryErrors: string[];
 }
 
 /** 共用外部請求標頭（使用標準瀏覽器 User-Agent 避免暴露專案指紋） */
@@ -359,8 +439,13 @@ interface YahooChartResponse {
       meta?: {
         symbol?: string;
         currency?: string;
+        shortName?: string;
+        longName?: string;
+        exchangeTimezoneName?: string;
+        marketState?: string;
         regularMarketPrice?: number;
         chartPreviousClose?: number;
+        previousClose?: number;
         regularMarketTime?: number;
       };
       timestamp?: number[];
@@ -383,7 +468,7 @@ async function fetchYahooChartRaw(
   yahooSymbol: string,
   today: string
 ): Promise<
-  | { ok: true; price: number; currency: string; date: string }
+  | { ok: true; price: number; currency: string; date: string; assetName?: string }
   | { ok: false; error: string }
 > {
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
@@ -423,8 +508,18 @@ async function fetchYahooChartRaw(
   const rawTime = meta.regularMarketTime ?? timestamps[timestamps.length - 1];
   const date = unixSecondsToTaipeiDate(rawTime, today);
   const currency = typeof meta.currency === 'string' && meta.currency.trim() ? meta.currency.trim().toUpperCase() : 'USD';
+  const rawName =
+    (typeof meta.shortName === 'string' && meta.shortName.trim()) ||
+    (typeof meta.longName === 'string' && meta.longName.trim()) ||
+    '';
 
-  return { ok: true, price, currency, date };
+  return {
+    ok: true,
+    price,
+    currency,
+    date,
+    ...(rawName ? { assetName: rawName } : {}),
+  };
 }
 
 /**
@@ -448,6 +543,7 @@ async function fetchTwYahooFallback(
         date: res.date,
         currency: 'TWD',
         source: 'Yahoo Finance',
+        ...(res.assetName ? { assetName: res.assetName } : {}),
       };
     }
     lastError = res.error;
@@ -607,6 +703,7 @@ export async function fetchMarketQuote(
           date: yahooRes.date,
           currency: yahooRes.currency || defaultCurrency,
           source: 'Yahoo Finance',
+          ...(yahooRes.assetName ? { assetName: yahooRes.assetName } : {}),
         };
       }
       return { ok: false, symbol, error: yahooRes.error };
@@ -723,7 +820,7 @@ export function inferTwAssetType(symbol: string): 'tw_stock' | 'tw_etf' {
   return /^00\d{2,}[A-Z]?$/i.test(cleaned) ? 'tw_etf' : 'tw_stock';
 }
 
-export { isValidMarketSymbol } from './supabaseClient';
+export { isValidMarketSymbol } from './d1Store';
 
 /** TWSE 每日全市場收盤行情 OpenAPI 原始資料列結構 */
 interface TwseRawDailyRow {
@@ -753,15 +850,12 @@ async function fetchTwExchangeRawSnapshots(fetcher: typeof fetch) {
 }
 
 /**
- * 並行抓取 TWSE 與 TPEx 全市場公開掛牌名稱對照表，合併去重（TWSE 優先）並僅保留白名單欄位。
- * 單邊失敗時優雅降級回傳成功市場資料；雙邊皆失敗或結果皆為空時回傳 `ok: false, items: []`。
+ * 從 TWSE 與 TPEx 原始快照建構去重後之台股代號-名稱對照表。
  */
-export async function fetchTwSymbolDirectory(
-  options?: ProviderOptions
-): Promise<TwSymbolDirectoryResult> {
-  const fetcher = options?.fetcher ?? fetch;
-  const { twseRes, tpexRes } = await fetchTwExchangeRawSnapshots(fetcher);
-
+function parseTwDirectoryFromSnapshots(
+  twseRes: { ok: true; data: TwseRawDailyRow[] } | { ok: false; error: string },
+  tpexRes: { ok: true; data: TpexRawDailyRow[] } | { ok: false; error: string }
+): TwSymbolDirectoryResult {
   const entryMap = new Map<string, TwSymbolDirectoryEntry>();
   const sources: TwMarketExchange[] = [];
   const errors: string[] = [];
@@ -846,8 +940,20 @@ export async function fetchTwSymbolDirectory(
 }
 
 /**
+ * 並行抓取 TWSE 與 TPEx 全市場公開掛牌名稱對照表，合併去重（TWSE 優先）並僅保留白名單欄位。
+ * 單邊失敗時優雅降級回傳成功市場資料；雙邊皆失敗或結果皆為空時回傳 `ok: false, items: []`。
+ */
+export async function fetchTwSymbolDirectory(
+  options?: ProviderOptions
+): Promise<TwSymbolDirectoryResult> {
+  const fetcher = options?.fetcher ?? fetch;
+  const { twseRes, tpexRes } = await fetchTwExchangeRawSnapshots(fetcher);
+  return parseTwDirectoryFromSnapshots(twseRes, tpexRes);
+}
+
+/**
  * 並行抓取 TWSE（STOCK_DAY_ALL）與 TPEx（tpex_mainboard_quotes）全市場每日收盤清單，
- * 建構以大寫代碼為鍵的 `twseMap` 與 `tpexMap`，供 Cron 批次同步大幅降低子請求次數。
+ * 建構以大寫代碼為鍵的 `twseMap` 與 `tpexMap`，並同時產生去重後之台股對照表供 Cron 刷新 KV。
  * 單邊失敗或格式異常時安全回傳空 Map，絕不拋出例外。
  */
 export async function fetchTwMarketBatchQuotes(
@@ -860,6 +966,7 @@ export async function fetchTwMarketBatchQuotes(
   const tpexMap = new Map<string, MarketQuoteResult & { ok: true }>();
 
   const { twseRes, tpexRes } = await fetchTwExchangeRawSnapshots(fetcher);
+  const directory = parseTwDirectoryFromSnapshots(twseRes, tpexRes);
 
   if (twseRes.ok && Array.isArray(twseRes.data)) {
     for (const row of twseRes.data) {
@@ -907,7 +1014,13 @@ export async function fetchTwMarketBatchQuotes(
     }
   }
 
-  return { twseMap, tpexMap };
+  return {
+    twseMap,
+    tpexMap,
+    directoryItems: directory.items,
+    directorySources: directory.sources,
+    directoryErrors: directory.errors,
+  };
 }
 
 /**
@@ -1083,4 +1196,362 @@ export async function fetchMarketSplits(
     splits,
     errors,
   };
+}
+
+/**
+ * 依據資產類型解析 Yahoo Finance 查詢候選代碼清單。
+ */
+function resolveYahooCandidateSymbols(symbol: string, assetType: MarketAssetType): string[] {
+  const cleaned = symbol.trim();
+  if (assetType === 'tw_stock' || assetType === 'tw_etf') {
+    if (cleaned.includes('.')) return [cleaned];
+    return [`${cleaned}.TW`, `${cleaned}.TWO`];
+  }
+
+  if ((assetType === 'us_stock' || assetType === 'us_etf') && cleaned.includes('.')) {
+    return [cleaned, cleaned.replace(/\./g, '-')];
+  }
+
+  return [cleaned];
+}
+
+/**
+ * 將 YYYY-MM-DD 起訖區間轉換為涵蓋台北時區整日邊界的 Yahoo Finance period1/period2 Unix 秒數。
+ */
+function buildYahooPeriodBounds(startDate: string, endDate: string): { period1: number; period2: number } {
+  const startMs = Date.parse(`${startDate}T00:00:00Z`);
+  const endMs = Date.parse(`${endDate}T23:59:59Z`);
+  const fallbackEnd = Math.floor(Date.now() / 1000);
+  const period1 = Number.isFinite(startMs) ? Math.floor(startMs / 1000) - 86400 : 1577750400;
+  const period2 = Number.isFinite(endMs) ? Math.floor(endMs / 1000) + 86400 : fallbackEnd + 86400;
+  return { period1: Math.max(0, period1), period2: Math.max(period1 + 86400, period2) };
+}
+
+/**
+ * 將 Unix 秒數時間戳安全格式化為指定時區之 HH:mm 時間標籤。
+ */
+function formatUnixTimeLabel(tsSeconds: number, timeZone: string): string {
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date(tsSeconds * 1000));
+  } catch {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Taipei',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date(tsSeconds * 1000));
+  }
+}
+
+/**
+ * 查詢單一標的之歷史每日未還原原始收盤價（預設 2020-01-01 至今），供 FIFO 歷史回補排程使用。
+ * - 台灣基金（fund）不支援 Yahoo 歷史線，安全回傳失敗讓排程跳過不卡列。
+ */
+export async function fetchHistoricalDailyPrices(
+  input: {
+    symbol: string;
+    assetType: MarketAssetType;
+    startDate?: string;
+    endDate?: string;
+    currency?: string;
+  },
+  options?: ProviderOptions
+): Promise<HistoricalPricesResult> {
+  const symbol = input.symbol.trim();
+  const fetcher = options?.fetcher ?? fetch;
+  const today = options?.today || getTaipeiToday();
+  const startDate = input.startDate || '2020-01-01';
+  const endDate = input.endDate || today;
+  const defaultCurrency =
+    input.currency?.trim().toUpperCase() || (input.assetType.startsWith('us_') ? 'USD' : 'TWD');
+
+  if (!symbol) {
+    return { ok: false, symbol: '', error: '標的代碼不可為空' };
+  }
+
+  if (input.assetType === 'fund') {
+    return {
+      ok: false,
+      symbol,
+      error: '台灣基金不支援透過 Yahoo Finance 補齊 2020 歷史淨值',
+    };
+  }
+
+  const { period1, period2 } = buildYahooPeriodBounds(startDate, endDate);
+  const candidates = resolveYahooCandidateSymbols(symbol, input.assetType);
+  let lastError = 'Yahoo Finance 查無歷史收盤價';
+
+  for (const yahooSymbol of candidates) {
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+      yahooSymbol
+    )}?period1=${period1}&period2=${period2}&interval=1d`;
+    const res = await safeFetchJson<YahooChartResponse>(fetcher, url);
+    if (!res.ok) {
+      lastError = `Yahoo Finance 連線失敗：${res.error}`;
+      continue;
+    }
+
+    const firstResult = res.data?.chart?.result?.[0];
+    if (!firstResult) {
+      const desc = res.data?.chart?.error?.description;
+      lastError = desc ? `Yahoo Finance 查無標的：${desc}` : 'Yahoo Finance 查無歷史資料';
+      continue;
+    }
+
+    const timestamps = Array.isArray(firstResult.timestamp) ? firstResult.timestamp : [];
+    const closes = firstResult.indicators?.quote?.[0]?.close ?? [];
+    const byDate = new Map<string, number>();
+
+    for (let i = 0; i < timestamps.length; i++) {
+      const ts = timestamps[i];
+      const price = parsePositiveNumber(closes[i]);
+      if (price === null || !Number.isFinite(ts) || ts <= 0) continue;
+      const dateStr = unixSecondsToTaipeiDate(ts, '');
+      if (!dateStr || dateStr < startDate || dateStr > endDate) continue;
+      byDate.set(dateStr, price);
+    }
+
+    if (byDate.size === 0) {
+      lastError = 'Yahoo Finance 歷史區間內無有效收盤價';
+      continue;
+    }
+
+    const points: HistoricalPricePoint[] = Array.from(byDate.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([date, price]) => ({ date, price }));
+
+    const metaCurrency =
+      typeof firstResult.meta?.currency === 'string' && firstResult.meta.currency.trim()
+        ? firstResult.meta.currency.trim().toUpperCase()
+        : defaultCurrency;
+
+    return {
+      ok: true,
+      symbol,
+      currency:
+        input.assetType === 'tw_stock' || input.assetType === 'tw_etf' ? 'TWD' : metaCurrency,
+      source: 'Yahoo Finance',
+      points,
+    };
+  }
+
+  return { ok: false, symbol, error: lastError };
+}
+
+/**
+ * 查詢指定外幣對台幣（或目標幣別）之歷史每日收盤匯率（預設 2020-01-01 至今）。
+ */
+export async function fetchHistoricalDailyFx(
+  input: {
+    baseCurrency: string;
+    quoteCurrency?: string;
+    startDate?: string;
+    endDate?: string;
+  },
+  options?: ProviderOptions
+): Promise<HistoricalFxResult> {
+  const base = input.baseCurrency.trim().toUpperCase();
+  const quote = (input.quoteCurrency ?? 'TWD').trim().toUpperCase() || 'TWD';
+  const fetcher = options?.fetcher ?? fetch;
+  const today = options?.today || getTaipeiToday();
+  const startDate = input.startDate || '2020-01-01';
+  const endDate = input.endDate || today;
+
+  if (!base) {
+    return { ok: false, baseCurrency: '', quoteCurrency: quote, error: '基礎幣別不可為空' };
+  }
+
+  const { period1, period2 } = buildYahooPeriodBounds(startDate, endDate);
+  const yahooPair = `${base}${quote}=X`;
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+    yahooPair
+  )}?period1=${period1}&period2=${period2}&interval=1d`;
+
+  const res = await safeFetchJson<YahooChartResponse>(fetcher, url);
+  if (!res.ok) {
+    return {
+      ok: false,
+      baseCurrency: base,
+      quoteCurrency: quote,
+      error: `Yahoo Finance 匯率連線失敗：${res.error}`,
+    };
+  }
+
+  const firstResult = res.data?.chart?.result?.[0];
+  if (!firstResult) {
+    const desc = res.data?.chart?.error?.description;
+    return {
+      ok: false,
+      baseCurrency: base,
+      quoteCurrency: quote,
+      error: desc ? `Yahoo Finance 查無匯率：${desc}` : 'Yahoo Finance 查無歷史匯率資料',
+    };
+  }
+
+  const timestamps = Array.isArray(firstResult.timestamp) ? firstResult.timestamp : [];
+  const closes = firstResult.indicators?.quote?.[0]?.close ?? [];
+  const byDate = new Map<string, number>();
+
+  for (let i = 0; i < timestamps.length; i++) {
+    const ts = timestamps[i];
+    const rate = parsePositiveNumber(closes[i]);
+    if (rate === null || !Number.isFinite(ts) || ts <= 0) continue;
+    const dateStr = unixSecondsToTaipeiDate(ts, '');
+    if (!dateStr || dateStr < startDate || dateStr > endDate) continue;
+    byDate.set(dateStr, rate);
+  }
+
+  if (byDate.size === 0) {
+    return {
+      ok: false,
+      baseCurrency: base,
+      quoteCurrency: quote,
+      error: 'Yahoo Finance 歷史區間內無有效匯率資料',
+    };
+  }
+
+  const points: HistoricalFxPoint[] = Array.from(byDate.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([date, rate]) => ({ date, rate }));
+
+  return {
+    ok: true,
+    baseCurrency: base,
+    quoteCurrency: quote,
+    source: 'Yahoo Finance',
+    points,
+  };
+}
+
+/**
+ * 按需查詢單一標的當日盤中分時波動與即時漲跌幅（1m / 5m），僅供 Edge Cache 短期快取，不寫入 D1 / KV。
+ */
+export async function fetchIntradayPrices(
+  input: {
+    symbol: string;
+    assetType?: MarketAssetType;
+    interval?: IntradayInterval;
+  },
+  options?: ProviderOptions
+): Promise<IntradayPricesResult> {
+  const symbol = input.symbol.trim();
+  const fetcher = options?.fetcher ?? fetch;
+  const today = options?.today || getTaipeiToday();
+  const interval: IntradayInterval = input.interval === '5m' ? '5m' : '1m';
+
+  if (!symbol) {
+    return { ok: false, symbol: '', error: '標的代碼不可為空' };
+  }
+
+  const inferredType: MarketAssetType =
+    input.assetType ??
+    (/^\d{4,6}[A-Z]?$/i.test(symbol) ? inferTwAssetType(symbol) : 'us_stock');
+
+  if (inferredType === 'fund') {
+    return {
+      ok: false,
+      symbol,
+      error: '基金僅提供每日淨值，不適用盤中分時走勢',
+    };
+  }
+
+  const isTwAsset = inferredType === 'tw_stock' || inferredType === 'tw_etf';
+  const candidates = resolveYahooCandidateSymbols(symbol, inferredType);
+  let lastError = 'Yahoo Finance 查無當日盤中分時資料';
+
+  for (const yahooSymbol of candidates) {
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+      yahooSymbol
+    )}?range=1d&interval=${interval}`;
+    const res = await safeFetchJson<YahooChartResponse>(fetcher, url);
+    if (!res.ok) {
+      lastError = `Yahoo Finance 連線失敗：${res.error}`;
+      continue;
+    }
+
+    const firstResult = res.data?.chart?.result?.[0];
+    if (!firstResult) {
+      const desc = res.data?.chart?.error?.description;
+      lastError = desc ? `Yahoo Finance 查無標的：${desc}` : 'Yahoo Finance 查無當日分時資料';
+      continue;
+    }
+
+    const meta = firstResult.meta ?? {};
+    const timezone = isTwAsset
+      ? 'Asia/Taipei'
+      : typeof meta.exchangeTimezoneName === 'string' && meta.exchangeTimezoneName.trim()
+        ? meta.exchangeTimezoneName.trim()
+        : 'America/New_York';
+
+    const timestamps = Array.isArray(firstResult.timestamp) ? firstResult.timestamp : [];
+    const closes = firstResult.indicators?.quote?.[0]?.close ?? [];
+    const points: IntradayPoint[] = [];
+
+    for (let i = 0; i < timestamps.length; i++) {
+      const ts = timestamps[i];
+      const price = parsePositiveNumber(closes[i]);
+      if (price === null || !Number.isFinite(ts) || ts <= 0) continue;
+      points.push({
+        timestamp: ts,
+        timeLabel: formatUnixTimeLabel(ts, timezone),
+        price,
+      });
+    }
+
+    const latestPrice =
+      parsePositiveNumber(meta.regularMarketPrice) ??
+      (points.length > 0 ? points[points.length - 1].price : null);
+
+    if (latestPrice === null) {
+      lastError = 'Yahoo Finance 回傳當日即時價格無效';
+      continue;
+    }
+
+    const previousClose =
+      parsePositiveNumber(meta.chartPreviousClose) ?? parsePositiveNumber(meta.previousClose);
+
+    const changeAmount =
+      previousClose !== null ? Number((latestPrice - previousClose).toFixed(6)) : null;
+    const changePercent =
+      previousClose !== null && previousClose > 0
+        ? Number((((latestPrice - previousClose) / previousClose) * 100).toFixed(4))
+        : null;
+
+    const lastTs =
+      meta.regularMarketTime ?? (points.length > 0 ? points[points.length - 1].timestamp : undefined);
+    const asOfDate = unixSecondsToTaipeiDate(lastTs, today);
+    const currency = isTwAsset
+      ? 'TWD'
+      : typeof meta.currency === 'string' && meta.currency.trim()
+        ? meta.currency.trim().toUpperCase()
+        : 'USD';
+    const rawName =
+      (typeof meta.shortName === 'string' && meta.shortName.trim()) ||
+      (typeof meta.longName === 'string' && meta.longName.trim()) ||
+      '';
+
+    return {
+      ok: true,
+      symbol,
+      ...(rawName ? { assetName: rawName } : {}),
+      currency,
+      interval,
+      timezone,
+      asOfDate,
+      latestPrice,
+      previousClose,
+      changeAmount,
+      changePercent,
+      marketState: typeof meta.marketState === 'string' ? meta.marketState : 'REGULAR',
+      source: 'Yahoo Finance',
+      points,
+    };
+  }
+
+  return { ok: false, symbol, error: lastError };
 }

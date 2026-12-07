@@ -39,7 +39,7 @@ import type {
 } from '@/investment/importers/types';
 import {
   fetchMarketSplits,
-  fetchTwSymbolDirectory,
+  fetchSymbolDirectory,
   type SplitLookupAssetInput,
 } from '@/investment/utils/marketApi';
 import { classifyCloudflareJsonResponse, isBrowserOffline } from '@/utils/cloudflareApi';
@@ -325,10 +325,10 @@ async function loadSymbolDirectorySources(force = false) {
 
   try {
     const [dirRes, localSymbols, localTracked, localEvents] = await Promise.all([
-      fetchTwSymbolDirectory().catch(() => ({
+      fetchSymbolDirectory().catch(() => ({
         ok: false as const,
         statusKind: 'network_error' as const,
-        message: '無法連線取得台股名稱對照表',
+        message: '無法連線取得雲端代號-名稱對照表',
         items: [],
         errors: [],
       })),
@@ -383,7 +383,7 @@ async function loadSymbolDirectorySources(force = false) {
         accessAuthState.value = 'required';
       }
       symbolDirectoryNotice.value =
-        dirRes.message || '目前無法取得遠端台股名稱對照表，可於下方手動補填股票代號。';
+        dirRes.message || '目前無法取得遠端代號-名稱對照表，可於下方手動補填股票代號。';
     }
 
     // 2. 本機資料層（歷史事件 -> 追蹤快取 -> 本機字典，依序覆蓋）

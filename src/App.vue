@@ -83,7 +83,7 @@ const autoOpenBugReport = ref(initialIntent.openBugReport);
 const editingTransaction = ref<TransactionEditTarget | null>(null);
 
 onMounted(() => {
-  // 開啟 App 時於背景靜默比對本地與遠端最後更新時間（維持 Supabase 7 天活躍，無差異不傳輸價格資料）
+  // 開啟 App 時於背景靜默比對本地與遠端最後更新時間（僅同步相關標的，無差異不傳輸價格資料）
   void checkAndSyncMarketBackup().catch(() => undefined);
 
   if (typeof window === 'undefined' || !window.location.search) return;

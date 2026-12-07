@@ -43,7 +43,9 @@ import {
   type LotAllocationMode,
   type OpenLot,
 } from '@/types/investment';
-import SelectModal, { type SelectItem } from '@/components/SelectModal.vue';
+import SymbolSearchInput, {
+  type SymbolSearchSelectPayload,
+} from './SymbolSearchInput.vue';
 import LotAllocationPicker from './LotAllocationPicker.vue';
 
 type TradeFormMode = 'buy' | 'sell' | 'ipo';
@@ -80,7 +82,6 @@ const isEditMode = computed(() => Boolean(props.editEvent?.id));
 const accounts = ref<InvestmentAccount[]>([]);
 const allEvents = ref<InvestmentEvent[]>([]);
 const managedSymbols = ref<InvestmentSymbolRecord[]>([]);
-const isSymbolModalOpen = ref(false);
 const isLoading = ref(false);
 const isSubmitting = ref(false);
 const submitError = ref('');
@@ -105,7 +106,6 @@ const currencyManuallyChanged = ref(false);
 const date = ref<string>(getTodayDateString());
 const symbol = ref<string>('');
 const assetName = ref<string>('');
-const lastAutoFilledName = ref<string>('');
 const isInitializingFromProps = ref(false);
 const unitMode = ref<'share' | 'lot'>('share');
 const rawQuantity = ref<string>('');
@@ -122,65 +122,67 @@ const externalFundingTwd = ref<string>('');
 const allocationMode = ref<LotAllocationMode>('fifo');
 const lotAllocations = ref<LotAllocationItem[]>([]);
 
-/** SelectModal 標的清單選項（整合資料庫標的字典與歷史事件既有標的） */
-const symbolModalItems = computed<SelectItem<InvestmentSymbolRecord>[]>(() => {
-  const map = new Map<string, InvestmentSymbolRecord>();
+/** 提供給 SymbolSearchInput 的本機備援標的清單 */
+const localSymbolSuggestions = computed<
+  Array<{ symbol: string; assetName?: string; assetType?: InvestmentAssetType }>
+>(() => {
+  const map = new Map<
+    string,
+    { symbol: string; assetName?: string; assetType?: InvestmentAssetType }
+  >();
   for (const rec of managedSymbols.value) {
-    map.set(rec.symbol, rec);
+    map.set(rec.symbol, {
+      symbol: rec.symbol,
+      assetName: rec.assetName?.trim() || undefined,
+    });
   }
   for (const ev of allEvents.value) {
     const sym = ev.symbol?.trim();
     if (!sym) continue;
     const existing = map.get(sym);
     if (!existing) {
-      map.set(sym, { symbol: sym, assetName: ev.assetName?.trim() || undefined, updatedAt: ev.updatedAt });
-    } else if (!existing.assetName && ev.assetName?.trim()) {
-      map.set(sym, { ...existing, assetName: ev.assetName.trim() });
+      map.set(sym, {
+        symbol: sym,
+        assetName: ev.assetName?.trim() || undefined,
+        assetType: ev.assetType,
+      });
+    } else {
+      map.set(sym, {
+        ...existing,
+        assetName: existing.assetName || ev.assetName?.trim() || undefined,
+        assetType: existing.assetType || ev.assetType,
+      });
     }
   }
-  return Array.from(map.values()).map((rec) => ({
-    name: rec.symbol,
-    detail: rec.assetName,
-    raw: rec,
-  }));
+  return Array.from(map.values());
 });
 
 /**
- * 依標的代號大小寫無關比對資料庫與歷史事件，解析對應標的名稱
+ * 依標的代號大小寫無關比對本機資料，解析對應標的名稱
  */
 function resolveAssetNameForSymbol(sym: string): string {
   const normalized = sym.trim().toUpperCase();
   if (!normalized) return '';
-  const matched = symbolModalItems.value.find(
-    (it) => it.name.trim().toUpperCase() === normalized,
+  const matched = localSymbolSuggestions.value.find(
+    (it) => it.symbol.trim().toUpperCase() === normalized,
   );
-  return matched?.detail?.trim() ?? '';
+  return matched?.assetName?.trim() ?? '';
 }
 
-/** 開啟全螢幕標的挑選彈窗 */
-function openSymbolModal(): void {
-  isSymbolModalOpen.value = true;
-}
-
-/** 處理全螢幕彈窗選定標的（同步帶入代號與對應名稱） */
-function handleSelectSymbolItem(item: SelectItem<InvestmentSymbolRecord>): void {
-  const nextSymbol = item.raw?.symbol ?? item.name;
-  symbol.value = nextSymbol;
-  const resolved = item.raw?.assetName?.trim() || resolveAssetNameForSymbol(nextSymbol);
-  if (resolved) {
-    assetName.value = resolved;
-    lastAutoFilledName.value = resolved;
-  }
-  isSymbolModalOpen.value = false;
-}
-
-/** 點擊快捷或偏好標的代號時同步嘗試帶入資料庫標的名稱 */
-function applyQuickSymbol(sym: string): void {
-  symbol.value = sym;
-  const resolved = resolveAssetNameForSymbol(sym);
-  if (resolved) {
-    assetName.value = resolved;
-    lastAutoFilledName.value = resolved;
+/** 處理自代號／名稱檢索選取項目：同步帶入公開名稱、資產類型與預設幣別 */
+function handleSymbolSelected(payload: SymbolSearchSelectPayload): void {
+  if (!isEditMode.value && payload.assetType) {
+    assetType.value = payload.assetType;
+    if (!currencyManuallyChanged.value) {
+      if (payload.assetType === 'us_stock' || payload.assetType === 'us_etf') {
+        currency.value = 'USD';
+      } else if (payload.assetType === 'tw_stock' || payload.assetType === 'tw_etf') {
+        currency.value = 'TWD';
+      }
+    }
+    if (payload.assetType !== 'tw_stock' && payload.assetType !== 'tw_etf' && unitMode.value === 'lot') {
+      unitMode.value = 'share';
+    }
   }
 }
 
@@ -217,7 +219,6 @@ function initFromProps(): void {
       date.value = ev.date || getTodayDateString();
       symbol.value = ev.symbol ?? '';
       assetName.value = ev.assetName ?? '';
-      lastAutoFilledName.value = ev.assetName ?? '';
       unitMode.value = 'share';
       rawQuantity.value = ev.quantity !== undefined ? String(ev.quantity) : '';
       unitPrice.value = ev.unitPrice !== undefined ? String(ev.unitPrice) : '';
@@ -252,7 +253,6 @@ function initFromProps(): void {
     date.value = getTodayDateString();
     symbol.value = p?.symbol ?? '';
     assetName.value = p?.assetName ?? '';
-    lastAutoFilledName.value = p?.assetName ?? '';
     unitMode.value = 'share';
     rawQuantity.value = '';
     unitPrice.value = '';
@@ -286,7 +286,6 @@ async function loadLedgerData(): Promise<void> {
       const resolved = resolveAssetNameForSymbol(symbol.value);
       if (resolved) {
         assetName.value = resolved;
-        lastAutoFilledName.value = resolved;
       }
     }
   } finally {
@@ -305,22 +304,6 @@ watch(
     initFromProps();
   },
 );
-
-/** 當輸入已知標的代號時自動帶入／切換對應名稱（不覆蓋使用者手動輸入的自訂名稱） */
-watch(symbol, (nextSym) => {
-  if (isInitializingFromProps.value) return;
-  const resolved = resolveAssetNameForSymbol(nextSym);
-  const currentName = assetName.value.trim();
-  if (resolved) {
-    if (!currentName || currentName === lastAutoFilledName.value) {
-      assetName.value = resolved;
-      lastAutoFilledName.value = resolved;
-    }
-  } else if (currentName === lastAutoFilledName.value && lastAutoFilledName.value !== '') {
-    assetName.value = '';
-    lastAutoFilledName.value = '';
-  }
-});
 
 /** 帳戶、標的代號、日期或買賣方向變動時，重設賣出批次配對狀態以即時刷新可用庫存 */
 watch(
@@ -873,76 +856,24 @@ async function handleSubmit(): Promise<void> {
       </div>
     </div>
 
-    <!-- 代號與名稱 -->
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-      <div class="space-y-1">
-        <label :for="`trade-symbol-${uid}`" class="block text-xs font-semibold text-slate-700">
-          代號
-        </label>
-        <div class="flex gap-1.5">
-          <input
-            :id="`trade-symbol-${uid}`"
-            v-model="symbol"
-            type="text"
-            name="symbol"
-            required
-            placeholder="例如：2330、0050、AAPL"
-            class="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
-          />
-          <button
-            type="button"
-            data-testid="btn-open-trade-symbol-modal"
-            class="shrink-0 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-100 transition-colors"
-            @click="openSymbolModal"
-          >
-            選擇
-          </button>
-        </div>
-        <div
-          v-if="quickSymbolChips.length > 0"
-          data-testid="trade-preferred-symbols"
-          class="flex flex-wrap gap-1 pt-0.5"
-        >
-          <button
-            v-for="chip in quickSymbolChips"
-            :key="chip.symbol"
-            type="button"
-            class="rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors"
-            :class="
-              chip.isPreferred
-                ? 'bg-amber-50 border border-amber-200 text-amber-800 hover:bg-amber-100'
-                : 'bg-slate-100 text-slate-700 hover:bg-teal-100 hover:text-teal-800'
-            "
-            @click="applyQuickSymbol(chip.symbol)"
-          >
-            {{ chip.isPreferred ? `★ ${chip.symbol}` : chip.symbol }}
-          </button>
-        </div>
-      </div>
-
-      <div class="space-y-1">
-        <label :for="`trade-asset-name-${uid}`" class="block text-xs font-semibold text-slate-700">
-          名稱（選填）
-        </label>
-        <input
-          :id="`trade-asset-name-${uid}`"
-          v-model="assetName"
-          type="text"
-          name="assetName"
-          placeholder="例如：台積電、Apple"
-          class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
-        />
-      </div>
+    <!-- 標的代號或名稱即時檢索（不提供手動名稱輸入，自動帶入公開名稱） -->
+    <div class="space-y-1">
+      <label :for="`trade-symbol-${uid}`" class="block text-xs font-semibold text-slate-700">
+        標的代號或名稱
+      </label>
+      <SymbolSearchInput
+        :id="`trade-symbol-${uid}`"
+        v-model="symbol"
+        v-model:asset-name="assetName"
+        input-name="symbol"
+        required
+        placeholder="輸入代號或名稱檢索（例如：2330、台積電、AAPL）"
+        :quick-chips="quickSymbolChips"
+        quick-chips-test-id="trade-preferred-symbols"
+        :local-symbols="localSymbolSuggestions"
+        @select="handleSymbolSelected"
+      />
     </div>
-
-    <SelectModal
-      :is-open="isSymbolModalOpen"
-      title="選擇投資標的"
-      placeholder="搜尋代號或名稱..."
-      :items="symbolModalItems"
-      @select="handleSelectSymbolItem"
-      @close="isSymbolModalOpen = false"
-    />
 
     <!-- 數量（含張／股切換）與成交單價 -->
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">

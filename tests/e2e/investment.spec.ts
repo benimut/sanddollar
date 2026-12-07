@@ -61,6 +61,53 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
       const pathname = url.pathname.replace(/\/+$/, '');
       const method = req.method().toUpperCase();
 
+      // 0. GET /api/market/symbols（KV 公開代號-名稱對照表）
+      if (pathname === '/api/market/symbols' && method === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json; charset=utf-8',
+          body: JSON.stringify({
+            items: [
+              { symbol: '0050', name: '元大台灣50', assetType: 'tw_etf', market: 'TWSE' },
+              { symbol: '2330', name: '台積電', assetType: 'tw_stock', market: 'TWSE' },
+              { symbol: 'VOO', name: 'Vanguard S&P 500 ETF', assetType: 'us_etf' },
+            ],
+            updatedAt: new Date().toISOString(),
+          }),
+        });
+        return;
+      }
+
+      // 0.1 GET /api/market/intraday（盤中 1D 分時走勢）
+      if (pathname === '/api/market/intraday' && method === 'GET') {
+        const sym = url.searchParams.get('symbol') || '2330';
+        const interval = url.searchParams.get('interval') || '5m';
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json; charset=utf-8',
+          body: JSON.stringify({
+            symbol: sym,
+            assetName: sym === '2330' ? '台積電' : sym,
+            currency: sym === 'VOO' ? 'USD' : 'TWD',
+            interval,
+            timezone: 'Asia/Taipei',
+            asOfDate: todayStr,
+            latestPrice: sym === '2330' ? 925 : 532,
+            previousClose: sym === '2330' ? 920 : 530,
+            changeAmount: sym === '2330' ? 5 : 2,
+            changePercent: 0.54,
+            marketState: 'REGULAR',
+            source: 'Yahoo Finance',
+            points: [
+              { timestamp: 1700000000, timeLabel: '09:05', price: sym === '2330' ? 921 : 531 },
+              { timestamp: 1700000300, timeLabel: '09:10', price: sym === '2330' ? 925 : 532 },
+            ],
+            cachedAt: new Date().toISOString(),
+          }),
+        });
+        return;
+      }
+
       // 1. POST /api/market/quotes
       if (pathname === '/api/market/quotes' && method === 'POST') {
         const body = JSON.parse(req.postData() || '{}') as {
@@ -475,8 +522,9 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
     await page.locator('select[name="accountId"]').selectOption({ label: '永豐台股' });
     await page.locator('input[name="date"]').fill('2026-01-10');
     await page.locator('select[name="assetType"]').selectOption('tw_stock');
+    await expect(page.locator('input[name="assetName"]')).toHaveCount(0);
     await page.locator('input[name="symbol"]').fill('2330');
-    await page.locator('input[name="assetName"]').fill('台積電');
+    await expect(page.getByTestId('resolved-asset-name')).toContainText('台積電');
     await page.locator('input[name="quantity"]').fill('100');
     await page.locator('input[name="unitPrice"]').fill('600');
     await page.locator('input[name="fee"]').fill('0');
@@ -490,7 +538,7 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
     await page.locator('input[name="date"]').fill('2026-01-20');
     await page.locator('select[name="assetType"]').selectOption('tw_stock');
     await page.locator('input[name="symbol"]').fill('2330');
-    await page.locator('input[name="assetName"]').fill('台積電');
+    await expect(page.getByTestId('resolved-asset-name')).toContainText('台積電');
     await page.locator('input[name="quantity"]').fill('100');
     await page.locator('input[name="unitPrice"]').fill('700');
     await page.locator('input[name="fee"]').fill('0');
@@ -505,7 +553,7 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
     await page.locator('select[name="assetType"]').selectOption('us_etf');
     await expect(page.locator('select[name="currency"]')).toHaveValue('USD');
     await page.locator('input[name="symbol"]').fill('VOO');
-    await page.locator('input[name="assetName"]').fill('Vanguard S&P 500 ETF');
+    await expect(page.getByTestId('resolved-asset-name')).toContainText('Vanguard S&P 500 ETF');
     await page.locator('input[name="quantity"]').fill('5');
     await page.locator('input[name="unitPrice"]').fill('500');
     await page.locator('input[name="fee"]').fill('0');

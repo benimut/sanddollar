@@ -1500,8 +1500,7 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
           findControlByLabel<HTMLInputElement>(container, /代號|標的|symbol/i, 'input')!,
           '9901',
         );
-        const assetNameInput = findControlByLabel<HTMLInputElement>(container, /標的名稱|名稱|assetName/i, 'input');
-        if (assetNameInput) await setInputValue(assetNameInput, '測試新股');
+        expect(container.querySelector('input[name="assetName"]')).toBeNull();
         await setInputValue(
           findControlByLabel<HTMLInputElement>(container, /數量|股數|張數|quantity/i, 'input')!,
           '1000',
@@ -1625,9 +1624,9 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         await flushAsync(40);
 
         const symbolInput = findControlByLabel<HTMLInputElement>(container, /^代號$|代號|symbol/i, 'input')!;
-        const nameInput = findControlByLabel<HTMLInputElement>(container, /^名稱$|名稱|assetName/i, 'input')!;
+        expect(container.querySelector('input[name="assetName"]')).toBeNull();
         expect(symbolInput.value).toBe('2330');
-        expect(nameInput.value).toBe('台積電');
+        expect(container.querySelector('[data-testid="resolved-asset-name"]')?.textContent).toContain('台積電');
 
         // 2. IPO 模式：同樣顯示偏好標的列
         findButtonByText(container, /IPO\s*申購/)!.click();
@@ -1635,28 +1634,95 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         prefBar = container.querySelector('[data-testid="trade-preferred-symbols"]');
         expect(prefBar, 'IPO 模式應顯示偏好標的列').not.toBeNull();
 
-        // 3. 賣出模式：顯示偏好標的列；輸入小寫 aapl 自動帶入 Apple Inc. 並即時更新庫存批次
+        // 3. 賣出模式：顯示偏好標的列；輸入小寫 aapl 自動帶入 Apple Inc. 唯讀公開名稱並即時更新庫存批次
         findButtonByText(container, /^賣出$/)!.click();
         await flushAsync(40);
         prefBar = container.querySelector('[data-testid="trade-preferred-symbols"]');
         expect(prefBar, '賣出模式應顯示偏好標的列').not.toBeNull();
 
         const sellSymbolInput = findControlByLabel<HTMLInputElement>(container, /^代號$|代號|symbol/i, 'input')!;
-        const sellNameInput = findControlByLabel<HTMLInputElement>(container, /^名稱$|名稱|assetName/i, 'input')!;
+        expect(container.querySelector('input[name="assetName"]')).toBeNull();
 
         await setInputValue(sellSymbolInput, 'aapl');
         await flushAsync(60);
-        expect(sellNameInput.value).toBe('Apple Inc.');
+        expect(container.querySelector('[data-testid="resolved-asset-name"]')?.textContent).toContain('Apple Inc.');
         expect(container.textContent).toContain('選擇賣出庫存');
         expect(container.textContent).toContain('2026-01-10');
 
-        // 切換至另一個有記錄的代號 2330：名稱應正確更新為「台積電」，不殘留舊名稱，且庫存更新為 2026-01-05
+        // 切換至另一個有記錄的代號 2330：公開名稱應正確更新為「台積電」，不殘留舊名稱，且庫存更新為 2026-01-05
         await setInputValue(sellSymbolInput, '2330');
         await flushAsync(60);
-        expect(sellNameInput.value).toBe('台積電');
+        expect(container.querySelector('[data-testid="resolved-asset-name"]')?.textContent).toContain('台積電');
         expect(container.textContent).toContain('2026-01-05');
       } finally {
         cleanup();
+      }
+    });
+
+    it('交易與配息表單皆不可出現手動名稱輸入欄，且應支援透過 KV 對照表輸入名稱關鍵字檢索並選取標的', async () => {
+      const accountId = await seedAccount('檢索對照表帳戶', 500000, '2026-01-01');
+      const { clearSymbolDirectoryCache } = await import('@/investment/utils/marketApi');
+      clearSymbolDirectoryCache();
+
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/market/symbols')) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                { symbol: '2330', name: '台積電', assetType: 'tw_stock', market: 'TWSE' },
+                { symbol: '0050', name: '元大台灣50', assetType: 'tw_etf', market: 'TWSE' },
+                { symbol: 'VOO', name: 'Vanguard S&P 500 ETF', assetType: 'us_etf' },
+              ],
+              updatedAt: '2026-12-01T00:00:00Z',
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response('{}', { status: 404 });
+      });
+
+      const tradeMount = mountComponent(InvestmentTradeForm, { initialAccountId: accountId });
+      try {
+        await flushAsync(80);
+        expect(tradeMount.container.querySelector('input[name="assetName"]')).toBeNull();
+
+        const symbolInput = tradeMount.container.querySelector<HTMLInputElement>('input[name="symbol"]')!;
+        symbolInput.dispatchEvent(new FocusEvent('focus'));
+        await setInputValue(symbolInput, '台灣50');
+        await flushAsync(50);
+
+        const option0050 = tradeMount.container.querySelector('[data-testid="symbol-option-0050"]') as HTMLElement;
+        expect(option0050).not.toBeNull();
+        option0050.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        await flushAsync(40);
+
+        expect(symbolInput.value).toBe('0050');
+        expect(tradeMount.container.querySelector('[data-testid="resolved-asset-name"]')?.textContent).toContain('元大台灣50');
+      } finally {
+        tradeMount.cleanup();
+      }
+
+      const divMount = mountComponent(InvestmentDividendForm, { initialAccountId: accountId });
+      try {
+        await flushAsync(80);
+        expect(divMount.container.querySelector('input[name="assetName"]')).toBeNull();
+
+        const divSymbolInput = divMount.container.querySelector<HTMLInputElement>('input[name="symbol"]')!;
+        divSymbolInput.dispatchEvent(new FocusEvent('focus'));
+        await setInputValue(divSymbolInput, '台積');
+        await flushAsync(50);
+
+        const option2330 = divMount.container.querySelector('[data-testid="symbol-option-2330"]') as HTMLElement;
+        expect(option2330).not.toBeNull();
+        option2330.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        await flushAsync(40);
+
+        expect(divSymbolInput.value).toBe('2330');
+        expect(divMount.container.querySelector('[data-testid="resolved-asset-name"]')?.textContent).toContain('台積電');
+      } finally {
+        clearSymbolDirectoryCache();
+        divMount.cleanup();
       }
     });
 
