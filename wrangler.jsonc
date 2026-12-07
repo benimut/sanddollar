@@ -21,19 +21,18 @@
     "logs": { "enabled": true, "head_sampling_rate": 1 },
     "traces": { "enabled": true, "head_sampling_rate": 0.1 }
   },
-  // 部署前請先執行 wrangler d1 create / kv namespace create 並將實際 ID 填入下方欄位
   "d1_databases": [
     {
       "binding": "MARKET_DB",
       "database_name": "sanddollar-market",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "7275d54d-bbe1-4d27-a9a9-2fdaf4f58c32",
       "migrations_dir": "migrations"
     }
   ],
   "kv_namespaces": [
     {
       "binding": "MARKET_KV",
-      "id": "00000000000000000000000000000000"
+      "id": "e481665e31ba453dbde1fd423856c7ef"
     }
   ],
   "triggers": {
