@@ -7,7 +7,14 @@
   "vars": {
     "GITHUB_OWNER": "benimut",
     "GITHUB_REPO": "sanddollar"
+    // R2_PUBLIC_BASE_URL 由 Cloudflare Worker Secrets／環境變數注入，避免部署時覆蓋外部公開網域設定
   },
+  "r2_buckets": [
+    {
+      "binding": "BUG_REPORT_IMAGES",
+      "bucket_name": "sanddollar-bug-reports"
+    }
+  ],
   "workers_dev": true,
   "preview_urls": true,
   "assets": {
