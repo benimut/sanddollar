@@ -6,20 +6,26 @@
  *
  * 核心業務職責：
  * 1. 採用瀏覽器原生 <dialog>（showModal）提供頂層顯示、背景 inert、焦點管理與 Esc 關閉。
- * 2. 提供純文字問題回報表單（問題類型、問題標題、詳細說明與重現步驟）。
+ * 2. 提供問題回報表單（問題類型、問題標題、詳細說明與重現步驟，以及選填之 R2 截圖附檔）。
  * 3. 採用互動後驗證策略（blur 與 submit 檢核、input 即時清錯）並同步維護 ARIA 無障礙狀態。
- * 4. 預設勾選（可取消）收集非隱私環境診斷資訊（含版本、UA、螢幕尺寸、PWA 模式與 AI 設定，不含記帳資料）。
- * 5. 若送出當下遭遇 Cloudflare Access 過期，將草稿暫存至 sessionStorage 並提供一鍵認證導回與還原。
- * 6. 回報成功後僅顯示成功訊息與追蹤編號（如 #12），不顯示外部 GitHub 連結。
+ * 4. 選圖前先驗證 Cloudflare Access 授權狀態；若授權過期則暫存草稿並引導重新認證，導回後自動還原文字內容。
+ * 5. 預設勾選（可取消）收集非隱私環境診斷資訊（含版本、UA、螢幕尺寸、PWA 模式與 AI 設定，不含記帳資料）。
+ * 6. 若送出當下遭遇 Cloudflare Access 過期，將草稿暫存至 sessionStorage 並提供一鍵認證導回與還原。
+ * 7. 回報成功後僅顯示成功訊息與追蹤編號（如 #12），不顯示外部 GitHub 連結。
  */
 
-import { ref, computed, watch, onMounted, nextTick } from 'vue';
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import { loadAiInvoiceSettings } from '@/utils/aiInvoiceSettings';
 import {
   classifyCloudflareJsonResponse,
   isBrowserOffline,
   CLOUDFLARE_NETWORK_ERROR_MESSAGE,
 } from '@/utils/cloudflareApi';
+import {
+  MAX_BUG_REPORT_IMAGES,
+  ALLOWED_BUG_REPORT_IMAGE_MIME_TYPES,
+  compressBugReportImage,
+} from '@/utils/bugReportImage';
 
 /** 支援之錯誤回報問題類型 */
 export type BugReportCategory = 'bug' | 'ui' | 'ai-invoice' | 'enhancement' | 'other';
@@ -42,11 +48,25 @@ interface BugReportDraft {
   title: string;
   description: string;
   includeDiagnostics: boolean;
+  /** 記錄使用者是否因準備上傳圖片或附圖送出時遭遇授權過期而暫存 */
+  pendingImageUpload?: boolean;
+}
+
+/** 前端已壓縮待上傳的附圖項目 */
+interface BugReportAttachment {
+  id: string;
+  file: File;
+  previewUrl: string;
+  name: string;
+  sizeBytes: number;
 }
 
 const BUG_REPORT_DRAFT_STORAGE_KEY = 'sanddollar_bug_report_draft';
 const MAX_TITLE_LENGTH = 120;
 const MAX_DESCRIPTION_LENGTH = 4000;
+/** 選圖前授權檢核的短效快取時間（60 秒，避免重複打 API 與 iOS Safari 非同步 click 限制） */
+const IMAGE_AUTH_FRESH_MS = 60_000;
+const ALLOWED_IMAGE_ACCEPT = ALLOWED_BUG_REPORT_IMAGE_MIME_TYPES.join(',');
 
 /** 問題類型選項定義 */
 const CATEGORY_OPTIONS: ReadonlyArray<{
@@ -73,12 +93,22 @@ const emit = defineEmits<{
 const dialogRef = ref<HTMLDialogElement | null>(null);
 const titleInputRef = ref<HTMLInputElement | null>(null);
 const descriptionInputRef = ref<HTMLTextAreaElement | null>(null);
+const fileInputRef = ref<HTMLInputElement | null>(null);
 
 // 表單欄位狀態
 const category = ref<BugReportCategory>('bug');
 const title = ref('');
 const description = ref('');
 const includeDiagnostics = ref(true);
+
+// 附圖與選圖前授權狀態
+const attachments = ref<BugReportAttachment[]>([]);
+const isCheckingImageAuth = ref(false);
+const isProcessingImages = ref(false);
+const attachmentErrorMessage = ref('');
+const lastImageAuthVerifiedAt = ref<number | null>(null);
+const restoredForImageUpload = ref(false);
+const pendingImageUploadDraft = ref(false);
 
 // 互動後驗證狀態（避免開啟或輸入中途過早顯示錯誤）
 const titleEdited = ref(false);
@@ -298,6 +328,10 @@ function restoreDraftFromStorage() {
     if (typeof parsed.includeDiagnostics === 'boolean') {
       includeDiagnostics.value = parsed.includeDiagnostics;
     }
+    if (parsed.pendingImageUpload === true) {
+      restoredForImageUpload.value = true;
+      pendingImageUploadDraft.value = true;
+    }
   } catch {
     // 忽略毀損之暫存資料
   }
@@ -306,13 +340,19 @@ function restoreDraftFromStorage() {
 /**
  * 將目前未送出的表單草稿暫存至 sessionStorage（用於認證過期跳轉返回後還原）
  */
-function saveDraftToStorage() {
+function saveDraftToStorage(options?: { pendingImageUpload?: boolean }) {
   if (typeof window === 'undefined' || !window.sessionStorage) return;
+  const shouldMarkPendingImage =
+    typeof options?.pendingImageUpload === 'boolean'
+      ? options.pendingImageUpload
+      : pendingImageUploadDraft.value || attachments.value.length > 0;
+
   const draft: BugReportDraft = {
     category: category.value,
     title: title.value,
     description: description.value,
     includeDiagnostics: includeDiagnostics.value,
+    ...(shouldMarkPendingImage ? { pendingImageUpload: true } : {}),
   };
   try {
     window.sessionStorage.setItem(BUG_REPORT_DRAFT_STORAGE_KEY, JSON.stringify(draft));
@@ -325,6 +365,8 @@ function saveDraftToStorage() {
  * 清除暫存草稿
  */
 function clearDraftStorage() {
+  pendingImageUploadDraft.value = false;
+  restoredForImageUpload.value = false;
   if (typeof window === 'undefined' || !window.sessionStorage) return;
   try {
     window.sessionStorage.removeItem(BUG_REPORT_DRAFT_STORAGE_KEY);
@@ -334,9 +376,59 @@ function clearDraftStorage() {
 }
 
 /**
+ * 清空目前所有附圖並釋放瀏覽器 Object URL 記憶體資源
+ */
+function clearAttachments() {
+  if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    for (const item of attachments.value) {
+      if (item.previewUrl) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+    }
+  }
+  attachments.value = [];
+  if (fileInputRef.value) {
+    fileInputRef.value.value = '';
+  }
+}
+
+/**
+ * 移除指定 ID 的附圖並釋放對應 Object URL
+ */
+function removeAttachment(id: string) {
+  if (isSubmitting.value || isProcessingImages.value) return;
+  const target = attachments.value.find((item) => item.id === id);
+  if (target?.previewUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    URL.revokeObjectURL(target.previewUrl);
+  }
+  attachments.value = attachments.value.filter((item) => item.id !== id);
+  attachmentErrorMessage.value = '';
+}
+
+/**
+ * 格式化檔案位元組數為人類可讀字串
+ */
+function formatAttachmentSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/**
+ * 產生附圖項目唯一識別碼
+ */
+function createAttachmentId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+/**
  * 重設表單與錯誤狀態，並嘗試還原認證跳轉前暫存的草稿
  */
 function resetModalStateForOpen() {
+  clearAttachments();
   category.value = 'bug';
   title.value = '';
   description.value = '';
@@ -346,9 +438,15 @@ function resetModalStateForOpen() {
   descriptionEdited.value = false;
   descriptionShowError.value = false;
   isSubmitting.value = false;
+  isCheckingImageAuth.value = false;
+  isProcessingImages.value = false;
   submitErrorMessage.value = '';
+  attachmentErrorMessage.value = '';
   isAuthExpired.value = false;
   submittedIssueNumber.value = null;
+  lastImageAuthVerifiedAt.value = null;
+  restoredForImageUpload.value = false;
+  pendingImageUploadDraft.value = false;
   diagnosticsPreviewTick.value += 1;
 
   restoreDraftFromStorage();
@@ -382,6 +480,7 @@ function openNativeDialog() {
 function closeNativeDialog() {
   const el = dialogRef.value;
   if (!el) {
+    clearAttachments();
     emit('close');
     return;
   }
@@ -394,17 +493,19 @@ function closeNativeDialog() {
   } else {
     el.removeAttribute('open');
   }
+  clearAttachments();
   emit('close');
 }
 
 /**
- * 監聽原生 dialog close 事件，清除 returnValue 並同步通知父層關閉狀態
+ * 監聽原生 dialog close 事件，清除 returnValue 並同步通知父層關閉狀態與釋放附圖資源
  */
 function handleDialogClose() {
   const el = dialogRef.value;
   if (el) {
     el.returnValue = '';
   }
+  clearAttachments();
   emit('close');
 }
 
@@ -460,10 +561,147 @@ function handleDescriptionBlur() {
 }
 
 /**
+ * 點擊「新增問題截圖」時，先確認離線與 Cloudflare Access 授權狀態；
+ * 授權通過後再開啟檔案選擇器，過期則暫存草稿並引導重新認證。
+ */
+async function handleAddImageClick() {
+  if (
+    isSubmitting.value ||
+    isCheckingImageAuth.value ||
+    isProcessingImages.value ||
+    attachments.value.length >= MAX_BUG_REPORT_IMAGES
+  ) {
+    return;
+  }
+
+  attachmentErrorMessage.value = '';
+  submitErrorMessage.value = '';
+  isAuthExpired.value = false;
+
+  if (isBrowserOffline()) {
+    attachmentErrorMessage.value = '目前處於離線狀態，無法驗證授權並選擇上傳圖片。';
+    return;
+  }
+
+  // 60 秒內已驗證通過時直接同步觸發選檔，兼顧 iOS Safari 手勢限制與體驗
+  if (
+    lastImageAuthVerifiedAt.value !== null &&
+    Date.now() - lastImageAuthVerifiedAt.value < IMAGE_AUTH_FRESH_MS
+  ) {
+    restoredForImageUpload.value = false;
+    pendingImageUploadDraft.value = false;
+    fileInputRef.value?.click();
+    return;
+  }
+
+  isCheckingImageAuth.value = true;
+  try {
+    const response = await fetch('/api/auth?check=1', {
+      method: 'GET',
+      credentials: 'same-origin',
+      redirect: 'manual',
+      cache: 'no-store',
+    });
+
+    const classified = await classifyCloudflareJsonResponse(response);
+    if (classified.kind === 'auth_required') {
+      lastImageAuthVerifiedAt.value = null;
+      pendingImageUploadDraft.value = true;
+      saveDraftToStorage({ pendingImageUpload: true });
+      isAuthExpired.value = true;
+      submitErrorMessage.value =
+        'Cloudflare Access 授權已過期，表單內容已為您暫存，請完成認證後再選擇上傳圖片。';
+      return;
+    }
+
+    if (classified.kind !== 'ok') {
+      attachmentErrorMessage.value = classified.message;
+      return;
+    }
+
+    lastImageAuthVerifiedAt.value = Date.now();
+    restoredForImageUpload.value = false;
+    pendingImageUploadDraft.value = false;
+    isCheckingImageAuth.value = false;
+    fileInputRef.value?.click();
+  } catch {
+    attachmentErrorMessage.value = CLOUDFLARE_NETWORK_ERROR_MESSAGE;
+  } finally {
+    isCheckingImageAuth.value = false;
+  }
+}
+
+/**
+ * 處理使用者選取截圖檔案：檢查張數上限並依序執行 Canvas 壓縮與 EXIF 剝除
+ */
+async function handleImageFilesChange(event: Event) {
+  const input = event.target as HTMLInputElement | null;
+  const selectedFiles = input?.files ? Array.from(input.files) : [];
+  if (input) {
+    input.value = '';
+  }
+  if (selectedFiles.length === 0) return;
+
+  attachmentErrorMessage.value = '';
+  restoredForImageUpload.value = false;
+  pendingImageUploadDraft.value = false;
+
+  const remainingSlots = MAX_BUG_REPORT_IMAGES - attachments.value.length;
+  if (remainingSlots <= 0) {
+    attachmentErrorMessage.value = `最多只能附加 ${MAX_BUG_REPORT_IMAGES} 張截圖。`;
+    return;
+  }
+
+  let truncationNotice = '';
+  const filesToProcess =
+    selectedFiles.length > remainingSlots
+      ? (() => {
+          truncationNotice = `最多只能附加 ${MAX_BUG_REPORT_IMAGES} 張截圖，已自動略過超出上限的圖片。`;
+          return selectedFiles.slice(0, remainingSlots);
+        })()
+      : selectedFiles;
+
+  isProcessingImages.value = true;
+  const processingErrors: string[] = [];
+  try {
+    for (const file of filesToProcess) {
+      try {
+        const compressed = await compressBugReportImage(file);
+        const previewUrl =
+          typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+            ? URL.createObjectURL(compressed)
+            : '';
+
+        attachments.value.push({
+          id: createAttachmentId(),
+          file: compressed,
+          previewUrl,
+          name: compressed.name,
+          sizeBytes: compressed.size,
+        });
+      } catch (err: unknown) {
+        processingErrors.push(
+          err instanceof Error ? err.message : `圖片「${file.name || '未命名'}」處理失敗，請更換其他圖片。`
+        );
+      }
+    }
+  } finally {
+    isProcessingImages.value = false;
+  }
+
+  const messages = [truncationNotice, ...processingErrors].filter(Boolean);
+  if (messages.length > 0) {
+    attachmentErrorMessage.value = messages.join(' ');
+  }
+}
+
+/**
  * 前往 Cloudflare Access 認證並於完成後導回設定頁自動重新開啟表單
  */
 function handleReauthenticate() {
-  saveDraftToStorage();
+  saveDraftToStorage({
+    pendingImageUpload: pendingImageUploadDraft.value || attachments.value.length > 0,
+  });
   const params = new URLSearchParams(window.location.search);
   params.set('tab', 'settings');
   params.set('reportBug', '1');
@@ -472,10 +710,10 @@ function handleReauthenticate() {
 }
 
 /**
- * 驗證表單並送出至後端 POST /api/report-bug
+ * 驗證表單並統一以 multipart/form-data 送出至後端 POST /api/report-bug
  */
 async function handleSubmit() {
-  if (isSubmitting.value) return;
+  if (isSubmitting.value || isCheckingImageAuth.value || isProcessingImages.value) return;
 
   submitErrorMessage.value = '';
   isAuthExpired.value = false;
@@ -507,22 +745,23 @@ async function handleSubmit() {
 
   isSubmitting.value = true;
   try {
-    const payload = {
-      category: category.value,
-      title: title.value.trim(),
-      description: description.value.trim(),
+    const formData = new FormData();
+    formData.append('category', category.value);
+    formData.append('title', title.value.trim());
+    formData.append('description', description.value.trim());
+    if (includeDiagnostics.value) {
       // 於送出當下即時組裝診斷資訊，確保回報時間精準對應點擊送出的本地時刻
-      diagnostics: includeDiagnostics.value ? buildDiagnosticsPayload() : null,
-    };
+      formData.append('diagnostics', JSON.stringify(buildDiagnosticsPayload()));
+    }
+    for (const item of attachments.value) {
+      formData.append('images', item.file, item.name);
+    }
 
     const response = await fetch('/api/report-bug', {
       method: 'POST',
       credentials: 'same-origin',
       redirect: 'manual',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payload),
+      body: formData,
     });
 
     const classified = await classifyCloudflareJsonResponse<{
@@ -532,10 +771,14 @@ async function handleSubmit() {
 
     // 若遭遇 Cloudflare Access 未登入或驗證過期，暫存草稿並引導重新認證
     if (classified.kind === 'auth_required') {
-      saveDraftToStorage();
+      lastImageAuthVerifiedAt.value = null;
+      const hasImages = attachments.value.length > 0;
+      pendingImageUploadDraft.value = hasImages;
+      saveDraftToStorage({ pendingImageUpload: hasImages });
       isAuthExpired.value = true;
-      submitErrorMessage.value =
-        'Cloudflare Access 授權已過期，表單內容已為您暫存，請完成認證後再送出。';
+      submitErrorMessage.value = hasImages
+        ? 'Cloudflare Access 授權已過期，表單文字內容已為您暫存，請完成認證後重新選擇附圖並送出。'
+        : 'Cloudflare Access 授權已過期，表單內容已為您暫存，請完成認證後再送出。';
       return;
     }
 
@@ -550,6 +793,7 @@ async function handleSubmit() {
     }
 
     clearDraftStorage();
+    clearAttachments();
     submittedIssueNumber.value = classified.data.issueNumber;
   } catch {
     submitErrorMessage.value = CLOUDFLARE_NETWORK_ERROR_MESSAGE;
@@ -570,6 +814,7 @@ watch(
         el.close();
       } else {
         el?.removeAttribute('open');
+        clearAttachments();
       }
     }
   },
@@ -580,6 +825,10 @@ onMounted(() => {
   if (props.isOpen) {
     openNativeDialog();
   }
+});
+
+onUnmounted(() => {
+  clearAttachments();
 });
 </script>
 
@@ -648,6 +897,7 @@ onMounted(() => {
         v-else
         action="/api/report-bug"
         method="POST"
+        enctype="multipart/form-data"
         novalidate
         class="flex-1 overflow-y-auto p-4 space-y-5"
         @submit.prevent="handleSubmit"
@@ -766,7 +1016,109 @@ onMounted(() => {
           </div>
         </div>
 
-        <!-- 4. 環境診斷資訊（預設勾選、可取消，並可展開查閱） -->
+        <!-- 4. 問題截圖（選填，選圖前先驗證 Cloudflare Access 授權） -->
+        <div class="space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <label for="bug-report-add-image-btn" class="block text-xs font-bold text-slate-700">
+              問題截圖（選填）
+            </label>
+            <span data-testid="bug-report-image-count" class="text-[11px] text-slate-400">
+              {{ attachments.length }}/{{ MAX_BUG_REPORT_IMAGES }}
+            </span>
+          </div>
+
+          <p class="text-[11px] leading-relaxed text-slate-500">
+            最多可附加 {{ MAX_BUG_REPORT_IMAGES }} 張圖片（自動壓縮並移除 EXIF 位置資訊）。圖片將供問題追蹤頁顯示，請勿截圖帳號密碼或個人敏感記帳明細。
+          </p>
+
+          <div
+            v-if="restoredForImageUpload"
+            data-testid="bug-report-image-restored-hint"
+            class="rounded-xl border border-teal-200 bg-teal-50/80 px-3 py-2 text-[11px] leading-relaxed text-teal-800"
+          >
+            已完成授權並還原先前的文字草稿，請重新點擊下方按鈕選擇要附加的截圖。
+          </div>
+
+          <input
+            ref="fileInputRef"
+            data-testid="bug-report-image-input"
+            type="file"
+            :accept="ALLOWED_IMAGE_ACCEPT"
+            multiple
+            class="bug-visually-hidden"
+            @change="handleImageFilesChange"
+          />
+
+          <button
+            id="bug-report-add-image-btn"
+            type="button"
+            data-testid="bug-report-add-image-btn"
+            :disabled="
+              isSubmitting ||
+              isCheckingImageAuth ||
+              isProcessingImages ||
+              attachments.length >= MAX_BUG_REPORT_IMAGES
+            "
+            class="w-full min-h-[44px] rounded-xl border border-dashed border-teal-500/70 bg-teal-50/50 px-3 py-2.5 text-xs font-bold text-teal-800 transition-colors hover:bg-teal-50 disabled:cursor-not-allowed disabled:opacity-50"
+            @click="handleAddImageClick"
+          >
+            <template v-if="isCheckingImageAuth">驗證授權中...</template>
+            <template v-else-if="isProcessingImages">壓縮處理圖片中...</template>
+            <template v-else-if="attachments.length >= MAX_BUG_REPORT_IMAGES">
+              已達附圖上限（{{ MAX_BUG_REPORT_IMAGES }}/{{ MAX_BUG_REPORT_IMAGES }}）
+            </template>
+            <template v-else>新增截圖（JPEG / PNG / WebP）</template>
+          </button>
+
+          <!-- 已選擇圖片縮圖預覽清單 -->
+          <ul
+            v-if="attachments.length > 0"
+            data-testid="bug-report-image-list"
+            class="grid grid-cols-1 gap-2 sm:grid-cols-3"
+          >
+            <li
+              v-for="item in attachments"
+              :key="item.id"
+              data-testid="bug-report-image-item"
+              class="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 p-2 sm:flex-col sm:items-stretch"
+            >
+              <img
+                v-if="item.previewUrl"
+                :src="item.previewUrl"
+                :alt="`預覽截圖 ${item.name}`"
+                class="h-14 w-14 shrink-0 rounded-lg border border-slate-200 bg-white object-cover sm:h-20 sm:w-full"
+              />
+              <div class="min-w-0 flex-1 space-y-0.5">
+                <p class="truncate text-[11px] font-medium text-slate-700" :title="item.name">
+                  {{ item.name }}
+                </p>
+                <p class="text-[10px] text-slate-400">{{ formatAttachmentSize(item.sizeBytes) }}</p>
+              </div>
+              <button
+                type="button"
+                data-testid="bug-report-remove-image-btn"
+                :aria-label="`移除截圖 ${item.name}`"
+                :disabled="isSubmitting || isProcessingImages"
+                class="shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-rose-600 transition-colors hover:bg-rose-50 disabled:opacity-50 sm:w-full"
+                @click="removeAttachment(item.id)"
+              >
+                移除
+              </button>
+            </li>
+          </ul>
+
+          <div
+            v-if="attachmentErrorMessage"
+            data-testid="bug-report-image-error"
+            role="alert"
+            class="flex items-start gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-600"
+          >
+            <span role="img" aria-label="錯誤">⚠️</span>
+            <span>{{ attachmentErrorMessage }}</span>
+          </div>
+        </div>
+
+        <!-- 5. 環境診斷資訊（預設勾選、可取消，並可展開查閱） -->
         <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
           <div class="flex items-start gap-2.5">
             <input
@@ -866,7 +1218,7 @@ onMounted(() => {
           <button
             type="submit"
             data-testid="bug-report-submit-btn"
-            :disabled="isSubmitting"
+            :disabled="isSubmitting || isCheckingImageAuth || isProcessingImages"
             class="flex-1 min-h-[48px] rounded-xl bg-teal-600 px-4 py-2.5 text-sm font-bold text-white shadow-xs transition-colors hover:bg-teal-700 disabled:opacity-60"
           >
             {{ isSubmitting ? '送出中...' : '送出回報' }}

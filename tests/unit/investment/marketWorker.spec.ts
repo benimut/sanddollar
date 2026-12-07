@@ -2240,6 +2240,11 @@ describe('投資市場資料 Worker 後端模組 (PR 5a 行為驗證)', () => {
       const req = new Request('http://localhost/api/market/tracked', { method: 'GET' });
       const res = await worker.fetch(req, {
         ASSETS: { fetch: async () => new Response('Not found', { status: 404 }) } as unknown as Fetcher,
+        BUG_REPORT_IMAGES: {
+          put: async () => null,
+          delete: async () => {},
+        } as unknown as Parameters<typeof worker.fetch>[1]['BUG_REPORT_IMAGES'],
+        R2_PUBLIC_BASE_URL: 'https://pub-test.r2.dev',
       });
 
       expect(res.status).toBe(503);

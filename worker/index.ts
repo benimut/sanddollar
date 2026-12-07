@@ -7,7 +7,7 @@
  * 2. 以原生 fetch() 直呼 Gemini Interactions REST API（v1beta + Api-Revision: 2026-05-20），移除龐大 SDK 相依以消除冷啟動。
  * 3. 依據前端設定頁選擇（模型、thinking_level、resolution）經白名單與相容性檢核後呼叫模型並回傳結構化 JSON 與效能遙測。
  * 4. 提供 GET /api/auth 檢查／完成 Cloudflare Access 認證；非 /api/* 路徑委派予 Workers Static Assets 託管 Vue SPA。
- * 5. 提供 POST /api/report-bug 端點，驗證錯誤回報請求並透過 GitHub REST API 自動建立 Issue。
+ * 5. 提供 POST /api/report-bug 端點（multipart/form-data），支援圖片上傳至 Cloudflare R2 並透過 GitHub REST API 自動建立 Issue。
  * 6. 掛載 /api/market/* 公開市場行情快取 API 與每日 Cron 排程（委派予 worker/market/handlers）。
  */
 
@@ -21,6 +21,10 @@ import {
 interface Env {
   /** Workers Static Assets 靜態資源綁定 */
   ASSETS: Fetcher;
+  /** 問題回報附圖儲存用 Cloudflare R2 Bucket 綁定 */
+  BUG_REPORT_IMAGES: R2Bucket;
+  /** R2 問題回報圖片公開讀取基底網址（不含結尾斜線，建議透過 Cloudflare Worker Secrets 注入） */
+  R2_PUBLIC_BASE_URL: string;
   /** Cloudflare Access Application AUD（設定後於 /api/* 啟用完整 RS256 JWKS 驗簽） */
   CF_ACCESS_AUD?: string;
   /** Cloudflare Access Team Domain（選填；設定後強制核對 JWT iss） */
@@ -1166,14 +1170,29 @@ function handleAuthEndpoint(request: Request, url: URL, env: Env): Response {
 
 // ==================== 錯誤回報自動建立 GitHub Issue ====================
 
-/** 錯誤回報請求本文最大位元組數（16 KB，防範無界請求緩衝耗盡記憶體） */
-const MAX_BUG_REPORT_BYTES = 16 * 1024;
+/** 錯誤回報單次最多附帶截圖張數 */
+const MAX_BUG_REPORT_IMAGES = 3;
+/** 錯誤回報單張附圖最大位元組數（2 MB） */
+const MAX_BUG_REPORT_IMAGE_BYTES = 2 * 1024 * 1024;
+/** 錯誤回報所有附圖總累計最大位元組數（6 MB） */
+const MAX_BUG_REPORT_TOTAL_IMAGE_BYTES = 6 * 1024 * 1024;
+/** 錯誤回報 multipart/form-data 請求本文總大小上限（7 MB，預留表單欄位與邊界標記空間） */
+const MAX_BUG_REPORT_MULTIPART_BYTES = 7 * 1024 * 1024;
+/** 錯誤回報診斷資訊 JSON 字串最大位元組數（8 KB） */
+const MAX_BUG_DIAGNOSTICS_JSON_BYTES = 8 * 1024;
 /** 錯誤回報標題最大字元數 */
 const MAX_BUG_TITLE_LENGTH = 120;
 /** 錯誤回報詳細說明最大字元數 */
 const MAX_BUG_DESCRIPTION_LENGTH = 4000;
 /** GitHub REST API 版本標頭 */
 const GITHUB_API_VERSION = '2022-11-28';
+
+/** 圖片 MIME 類型與 R2 物件副檔名對照表 */
+const IMAGE_MIME_TO_EXT: Record<SupportedImageMimeType, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+};
 
 /** 支援之錯誤回報問題類型白名單 */
 type BugReportCategory = 'bug' | 'ui' | 'ai-invoice' | 'enhancement' | 'other';
@@ -1202,12 +1221,20 @@ interface SanitizedBugDiagnostics {
   aiSettings?: string;
 }
 
+/** 驗證後之錯誤回報單張附圖資料 */
+interface ExtractedBugReportImage {
+  bytes: Uint8Array;
+  mimeType: SupportedImageMimeType;
+  ext: string;
+}
+
 /** 驗證後之錯誤回報請求內容 */
 interface ExtractedBugReportRequest {
   category: BugReportCategory;
   title: string;
   description: string;
   diagnostics: SanitizedBugDiagnostics | null;
+  images: ExtractedBugReportImage[];
 }
 
 /**
@@ -1261,68 +1288,151 @@ function sanitizeDiagnostics(raw: unknown): SanitizedBugDiagnostics | null {
 }
 
 /**
- * 解析並嚴格驗證 POST /api/report-bug 的 JSON 請求內容
+ * 依二進位檔頭（Magic Bytes）辨識真實圖片格式，防止副檔名或 Content-Type 偽造（如 SVG／HTML）
+ */
+function detectImageMimeFromMagicBytes(bytes: Uint8Array): SupportedImageMimeType | null {
+  // JPEG：FF D8 FF
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+
+  // PNG：89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+
+  // WebP：RIFF....WEBP
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+
+  return null;
+}
+
+/**
+ * 驗證並標準化 R2 公開讀取基底網址（僅接受不含帳密、query 或 hash 的 https:// URL，並去除尾端斜線）
+ */
+function normalizeR2PublicBaseUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    return null;
+  }
+
+  return parsed.toString().replace(/\/+$/, '');
+}
+
+/**
+ * 最佳努力清理已寫入 R2 的暫存圖片物件，避免建立 GitHub Issue 失敗時遺留孤兒檔案
+ */
+async function cleanupUploadedR2Images(
+  bucket: R2Bucket | undefined,
+  keys: string[]
+): Promise<void> {
+  if (!bucket || typeof bucket.delete !== 'function' || keys.length === 0) {
+    return;
+  }
+
+  const results = await Promise.allSettled(keys.map((key) => bucket.delete(key)));
+  results.forEach((result, index) => {
+    if (result.status === 'rejected') {
+      const reason =
+        result.reason instanceof Error ? result.reason.message : String(result.reason || '未知錯誤');
+      console.error(
+        JSON.stringify({
+          event: 'report-bug-r2-cleanup-failed',
+          key: keys[index],
+          summary: reason.slice(0, 200),
+        })
+      );
+    }
+  });
+}
+
+/**
+ * 解析並嚴格驗證 POST /api/report-bug 的 multipart/form-data 請求內容（含附圖二進位與檔頭檢核）
  */
 async function extractBugReportRequest(
   request: Request
 ): Promise<{ ok: true; data: ExtractedBugReportRequest } | { ok: false; response: Response }> {
   const contentType = (request.headers.get('content-type') || '').toLowerCase();
-  if (!contentType.includes('application/json')) {
+  if (!contentType.includes('multipart/form-data')) {
     return {
       ok: false,
-      response: jsonResponse({ error: '請求格式必須為 application/json' }, 415),
+      response: jsonResponse({ error: '請求格式必須為 multipart/form-data' }, 415),
     };
   }
 
   const contentLengthHeader = request.headers.get('content-length');
-  if (contentLengthHeader && Number(contentLengthHeader) > MAX_BUG_REPORT_BYTES) {
+  const contentLength = contentLengthHeader ? Number(contentLengthHeader) : NaN;
+  if (Number.isFinite(contentLength) && contentLength > MAX_BUG_REPORT_MULTIPART_BYTES) {
     return {
       ok: false,
-      response: jsonResponse({ error: '回報內容過大（上限 16 KB），請精簡說明後重試。' }, 413),
+      response: jsonResponse(
+        { error: '回報請求總體積過大（上限 7 MB），請減少附圖張數或改用較小圖片。' },
+        413
+      ),
     };
   }
 
-  let rawText: string;
+  let formData: FormData;
   try {
-    rawText = await request.text();
+    formData = await request.formData();
   } catch {
-    return { ok: false, response: jsonResponse({ error: '無法讀取請求內容' }, 400) };
+    return { ok: false, response: jsonResponse({ error: '無法讀取表單資料，請重試。' }, 400) };
   }
 
-  const actualBytes = new TextEncoder().encode(rawText).byteLength;
-  if (actualBytes > MAX_BUG_REPORT_BYTES) {
-    return {
-      ok: false,
-      response: jsonResponse({ error: '回報內容過大（上限 16 KB），請精簡說明後重試。' }, 413),
-    };
-  }
-
-  let parsedBody: unknown;
-  try {
-    parsedBody = JSON.parse(rawText);
-  } catch {
-    return { ok: false, response: jsonResponse({ error: '無效的 JSON 請求格式' }, 400) };
-  }
-
-  if (!parsedBody || typeof parsedBody !== 'object' || Array.isArray(parsedBody)) {
-    return { ok: false, response: jsonResponse({ error: '無效的回報請求資料' }, 400) };
-  }
-
-  const body = parsedBody as Record<string, unknown>;
-  const categoryRaw = typeof body.category === 'string' ? body.category.trim() : '';
+  const rawCategory = formData.get('category');
+  const categoryRaw = typeof rawCategory === 'string' ? rawCategory.trim() : '';
   if (!(categoryRaw in BUG_REPORT_CATEGORY_CONFIG)) {
     return { ok: false, response: jsonResponse({ error: '請選擇有效的問題類型' }, 400) };
   }
   const category = categoryRaw as BugReportCategory;
 
   // 標題強制轉為單行並檢查去除空白後不可為空
-  const title = sanitizeSingleLine(body.title, MAX_BUG_TITLE_LENGTH);
+  const title = sanitizeSingleLine(formData.get('title'), MAX_BUG_TITLE_LENGTH);
   if (!title) {
     return { ok: false, response: jsonResponse({ error: '請填寫問題標題' }, 400) };
   }
 
   // 詳細說明保留換行結構，但移除除 \n/\t 外的控制字元
-  const rawDescription = typeof body.description === 'string' ? body.description : '';
+  const rawDescriptionEntry = formData.get('description');
+  const rawDescription = typeof rawDescriptionEntry === 'string' ? rawDescriptionEntry : '';
   const description = rawDescription
     .replace(/\r\n?/g, '\n')
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
@@ -1336,13 +1446,136 @@ async function extractBugReportRequest(
     };
   }
 
+  // 解析選填環境診斷資訊（限制 UTF-8 長度並於格式無效時安全降級為 null）
+  let diagnostics: SanitizedBugDiagnostics | null = null;
+  const rawDiagnosticsEntry = formData.get('diagnostics');
+  if (typeof rawDiagnosticsEntry === 'string' && rawDiagnosticsEntry.trim()) {
+    const diagBytes = new TextEncoder().encode(rawDiagnosticsEntry).byteLength;
+    if (diagBytes <= MAX_BUG_DIAGNOSTICS_JSON_BYTES) {
+      try {
+        const parsedDiagnostics: unknown = JSON.parse(rawDiagnosticsEntry);
+        diagnostics = sanitizeDiagnostics(parsedDiagnostics);
+      } catch {
+        diagnostics = null;
+      }
+    }
+  }
+
+  // 解析與驗證附圖（最多 3 張、單張 <= 2 MB、總計 <= 6 MB、驗證真實 Magic Bytes）
+  const rawImageEntries = formData.getAll('images');
+  if (rawImageEntries.length > MAX_BUG_REPORT_IMAGES) {
+    return {
+      ok: false,
+      response: jsonResponse({ error: `附圖數量超過上限（最多 ${MAX_BUG_REPORT_IMAGES} 張）` }, 400),
+    };
+  }
+
+  const images: ExtractedBugReportImage[] = [];
+  let totalImageBytes = 0;
+
+  for (const entry of rawImageEntries) {
+    if (!entry || typeof entry !== 'object' || typeof (entry as Blob).arrayBuffer !== 'function') {
+      return {
+        ok: false,
+        response: jsonResponse({ error: '附圖欄位格式無效，請重新選擇圖片檔案。' }, 400),
+      };
+    }
+
+    const blob = entry as Blob;
+    if (blob.size <= 0) {
+      return {
+        ok: false,
+        response: jsonResponse({ error: '附圖檔案不可為空，請重新選擇圖片。' }, 400),
+      };
+    }
+
+    if (blob.size > MAX_BUG_REPORT_IMAGE_BYTES) {
+      return {
+        ok: false,
+        response: jsonResponse(
+          { error: '單張附圖超過 2 MB 上限，請壓縮或更換較小圖片後重試。' },
+          413
+        ),
+      };
+    }
+
+    const declaredMime = typeof blob.type === 'string' ? blob.type.trim().toLowerCase() : '';
+    if (declaredMime && !ALLOWED_MIME_TYPES.has(declaredMime as SupportedImageMimeType)) {
+      return {
+        ok: false,
+        response: jsonResponse(
+          { error: '不支援的附圖格式，僅支援 JPEG、PNG 或 WebP 圖片。' },
+          400
+        ),
+      };
+    }
+
+    const buffer = await blob.arrayBuffer();
+    const bytes = new Uint8Array(buffer);
+    if (bytes.byteLength <= 0) {
+      return {
+        ok: false,
+        response: jsonResponse({ error: '附圖檔案不可為空，請重新選擇圖片。' }, 400),
+      };
+    }
+
+    if (bytes.byteLength > MAX_BUG_REPORT_IMAGE_BYTES) {
+      return {
+        ok: false,
+        response: jsonResponse(
+          { error: '單張附圖超過 2 MB 上限，請壓縮或更換較小圖片後重試。' },
+          413
+        ),
+      };
+    }
+
+    totalImageBytes += bytes.byteLength;
+    if (totalImageBytes > MAX_BUG_REPORT_TOTAL_IMAGE_BYTES) {
+      return {
+        ok: false,
+        response: jsonResponse(
+          { error: '所有附圖總容量超過 6 MB 上限，請減少張數或改用較小圖片。' },
+          413
+        ),
+      };
+    }
+
+    const detectedMime = detectImageMimeFromMagicBytes(bytes);
+    if (!detectedMime) {
+      return {
+        ok: false,
+        response: jsonResponse(
+          { error: '無法辨識的圖片檔案內容，僅支援真實 JPEG、PNG 或 WebP 圖片。' },
+          400
+        ),
+      };
+    }
+
+    if (declaredMime && declaredMime !== detectedMime) {
+      return {
+        ok: false,
+        response: jsonResponse(
+          { error: '附圖檔案內容與宣告格式不符，請重新選擇有效的圖片檔案。' },
+          400
+        ),
+      };
+    }
+
+    images.push({
+      bytes,
+      mimeType: detectedMime,
+      ext: IMAGE_MIME_TO_EXT[detectedMime],
+    });
+  }
+
   return {
     ok: true,
     data: {
       category,
       title,
       description,
-      diagnostics: sanitizeDiagnostics(body.diagnostics),
+      diagnostics,
+      images,
     },
   };
 }
@@ -1355,9 +1588,9 @@ function escapeMarkdownCell(value: string): string {
 }
 
 /**
- * 組裝送往 GitHub Issues REST API 的繁體中文 Markdown 內文
+ * 組裝送往 GitHub Issues REST API 的繁體中文 Markdown 內文（可選附加 R2 截圖連結）
  */
-function buildGitHubIssueBody(data: ExtractedBugReportRequest): string {
+function buildGitHubIssueBody(data: ExtractedBugReportRequest, imageUrls: string[] = []): string {
   const categoryLabel = BUG_REPORT_CATEGORY_CONFIG[data.category].prefix;
   const sections: string[] = [
     '## 問題分類',
@@ -1366,6 +1599,13 @@ function buildGitHubIssueBody(data: ExtractedBugReportRequest): string {
     '## 詳細說明與重現步驟',
     data.description,
   ];
+
+  if (imageUrls.length > 0) {
+    sections.push('', '## 附圖截圖');
+    imageUrls.forEach((url, index) => {
+      sections.push('', `![截圖 ${index + 1}](${url})`);
+    });
+  }
 
   if (data.diagnostics) {
     const diagRows: Array<[string, string | undefined]> = [
@@ -1454,7 +1694,7 @@ function extractSafeGitHubError(
 }
 
 /**
- * 處理錯誤回報並自動建立 GitHub Issue (POST /api/report-bug)
+ * 處理錯誤回報、上傳截圖至 Cloudflare R2 並自動建立 GitHub Issue (POST /api/report-bug)
  */
 async function handleReportBug(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') {
@@ -1481,9 +1721,55 @@ async function handleReportBug(request: Request, env: Env): Promise<Response> {
     return extracted.response;
   }
 
+  // 若包含附圖，先檢核 R2 Bucket 綁定與公開讀取網域後再執行上傳
+  const uploadedKeys: string[] = [];
+  const imageUrls: string[] = [];
+
+  if (extracted.data.images.length > 0) {
+    const bucket = env.BUG_REPORT_IMAGES;
+    if (!bucket || typeof bucket.put !== 'function' || typeof bucket.delete !== 'function') {
+      return jsonResponse(
+        { error: '伺服器尚未綁定問題回報圖片儲存空間（BUG_REPORT_IMAGES），暫時無法附圖。' },
+        503
+      );
+    }
+
+    const publicBaseUrl = normalizeR2PublicBaseUrl(env.R2_PUBLIC_BASE_URL);
+    if (!publicBaseUrl) {
+      return jsonResponse(
+        { error: '伺服器尚未設定合法的圖片公開網域（R2_PUBLIC_BASE_URL），暫時無法附圖。' },
+        503
+      );
+    }
+
+    const now = new Date();
+    const yearMonth = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+
+    for (const img of extracted.data.images) {
+      const objectKey = `bug-reports/${yearMonth}/${crypto.randomUUID()}.${img.ext}`;
+      try {
+        await bucket.put(objectKey, img.bytes, {
+          httpMetadata: {
+            contentType: img.mimeType,
+            cacheControl: 'public, max-age=31536000, immutable',
+          },
+        });
+        uploadedKeys.push(objectKey);
+        imageUrls.push(`${publicBaseUrl}/${objectKey}`);
+      } catch (err: unknown) {
+        const rawMsg = err instanceof Error ? err.message : String(err || 'R2 寫入失敗');
+        console.error(
+          JSON.stringify({ event: 'report-bug-r2-upload-failed', summary: rawMsg.slice(0, 200) })
+        );
+        await cleanupUploadedR2Images(bucket, uploadedKeys);
+        return jsonResponse({ error: '上傳附圖至儲存空間失敗，請稍後再試。' }, 502);
+      }
+    }
+  }
+
   const config = BUG_REPORT_CATEGORY_CONFIG[extracted.data.category];
   const issueTitle = `[bot-${config.prefix}] ${extracted.data.title}`;
-  const issueBody = buildGitHubIssueBody(extracted.data);
+  const issueBody = buildGitHubIssueBody(extracted.data, imageUrls);
   const endpoint = `https://api.github.com/repos/${owner}/${repo}/issues`;
 
   const requestHeaders = {
@@ -1520,6 +1806,7 @@ async function handleReportBug(request: Request, env: Env): Promise<Response> {
       } else {
         const { status, summary } = extractSafeGitHubError(githubResponse.status, firstErrText);
         console.error(JSON.stringify({ event: 'report-bug-failed', status, summary }));
+        await cleanupUploadedR2Images(env.BUG_REPORT_IMAGES, uploadedKeys);
         return jsonResponse({ error: `無法建立 GitHub Issue（HTTP 422）：${summary}` }, 502);
       }
     }
@@ -1528,6 +1815,7 @@ async function handleReportBug(request: Request, env: Env): Promise<Response> {
       const errText = await githubResponse.text().catch(() => '');
       const { status, summary } = extractSafeGitHubError(githubResponse.status, errText);
       console.error(JSON.stringify({ event: 'report-bug-failed', status, summary }));
+      await cleanupUploadedR2Images(env.BUG_REPORT_IMAGES, uploadedKeys);
       return jsonResponse(
         { error: `無法建立 GitHub Issue（HTTP ${githubResponse.status}）：${summary}` },
         502
@@ -1537,6 +1825,7 @@ async function handleReportBug(request: Request, env: Env): Promise<Response> {
     const created = (await githubResponse.json()) as { number?: unknown };
     if (typeof created.number !== 'number' || !Number.isFinite(created.number)) {
       console.error(JSON.stringify({ event: 'report-bug-invalid-response' }));
+      await cleanupUploadedR2Images(env.BUG_REPORT_IMAGES, uploadedKeys);
       return jsonResponse({ error: 'GitHub API 回傳格式異常，請稍後再試。' }, 502);
     }
 
@@ -1546,6 +1835,7 @@ async function handleReportBug(request: Request, env: Env): Promise<Response> {
     const rawMsg = err instanceof Error ? err.message : String(err || '連線異常');
     const { summary } = extractSafeGitHubError(undefined, rawMsg);
     console.error(JSON.stringify({ event: 'report-bug-network-error', summary }));
+    await cleanupUploadedR2Images(env.BUG_REPORT_IMAGES, uploadedKeys);
     return jsonResponse({ error: `建立錯誤回報連線異常：${summary}` }, 502);
   }
 }

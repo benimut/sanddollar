@@ -149,11 +149,38 @@ function createMockCertsFetcher(
 }
 
 /**
+ * 建立記憶體型模擬 R2Bucket（實作 put 與 delete）
+ */
+function createMemoryR2Bucket() {
+  const objects = new Map<string, Uint8Array>();
+  return {
+    put: async (key: string, value: ArrayBuffer | ArrayBufferView | string | ReadableStream | Blob | null) => {
+      if (value instanceof Uint8Array) {
+        objects.set(key, new Uint8Array(value));
+      } else if (value instanceof ArrayBuffer) {
+        objects.set(key, new Uint8Array(value));
+      } else {
+        objects.set(key, new Uint8Array());
+      }
+      return { key };
+    },
+    delete: async (keys: string | string[]) => {
+      const list = Array.isArray(keys) ? keys : [keys];
+      for (const k of list) {
+        objects.delete(k);
+      }
+    },
+  };
+}
+
+/**
  * 建立測試用 Worker Env 物件
  */
 function createWorkerEnv(
   overrides: Partial<{
     ASSETS: Fetcher;
+    BUG_REPORT_IMAGES: Parameters<typeof worker.fetch>[1]['BUG_REPORT_IMAGES'];
+    R2_PUBLIC_BASE_URL: string;
     CF_ACCESS_AUD: string;
     CF_ACCESS_TEAM_DOMAIN: string;
     ENFORCE_ACCESS_JWT: string;
@@ -171,8 +198,14 @@ function createWorkerEnv(
       }),
   } as unknown as Fetcher;
 
+  const defaultBucket = createMemoryR2Bucket() as unknown as Parameters<
+    typeof worker.fetch
+  >[1]['BUG_REPORT_IMAGES'];
+
   return {
     ASSETS: overrides.ASSETS ?? defaultAssets,
+    BUG_REPORT_IMAGES: overrides.BUG_REPORT_IMAGES ?? defaultBucket,
+    R2_PUBLIC_BASE_URL: overrides.R2_PUBLIC_BASE_URL ?? 'https://pub-test.r2.dev',
     ...overrides,
   } as Parameters<typeof worker.fetch>[1];
 }
@@ -675,11 +708,16 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({}),
         }),
-        new Request(`${SYNTHETIC_APP_ORIGIN}/api/report-bug`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({}),
-        }),
+        (() => {
+          const formData = new FormData();
+          formData.append('category', 'bug');
+          formData.append('title', '未授權回報測試');
+          formData.append('description', '未攜帶 Access JWT 應回傳 401');
+          return new Request(`${SYNTHETIC_APP_ORIGIN}/api/report-bug`, {
+            method: 'POST',
+            body: formData,
+          });
+        })(),
         new Request(`${SYNTHETIC_APP_ORIGIN}/api/market/tracked`, { method: 'GET' }),
         new Request(`${SYNTHETIC_APP_ORIGIN}/api/market/tw-symbols`, { method: 'GET' }),
       ];
