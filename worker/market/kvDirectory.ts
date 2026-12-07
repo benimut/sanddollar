@@ -37,10 +37,20 @@ export interface SymbolDirectoryEntry {
 export interface KvSymbolDirectoryPayload {
   updatedAt: string;
   items: SymbolDirectoryEntry[];
+  /** 當日非必要合併寫入計數所屬之 UTC 日期（YYYY-MM-DD） */
+  dailyMergeDate?: string;
+  /** 當日非必要合併寫入累積次數 */
+  dailyMergeWrites?: number;
 }
 
 /** KV 儲存鍵名 */
 export const SYMBOL_DIRECTORY_KV_KEY = 'symbol_directory:v1';
+
+/** KV 每日非必要合併寫入預設軟上限（對齊 Cloudflare KV 免費額度每日 UTC 00:00 重置） */
+export const DEFAULT_DAILY_KV_MERGE_WRITE_LIMIT = 200;
+
+/** UTC 日期格式（YYYY-MM-DD）檢核正規表示式 */
+const UTC_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
 /** 單筆公開名稱最大字元長度 */
 const MAX_SYMBOL_NAME_LENGTH = 80;
@@ -131,7 +141,12 @@ async function readRawDirectoryFromKv(
   try {
     const raw = await kv.get(SYMBOL_DIRECTORY_KV_KEY, 'json');
     if (!raw || typeof raw !== 'object') return null;
-    const obj = raw as { updatedAt?: unknown; items?: unknown };
+    const obj = raw as {
+      updatedAt?: unknown;
+      items?: unknown;
+      dailyMergeDate?: unknown;
+      dailyMergeWrites?: unknown;
+    };
     if (!Array.isArray(obj.items)) return null;
     const items: SymbolDirectoryEntry[] = [];
     for (const entry of obj.items) {
@@ -139,13 +154,59 @@ async function readRawDirectoryFromKv(
       if (cleaned) items.push(cleaned);
     }
     if (items.length === 0) return null;
+
+    const dailyMergeDate =
+      typeof obj.dailyMergeDate === 'string' && UTC_DATE_REGEX.test(obj.dailyMergeDate)
+        ? obj.dailyMergeDate
+        : undefined;
+    const dailyMergeWrites =
+      typeof obj.dailyMergeWrites === 'number' &&
+      Number.isSafeInteger(obj.dailyMergeWrites) &&
+      obj.dailyMergeWrites >= 0
+        ? obj.dailyMergeWrites
+        : undefined;
+
     return {
       updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : '',
       items,
+      ...(dailyMergeDate !== undefined ? { dailyMergeDate } : {}),
+      ...(dailyMergeWrites !== undefined ? { dailyMergeWrites } : {}),
     };
   } catch {
     return null;
   }
+}
+
+/**
+ * 解析有效的每日 KV 合併寫入軟上限（僅接受正整數，缺省或非法時退回預設值 200）。
+ */
+function resolveDailyKvMergeWriteLimit(rawLimit?: number): number {
+  if (typeof rawLimit === 'number' && Number.isSafeInteger(rawLimit) && rawLimit > 0) {
+    return rawLimit;
+  }
+  return DEFAULT_DAILY_KV_MERGE_WRITE_LIMIT;
+}
+
+/**
+ * 若既有 KV 酬載之合併寫入計數屬於同一個 UTC 日期，回傳需保留之計數欄位，避免排程刷新將其歸零。
+ */
+function pickPreservedDailyMergeQuota(
+  existingKv: KvSymbolDirectoryPayload | null,
+  nowIso: string
+): Pick<KvSymbolDirectoryPayload, 'dailyMergeDate' | 'dailyMergeWrites'> {
+  const today = nowIso.slice(0, 10);
+  if (
+    existingKv?.dailyMergeDate === today &&
+    existingKv.dailyMergeWrites !== undefined &&
+    Number.isSafeInteger(existingKv.dailyMergeWrites) &&
+    existingKv.dailyMergeWrites >= 0
+  ) {
+    return {
+      dailyMergeDate: existingKv.dailyMergeDate,
+      dailyMergeWrites: existingKv.dailyMergeWrites,
+    };
+  }
+  return {};
 }
 
 /**
@@ -221,6 +282,7 @@ export async function getSymbolDirectoryFromKv(
       const payload: KvSymbolDirectoryPayload = {
         updatedAt: nowIso,
         items: merged,
+        ...pickPreservedDailyMergeQuota(existingKv, nowIso),
       };
       await kv.put(SYMBOL_DIRECTORY_KV_KEY, JSON.stringify(payload));
     } catch {
@@ -267,6 +329,7 @@ export async function refreshTwSymbolsInKv(
     const payload: KvSymbolDirectoryPayload = {
       updatedAt: nowIso,
       items: merged,
+      ...pickPreservedDailyMergeQuota(existingKv, nowIso),
     };
     await kv.put(SYMBOL_DIRECTORY_KV_KEY, JSON.stringify(payload));
     return true;
@@ -277,7 +340,7 @@ export async function refreshTwSymbolsInKv(
 
 /**
  * 將報價流程新取得的公開標的名稱（如美股／ETF／基金）累積寫入 KV；
- * 僅在確實有新增或補齊名稱時才執行 `kv.put`，節省 KV 每日寫入額度。
+ * 僅在確實有新增或補齊名稱且未達當日（UTC）寫入軟上限時才執行 `kv.put`，節省 KV 每日寫入額度。
  */
 export async function mergeDiscoveredSymbolsIntoKv(
   kv: KVNamespaceLike | undefined,
@@ -287,7 +350,8 @@ export async function mergeDiscoveredSymbolsIntoKv(
     assetType: MarketAssetType;
     market?: TwMarketExchange;
   }>,
-  nowIso = new Date().toISOString()
+  nowIso = new Date().toISOString(),
+  options?: { dailyWriteLimit?: number }
 ): Promise<boolean> {
   if (!kv || discovered.length === 0) return false;
 
@@ -300,6 +364,16 @@ export async function mergeDiscoveredSymbolsIntoKv(
 
   try {
     const existingKv = await readRawDirectoryFromKv(kv);
+    const today = nowIso.slice(0, 10);
+    const limit = resolveDailyKvMergeWriteLimit(options?.dailyWriteLimit);
+    const sameDay = existingKv?.dailyMergeDate === today;
+    const currentWrites =
+      sameDay && existingKv?.dailyMergeWrites !== undefined ? existingKv.dailyMergeWrites : 0;
+
+    if (sameDay && currentWrites >= limit) {
+      return false;
+    }
+
     const baseItems = existingKv?.items ?? [...DEFAULT_US_SYMBOL_SEEDS];
     const existingMap = new Map<string, SymbolDirectoryEntry>(
       baseItems.map((it) => [it.symbol.toUpperCase(), it])
@@ -322,6 +396,8 @@ export async function mergeDiscoveredSymbolsIntoKv(
     const payload: KvSymbolDirectoryPayload = {
       updatedAt: nowIso,
       items: Array.from(existingMap.values()),
+      dailyMergeDate: today,
+      dailyMergeWrites: sameDay ? currentWrites + 1 : 1,
     };
     await kv.put(SYMBOL_DIRECTORY_KV_KEY, JSON.stringify(payload));
     return true;

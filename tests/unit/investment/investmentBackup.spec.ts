@@ -1625,6 +1625,7 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
   describe('2. 投資設定與帳戶管理介面行為驗證 (InvestmentSettingsView.vue)', () => {
     let originalLocalStorageDescriptor: PropertyDescriptor | undefined;
     let mockStorageMap: Map<string, string>;
+    let fetchSpy: ReturnType<typeof vi.spyOn> | undefined;
 
     beforeEach(() => {
       originalLocalStorageDescriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
@@ -1644,9 +1645,47 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         },
         configurable: true,
       });
+
+      // 攔截設定頁掛載時主動發出的公開行情與標的對照表請求，避免測試環境嘗試真實連線 localhost:3000 產生 ECONNREFUSED
+      fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        const url =
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.toString()
+              : input.url;
+
+        if (url.includes('/api/market/tracked')) {
+          return new Response(JSON.stringify({ items: [] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+
+        if (url.includes('/api/market/symbols')) {
+          return new Response(
+            JSON.stringify({
+              items: [],
+              updatedAt: '2026-01-01T00:00:00Z',
+              errors: [],
+            }),
+            {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          );
+        }
+
+        return new Response(JSON.stringify({ error: `未預期之測試請求：${url}` }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      });
     });
 
     afterEach(() => {
+      fetchSpy?.mockRestore();
+      fetchSpy = undefined;
       mockStorageMap.clear();
       if (originalLocalStorageDescriptor) {
         Object.defineProperty(window, 'localStorage', originalLocalStorageDescriptor);
