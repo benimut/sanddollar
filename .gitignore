@@ -55,3 +55,6 @@ test-results/
 *.xls
 *backup*.json
 *.local.*
+
+# Cloudflare Wrangler 本機模擬資料庫暫存
+.wrangler/

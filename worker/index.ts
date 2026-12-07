@@ -12,6 +12,8 @@
  */
 
 import { handleMarketRequest, runMarketCronSync } from './market/handlers';
+import type { D1DatabaseLike } from './market/d1Store';
+import type { KVNamespaceLike } from './market/kvDirectory';
 import {
   resolveConfiguredTeamDomain,
   verifyCloudflareAccessRequest,
@@ -21,6 +23,10 @@ import {
 interface Env {
   /** Workers Static Assets 靜態資源綁定 */
   ASSETS: Fetcher;
+  /** Cloudflare D1 市場行情資料庫綁定 */
+  MARKET_DB?: D1DatabaseLike;
+  /** Cloudflare KV 公開代號名稱對照表綁定 */
+  MARKET_KV?: KVNamespaceLike;
   /** Cloudflare Access Application AUD（設定後於 /api/* 啟用完整 RS256 JWKS 驗簽） */
   CF_ACCESS_AUD?: string;
   /** Cloudflare Access Team Domain（選填；設定後強制核對 JWT iss） */
@@ -29,16 +35,14 @@ interface Env {
   ENFORCE_ACCESS_JWT?: string;
   /** 透過 Cloudflare Worker Secret 注入之 Gemini API 金鑰 */
   GEMINI_API_KEY?: string;
+  /** 每日紙本發票 AI 辨識次數安全上限（未設定或非法時預設為 50 次） */
+  DAILY_PARSE_INVOICE_LIMIT?: string;
   /** 透過 Cloudflare Worker Secret 注入之 GitHub Fine-grained PAT（僅需 Issues 讀寫權限） */
   GITHUB_TOKEN?: string;
   /** 目標 GitHub 倉庫擁有者（預設為 benimut） */
   GITHUB_OWNER?: string;
   /** 目標 GitHub 倉庫名稱（預設為 sanddollar） */
   GITHUB_REPO?: string;
-  /** 透過 Cloudflare Worker Secret 注入之 Supabase 專案網址 */
-  SUPABASE_URL?: string;
-  /** 透過 Cloudflare Worker Secret 注入之 Supabase Service Role / Secret 金鑰 */
-  SUPABASE_SERVICE_ROLE_KEY?: string;
 }
 
 /** 支援之圖片 MIME 類型白名單 */
@@ -165,6 +169,15 @@ const GEMINI_INTERACTIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/
 
 /** Gemini Interactions API 修訂版本標頭（啟用新版 steps 與 response_format 結構） */
 const GEMINI_API_REVISION = '2026-05-20';
+
+/** 每日紙本發票 AI 辨識預設安全上限 */
+export const DEFAULT_DAILY_PARSE_INVOICE_LIMIT = 50;
+
+/** 紙本發票 AI 辨識每日計數 KV 鍵名前綴 */
+export const PARSE_INVOICE_QUOTA_KV_PREFIX = 'quota:parse_invoice:';
+
+/** 紙本發票 AI 辨識每日計數 KV 自動過期時間（48 小時） */
+const PARSE_INVOICE_QUOTA_TTL_SECONDS = 172800;
 
 /** 允許之圖片 MIME 類型白名單 */
 const ALLOWED_MIME_TYPES = new Set<SupportedImageMimeType>([
@@ -940,6 +953,67 @@ function extractSafeGeminiError(err: unknown): { status?: number; summary: strin
 }
 
 /**
+ * 解析每日紙本發票 AI 辨識安全上限（僅接受正整數，缺省或非法時退回預設值 50）
+ */
+function resolveDailyParseInvoiceLimit(rawLimit: string | undefined): number {
+  if (typeof rawLimit !== 'string') {
+    return DEFAULT_DAILY_PARSE_INVOICE_LIMIT;
+  }
+  const trimmed = rawLimit.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return DEFAULT_DAILY_PARSE_INVOICE_LIMIT;
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : DEFAULT_DAILY_PARSE_INVOICE_LIMIT;
+}
+
+/**
+ * 解析 KV 中儲存之當日已使用次數（非法或空值視為 0）
+ */
+function parseQuotaCount(rawValue: unknown): number {
+  if (typeof rawValue !== 'string') {
+    return 0;
+  }
+  const trimmed = rawValue.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return 0;
+  }
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : 0;
+}
+
+/**
+ * 檢查並累計當日（UTC）紙本發票 AI 辨識呼叫額度
+ * - 未綁定 MARKET_KV 時略過限額檢查以維持向下相容。
+ * - KV 讀寫異常時安全降級放行，避免阻斷正常辨識服務。
+ */
+async function checkAndConsumeParseInvoiceQuota(
+  env: Env
+): Promise<{ allowed: true } | { allowed: false; limit: number }> {
+  if (!env.MARKET_KV) {
+    return { allowed: true };
+  }
+
+  const limit = resolveDailyParseInvoiceLimit(env.DAILY_PARSE_INVOICE_LIMIT);
+  const quotaKey = `${PARSE_INVOICE_QUOTA_KV_PREFIX}${new Date().toISOString().slice(0, 10)}`;
+
+  try {
+    const rawCount = await env.MARKET_KV.get(quotaKey, 'text');
+    const currentCount = parseQuotaCount(rawCount);
+    if (currentCount >= limit) {
+      return { allowed: false, limit };
+    }
+    await env.MARKET_KV.put(quotaKey, String(currentCount + 1), {
+      expirationTtl: PARSE_INVOICE_QUOTA_TTL_SECONDS,
+    });
+    return { allowed: true };
+  } catch {
+    console.warn('[parse-invoice] KV 每日額度讀寫異常，已安全降級放行。');
+    return { allowed: true };
+  }
+}
+
+/**
  * 處理紙本發票辨識 API 請求 (POST /api/parse-invoice)
  */
 async function handleParseInvoice(request: Request, env: Env): Promise<Response> {
@@ -959,6 +1033,16 @@ async function handleParseInvoice(request: Request, env: Env): Promise<Response>
   const extracted = await extractParseInvoiceRequest(request);
   if (!extracted.ok) {
     return extracted.response;
+  }
+
+  const quotaCheck = await checkAndConsumeParseInvoiceQuota(env);
+  if (!quotaCheck.allowed) {
+    return jsonResponse(
+      {
+        error: `今日紙本發票 AI 辨識次數已達每日安全上限（${quotaCheck.limit} 次），請明日再試。`,
+      },
+      429
+    );
   }
 
   const {

@@ -35,7 +35,7 @@ import {
   type InvestmentIncomeCategory,
   type InvestmentSymbolRecord,
 } from '@/types/investment';
-import SelectModal, { type SelectItem } from '@/components/SelectModal.vue';
+import SymbolSearchInput from './SymbolSearchInput.vue';
 import DailySyncSection from './DailySyncSection.vue';
 
 const props = withDefaults(
@@ -63,7 +63,6 @@ const isEditMode = computed(() => Boolean(props.editEvent?.id));
 const accounts = ref<InvestmentAccount[]>([]);
 const allEvents = ref<InvestmentEvent[]>([]);
 const managedSymbols = ref<InvestmentSymbolRecord[]>([]);
-const isSymbolModalOpen = ref(false);
 const isLoading = ref(false);
 const isSubmitting = ref(false);
 const submitError = ref('');
@@ -90,40 +89,27 @@ const fee = ref<string>('0');
 const twdEquivalent = ref<string>('');
 const note = ref<string>('');
 
-/** SelectModal 標的清單選項 */
-const symbolModalItems = computed<SelectItem<InvestmentSymbolRecord>[]>(() => {
-  const map = new Map<string, InvestmentSymbolRecord>();
+/** 提供給 SymbolSearchInput 的本機備援標的清單 */
+const localSymbolSuggestions = computed(() => {
+  const map = new Map<string, { symbol: string; assetName?: string }>();
   for (const rec of managedSymbols.value) {
-    map.set(rec.symbol, rec);
+    map.set(rec.symbol, {
+      symbol: rec.symbol,
+      assetName: rec.assetName?.trim() || undefined,
+    });
   }
   for (const ev of allEvents.value) {
     const sym = ev.symbol?.trim();
     if (!sym) continue;
     const existing = map.get(sym);
     if (!existing) {
-      map.set(sym, { symbol: sym, assetName: ev.assetName?.trim() || undefined, updatedAt: ev.updatedAt });
+      map.set(sym, { symbol: sym, assetName: ev.assetName?.trim() || undefined });
     } else if (!existing.assetName && ev.assetName?.trim()) {
       map.set(sym, { ...existing, assetName: ev.assetName.trim() });
     }
   }
-  return Array.from(map.values()).map((rec) => ({
-    name: rec.symbol,
-    detail: rec.assetName,
-    raw: rec,
-  }));
+  return Array.from(map.values());
 });
-
-function openSymbolModal(): void {
-  isSymbolModalOpen.value = true;
-}
-
-function handleSelectSymbolItem(item: SelectItem<InvestmentSymbolRecord>): void {
-  symbol.value = item.raw?.symbol ?? item.name;
-  if (item.raw?.assetName) {
-    assetName.value = item.raw.assetName;
-  }
-  isSymbolModalOpen.value = false;
-}
 
 /** 跨帳本同步狀態 */
 const dailySyncState = ref<DailySyncFormState>({
@@ -465,7 +451,7 @@ async function handleSubmit(): Promise<void> {
       </div>
     </div>
 
-    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
       <div class="space-y-1">
         <label :for="`div-currency-${uid}`" class="block text-xs font-semibold text-slate-700">
           配息幣別
@@ -484,51 +470,18 @@ async function handleSubmit(): Promise<void> {
 
       <div class="space-y-1">
         <label :for="`div-symbol-${uid}`" class="block text-xs font-semibold text-slate-700">
-          代號（選填）
+          標的代號或名稱（選填）
         </label>
-        <div class="flex gap-1.5">
-          <input
-            :id="`div-symbol-${uid}`"
-            v-model="symbol"
-            type="text"
-            name="symbol"
-            placeholder="例如：0050、AAPL"
-            class="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
-          />
-          <button
-            type="button"
-            data-testid="btn-open-dividend-symbol-modal"
-            class="shrink-0 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-2 text-xs font-semibold text-teal-800 hover:bg-teal-100 transition-colors"
-            @click="openSymbolModal"
-          >
-            選擇
-          </button>
-        </div>
-      </div>
-
-      <div class="space-y-1">
-        <label :for="`div-asset-name-${uid}`" class="block text-xs font-semibold text-slate-700">
-          名稱（選填）
-        </label>
-        <input
-          :id="`div-asset-name-${uid}`"
-          v-model="assetName"
-          type="text"
-          name="assetName"
-          placeholder="例如：元大台灣50"
-          class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500"
+        <SymbolSearchInput
+          :id="`div-symbol-${uid}`"
+          v-model="symbol"
+          v-model:asset-name="assetName"
+          input-name="symbol"
+          placeholder="輸入代號或名稱檢索（例如：0050、元大台灣50）"
+          :local-symbols="localSymbolSuggestions"
         />
       </div>
     </div>
-
-    <SelectModal
-      :is-open="isSymbolModalOpen"
-      title="選擇投資標的"
-      placeholder="搜尋代號或名稱..."
-      :items="symbolModalItems"
-      @select="handleSelectSymbolItem"
-      @close="isSymbolModalOpen = false"
-    />
 
     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
       <div class="space-y-1">

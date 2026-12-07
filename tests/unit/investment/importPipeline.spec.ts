@@ -2062,9 +2062,9 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
 
     describe('5.4 匯入精靈 UI 完整行為測試 (InvestmentImportWizardModal.vue)', () => {
       it('應支援國泰 CSV 警告橫幅、未對應標的補填重算、去識別化分割查詢建議與微調、Issue 篩選、原子寫入及關閉重開狀態清空', async () => {
-        marketApi.clearTwSymbolDirectoryCache();
+        marketApi.clearSymbolDirectoryCache();
 
-        const dirSpy = vi.spyOn(marketApi, 'fetchTwSymbolDirectory').mockResolvedValue({
+        const dirSpy = vi.spyOn(marketApi, 'fetchSymbolDirectory').mockResolvedValue({
           ok: true,
           statusKind: 'ok',
           message: '',
@@ -2280,8 +2280,8 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       });
 
       it('未寫入直接關閉彈窗時亦應清空檔案輸入與預覽狀態', async () => {
-        marketApi.clearTwSymbolDirectoryCache();
-        vi.spyOn(marketApi, 'fetchTwSymbolDirectory').mockResolvedValue({
+        marketApi.clearSymbolDirectoryCache();
+        vi.spyOn(marketApi, 'fetchSymbolDirectory').mockResolvedValue({
           ok: true,
           statusKind: 'ok',
           message: '',
@@ -2345,8 +2345,8 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       });
 
       it('本機資料庫 ±14 天內已存在同標的分割事件時，應於建議面板顯示防重鄰近日期提示，且同日分割事件不會重複新增', async () => {
-        marketApi.clearTwSymbolDirectoryCache();
-        vi.spyOn(marketApi, 'fetchTwSymbolDirectory').mockResolvedValue({
+        marketApi.clearSymbolDirectoryCache();
+        vi.spyOn(marketApi, 'fetchSymbolDirectory').mockResolvedValue({
           ok: true,
           statusKind: 'ok',
           message: '',
@@ -2475,8 +2475,8 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       });
 
       it('多檔未對應標的時先手動補填 0050 即應立即查詢並套用分割解除 OVERSOLD_LOT，且補填其餘標的時保留使用者微調', async () => {
-        marketApi.clearTwSymbolDirectoryCache();
-        vi.spyOn(marketApi, 'fetchTwSymbolDirectory').mockResolvedValue({
+        marketApi.clearSymbolDirectoryCache();
+        vi.spyOn(marketApi, 'fetchSymbolDirectory').mockResolvedValue({
           ok: true,
           statusKind: 'ok',
           message: '',
@@ -2601,8 +2601,8 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       });
 
       it('分割查詢回傳部分標的 errors 時應顯示非阻斷提醒且不鎖死後續重試', async () => {
-        marketApi.clearTwSymbolDirectoryCache();
-        vi.spyOn(marketApi, 'fetchTwSymbolDirectory').mockResolvedValue({
+        marketApi.clearSymbolDirectoryCache();
+        vi.spyOn(marketApi, 'fetchSymbolDirectory').mockResolvedValue({
           ok: true,
           statusKind: 'ok',
           message: '',
@@ -2697,8 +2697,8 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       });
 
       it('國泰 CSV 步驟三若 Cloudflare Access 尚未登入或授權過期，應顯示登入提示與前往登入按鈕', async () => {
-        marketApi.clearTwSymbolDirectoryCache();
-        vi.spyOn(marketApi, 'fetchTwSymbolDirectory').mockResolvedValue({
+        marketApi.clearSymbolDirectoryCache();
+        vi.spyOn(marketApi, 'fetchSymbolDirectory').mockResolvedValue({
           ok: false,
           statusKind: 'auth_required',
           message: '尚未通過 Cloudflare Access 登入或授權已過期，請重新登入後再同步最新公開行情。',

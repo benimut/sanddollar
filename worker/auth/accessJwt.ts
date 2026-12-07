@@ -40,12 +40,11 @@ interface DecodedJwt {
   signatureBytes: Uint8Array<ArrayBuffer>;
 }
 
-/** JWKS 公鑰項目結構（擴充可選識別欄位） */
+/** JWKS 公鑰項目結構（擴充可選識別欄位，沿用 JsonWebKey 之 kty 定義以相容 Workers 與 DOM 型別） */
 interface AccessJwk extends JsonWebKey {
   kid?: string;
   alg?: string;
   use?: string;
-  kty?: string;
 }
 
 /** JWKS 記憶體快取項目 */
@@ -171,7 +170,7 @@ function decodeBase64UrlJsonObject(segment: string): Record<string, unknown> | n
   if (!bytes) return null;
 
   try {
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
     const parsed: unknown = JSON.parse(text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return null;
@@ -241,7 +240,7 @@ function hasMatchingAudience(audClaim: unknown, expectedAudList: readonly string
  */
 function isUsableRsaVerifyJwk(jwk: unknown): jwk is AccessJwk {
   if (!jwk || typeof jwk !== 'object' || Array.isArray(jwk)) return false;
-  const candidate = jwk as AccessJwk;
+  const candidate = jwk as Partial<AccessJwk> & { kty?: unknown };
   if (candidate.kty !== 'RSA') return false;
   if (typeof candidate.n !== 'string' || typeof candidate.e !== 'string') return false;
   if (candidate.use !== undefined && candidate.use !== 'sig') return false;

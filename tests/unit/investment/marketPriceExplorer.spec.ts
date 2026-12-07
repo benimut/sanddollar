@@ -134,6 +134,7 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
           trackedCount: 2,
           pricesCount: 4,
           fxCount: 1,
+          syncedSymbolsKey: '0050',
           lastCheckedAt: Date.now(),
           lastSyncedAt: Date.now(),
         },
@@ -420,13 +421,23 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     const { container, cleanup } = mountComponent(InvestmentHoldingsView);
     await flushUi();
 
-    // 按鈕外應顯示最新資料時間（2026/11/10），按鈕內不含時間文字
+    // 依執行環境本地時區推算預期的 YYYY/MM/DD 與 YYYY/MM/DD HH:mm 字串（對應植入的 2026-11-10T22:30:00Z）
+    const expectedDate = new Date('2026-11-10T22:30:00Z');
+    const expectedDatePart = [
+      expectedDate.getFullYear(),
+      String(expectedDate.getMonth() + 1).padStart(2, '0'),
+      String(expectedDate.getDate()).padStart(2, '0'),
+    ].join('/');
+    const expectedLocalLabel = `${expectedDatePart} ${String(expectedDate.getHours()).padStart(2, '0')}:${String(expectedDate.getMinutes()).padStart(2, '0')}`;
+
+    // 按鈕外應顯示本地化最新資料時間，按鈕內不含該本地日期與時間文字
     const syncBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('同步最新報價'),
     ) as HTMLButtonElement;
     expect(syncBtn).toBeDefined();
-    expect(syncBtn.textContent).not.toContain('2026/11/10');
-    expect(container.textContent).toContain('2026/11/10');
+    expect(syncBtn.textContent).not.toContain(expectedDatePart);
+    expect(syncBtn.textContent).not.toContain(expectedLocalLabel);
+    expect(container.textContent).toContain(`最新資料：${expectedLocalLabel}`);
 
     syncBtn.click();
     await flushUi(5);
@@ -437,6 +448,148 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     expect(calledUrls.some((u) => u.includes('/api/market/quotes'))).toBe(false);
     expect(calledUrls.some((u) => u.includes('/api/market/backup'))).toBe(false);
     expect(container.textContent).toContain('已同步最新資料');
+
+    cleanup();
+  });
+
+  it('MarketPriceExplorer 切換「當日 (1D)」應按需呼叫 GET /api/market/intraday 並支援 1m/5m 粒度切換', async () => {
+    const requestedUrls: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      requestedUrls.push(url);
+      const parsed = new URL(url, 'https://example.com');
+      const interval = parsed.searchParams.get('interval') ?? '5m';
+      return new Response(
+        JSON.stringify({
+          symbol: '0050',
+          assetName: '元大台灣50',
+          currency: 'TWD',
+          interval,
+          timezone: 'Asia/Taipei',
+          asOfDate: '2026-12-01',
+          latestPrice: interval === '1m' ? 199.5 : 199,
+          previousClose: 198,
+          changeAmount: 1,
+          changePercent: 0.51,
+          marketState: 'REGULAR',
+          source: 'Yahoo Finance',
+          points: [
+            { timestamp: 1700000000, timeLabel: '09:05', price: 198.5 },
+            { timestamp: 1700000300, timeLabel: '09:10', price: interval === '1m' ? 199.5 : 199 },
+          ],
+          cachedAt: '2026-12-01T01:10:00Z',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const { container, cleanup } = mountComponent(MarketPriceExplorer, {
+      initialSymbol: '0050',
+    });
+    await flushUi();
+
+    const btn1d = container.querySelector('[data-testid="quick-range-1d"]') as HTMLButtonElement;
+    expect(btn1d).not.toBeNull();
+    btn1d.click();
+    await flushUi(5);
+
+    expect(requestedUrls.some((u) => u.includes('/api/market/intraday?symbol=0050&interval=5m'))).toBe(true);
+    expect(container.querySelector('[data-testid="intraday-summary-cards"]')?.textContent).toContain('199');
+    expect(container.querySelector('[data-testid="intraday-chart-container"]')).not.toBeNull();
+
+    const btn1m = container.querySelector('[data-testid="intraday-interval-1m"]') as HTMLButtonElement;
+    btn1m.click();
+    await flushUi(5);
+    expect(requestedUrls.some((u) => u.includes('/api/market/intraday?symbol=0050&interval=1m'))).toBe(true);
+    expect(container.querySelector('[data-testid="intraday-summary-cards"]')?.textContent).toContain('199.5');
+
+    cleanup();
+  });
+
+  it('MarketPriceExplorer 選取本機僅 1 筆價格之追蹤標的時，應按需呼叫 POST /api/market/history 補齊歷史日線', async () => {
+    await investmentDb.trackedAssets.put({
+      symbol: '2317',
+      assetName: '鴻海',
+      assetType: 'tw_stock',
+      currency: 'TWD',
+      providerHint: 'auto',
+      lastSource: 'TWSE',
+      isPinned: true,
+      isActive: true,
+      lastFetchedDate: '2026-11-10',
+      lastError: null,
+      updatedAt: '2026-11-10T07:00:00Z',
+    });
+    await investmentDb.priceSnapshots.put({
+      symbol: '2317',
+      date: '2026-11-10',
+      price: 210,
+      currency: 'TWD',
+      source: 'TWSE',
+      updatedAt: 10,
+    });
+
+    const historyBodies: Array<{ symbols?: string[] }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/market/history')) {
+        historyBodies.push(JSON.parse(String(init?.body ?? '{}')));
+        return new Response(
+          JSON.stringify({
+            prices: [
+              { symbol: '2317', date: '2020-01-02', price: 90.5, currency: 'TWD', source: 'Yahoo Finance' },
+              { symbol: '2317', date: '2026-11-10', price: 210, currency: 'TWD', source: 'TWSE' },
+            ],
+            fx: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    const { container, cleanup } = mountComponent(MarketPriceExplorer, {
+      initialSymbol: '2317',
+    });
+    await flushUi(5);
+
+    expect(historyBodies.some((b) => b.symbols?.includes('2317'))).toBe(true);
+    const tableText = container.querySelector('[data-testid="single-price-table"]')?.textContent || '';
+    expect(tableText).toContain('2020-01-02');
+    expect(tableText).toContain('90.5');
+
+    cleanup();
+  });
+
+  it('InvestmentSettingsView 應移除手動輸入名稱與編輯改名按鈕，並於追蹤清單顯示 D1 500 檔額度與篩選框', async () => {
+    await investmentDb.trackedAssets.put({
+      symbol: '0050',
+      assetName: '元大台灣50',
+      assetType: 'tw_etf',
+      currency: 'TWD',
+      providerHint: 'auto',
+      lastSource: 'TWSE',
+      isPinned: true,
+      isActive: true,
+      backfillStatus: 'done',
+      historyBackfilledFrom: '2020-01-01',
+      lastFetchedDate: '2026-11-10',
+      lastError: null,
+      updatedAt: '2026-11-10T07:00:00Z',
+    });
+
+    const { container, cleanup } = mountComponent(InvestmentSettingsView);
+    await flushUi();
+
+    expect(container.querySelector('[data-testid="input-new-symbol-name"]')).toBeNull();
+    expect(container.querySelector('[data-testid="input-edit-symbol-name"]')).toBeNull();
+    expect(container.querySelector('[data-testid^="btn-edit-symbol-"]')).toBeNull();
+
+    const trackedSection = container.querySelector('[data-testid="tracked-assets-section"]')!;
+    expect(trackedSection.textContent).toContain('2 / 500 檔');
+    expect(trackedSection.textContent).toContain('0050 固定');
+    expect(trackedSection.textContent).toContain('已補齊（2020-01-01 起）');
+    expect(trackedSection.querySelector('[data-testid="input-search-tracked-assets"]')).not.toBeNull();
 
     cleanup();
   });
