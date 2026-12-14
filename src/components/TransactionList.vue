@@ -70,6 +70,9 @@ const isPriceHistoryOpen = ref(false);
 const priceHistoryMerchant = ref('');
 const priceHistoryProduct = ref('');
 
+// 當月統計卡片展開／收折狀態（預設收折）
+const isSummaryExpanded = ref(false);
+
 /**
  * 載入所有資料庫記錄與分類、支付方式清單
  */
@@ -474,24 +477,36 @@ function formatAmount(num: number): string {
         </button>
       </div>
 
-      <!-- 當月統計卡片 -->
-      <div class="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100 text-center">
-        <div class="p-2 bg-slate-50 rounded-xl">
-          <span class="block text-[11px] text-slate-400">當月支出</span>
-          <span class="text-sm font-extrabold text-rose-600">NT$ {{ formatAmount(totalExpense) }}</span>
-        </div>
-        <div class="p-2 bg-slate-50 rounded-xl">
-          <span class="block text-[11px] text-slate-400">當月收入</span>
-          <span class="text-sm font-extrabold text-emerald-600">NT$ {{ formatAmount(totalIncome) }}</span>
-        </div>
-        <div class="p-2 bg-slate-50 rounded-xl">
-          <span class="block text-[11px] text-slate-400">當月結餘</span>
-          <span
-            class="text-sm font-extrabold"
-            :class="monthBalance >= 0 ? 'text-teal-700' : 'text-rose-500'"
-          >
-            NT$ {{ formatAmount(monthBalance) }}
-          </span>
+      <!-- 當月統計卡片（預設收折） -->
+      <div class="pt-2 border-t border-slate-100">
+        <button
+          type="button"
+          class="flex w-full items-center justify-between rounded-xl px-2 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 transition-colors"
+          :aria-expanded="isSummaryExpanded"
+          @click="isSummaryExpanded = !isSummaryExpanded"
+        >
+          <span>當月收支摘要</span>
+          <span class="text-[11px] font-medium text-teal-700">{{ isSummaryExpanded ? '收合 ▴' : '展開 ▾' }}</span>
+        </button>
+
+        <div v-if="isSummaryExpanded" class="grid grid-cols-3 gap-2 pt-2 text-center">
+          <div class="p-2 bg-slate-50 rounded-xl">
+            <span class="block text-[11px] text-slate-400">當月支出</span>
+            <span class="text-sm font-extrabold text-rose-600">NT$ {{ formatAmount(totalExpense) }}</span>
+          </div>
+          <div class="p-2 bg-slate-50 rounded-xl">
+            <span class="block text-[11px] text-slate-400">當月收入</span>
+            <span class="text-sm font-extrabold text-emerald-600">NT$ {{ formatAmount(totalIncome) }}</span>
+          </div>
+          <div class="p-2 bg-slate-50 rounded-xl">
+            <span class="block text-[11px] text-slate-400">當月結餘</span>
+            <span
+              class="text-sm font-extrabold"
+              :class="monthBalance >= 0 ? 'text-teal-700' : 'text-rose-500'"
+            >
+              NT$ {{ formatAmount(monthBalance) }}
+            </span>
+          </div>
         </div>
       </div>
 
