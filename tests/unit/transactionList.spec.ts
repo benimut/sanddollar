@@ -465,6 +465,48 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
       });
     });
 
+    it('當月支出、當月收入、當月結餘統計卡片預設為收折，點擊切換按鈕可展開與收合', async () => {
+      const { container, cleanup } = mountComponent(TransactionList, {
+        initialMonth: '2026-11',
+      });
+
+      try {
+        await flushAsync(100);
+
+        const toggleBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes('當月收支摘要')
+        );
+        expect(toggleBtn, '應具備當月收支摘要展開切換按鈕').toBeDefined();
+        expect(toggleBtn?.getAttribute('aria-expanded')).toBe('false');
+
+        // 預設收折狀態下不應顯示當月支出、當月收入、當月結餘卡片
+        expect(container.textContent).not.toContain('當月支出');
+        expect(container.textContent).not.toContain('當月收入');
+        expect(container.textContent).not.toContain('當月結餘');
+
+        // 點擊展開後應顯示三張統計卡片與對應金額
+        toggleBtn!.click();
+        await flushAsync(50);
+
+        expect(toggleBtn?.getAttribute('aria-expanded')).toBe('true');
+        expect(container.textContent).toContain('當月支出');
+        expect(container.textContent).toContain('當月收入');
+        expect(container.textContent).toContain('當月結餘');
+        expect(container.textContent).toContain('700');
+
+        // 再次點擊應重新收合
+        toggleBtn!.click();
+        await flushAsync(50);
+
+        expect(toggleBtn?.getAttribute('aria-expanded')).toBe('false');
+        expect(container.textContent).not.toContain('當月支出');
+        expect(container.textContent).not.toContain('當月收入');
+        expect(container.textContent).not.toContain('當月結餘');
+      } finally {
+        cleanup();
+      }
+    });
+
     it('當明細包含多品項不同分類時，分類篩選時統計卡片之當月支出應為命中該分類品項之小計，而非整筆總額', async () => {
       const { container, cleanup } = mountComponent(TransactionList, {
         initialMonth: '2026-11',
@@ -472,6 +514,14 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
 
       try {
         await flushAsync(100);
+
+        // 先展開當月收支摘要卡片
+        const toggleBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes('當月收支摘要')
+        );
+        expect(toggleBtn, '應具備當月收支摘要展開切換按鈕').toBeDefined();
+        toggleBtn!.click();
+        await flushAsync(50);
 
         const categoryFilter = container.querySelector<HTMLSelectElement>('#filter-category');
         expect(categoryFilter, '應具備分類篩選下拉選單').not.toBeNull();
@@ -983,6 +1033,13 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
 
       try {
         await flushAsync(100);
+
+        const toggleBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes('當月收支摘要')
+        );
+        expect(toggleBtn, '應具備當月收支摘要展開切換按鈕').toBeDefined();
+        toggleBtn!.click();
+        await flushAsync(50);
 
         const pmFilter = container.querySelector<HTMLSelectElement>('#filter-payment-method');
         expect(pmFilter).not.toBeNull();
