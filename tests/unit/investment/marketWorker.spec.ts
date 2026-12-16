@@ -92,17 +92,18 @@ function createExternalMockFetch(options?: {
       const parsed = new URL(urlStr);
       const exCh = parsed.searchParams.get('ex_ch') ?? '';
       const sym = exCh.replace(/^(tse|otc)_|\.tw$/g, '').toUpperCase();
-      if (sym === '2330' || sym === '0050' || sym === '2317') {
-        const priceMap: Record<string, { n: string; z: string }> = {
-          '2330': { n: '台積電', z: '980.00' },
-          '0050': { n: '元大台灣50', z: '195.50' },
-          '2317': { n: '鴻海', z: '210.00' },
+      if (sym === '2330' || sym === '0050' || sym === '2317' || sym === 'T00') {
+        const priceMap: Record<string, { n: string; z: string; y: string; t: string }> = {
+          '2330': { n: '台積電', z: '980.00', y: '970.00', t: '11:38:25' },
+          '0050': { n: '元大台灣50', z: '195.50', y: '193.00', t: '11:38:25' },
+          '2317': { n: '鴻海', z: '210.00', y: '208.00', t: '11:38:25' },
+          T00: { n: '發行量加權股價指數', z: '23150.25', y: '23000.00', t: '11:38:25' },
         };
         const hit = priceMap[sym];
         return new Response(
           JSON.stringify({
             rtcode: '0000',
-            msgArray: [{ c: sym, n: hit.n, z: hit.z, d: '20261201' }],
+            msgArray: [{ c: sym, n: hit.n, z: hit.z, y: hit.y, d: '20261201', t: hit.t }],
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
@@ -220,6 +221,7 @@ function createExternalMockFetch(options?: {
 
       // 盤中 1D 分時
       if (range === '1d' && (interval === '1m' || interval === '5m')) {
+        const isTwAsset = rawChartSym.includes('.TW') || baseSym === '^TWII';
         return new Response(
           JSON.stringify({
             chart: {
@@ -227,19 +229,27 @@ function createExternalMockFetch(options?: {
                 {
                   meta: {
                     symbol: rawChartSym,
-                    currency: rawChartSym.includes('.TW') ? 'TWD' : 'USD',
-                    shortName: baseSym === '2330' ? '台積電' : `${baseSym} Corp`,
-                    exchangeTimezoneName: rawChartSym.includes('.TW')
-                      ? 'Asia/Taipei'
-                      : 'America/New_York',
+                    currency: isTwAsset ? 'TWD' : 'USD',
+                    shortName:
+                      baseSym === '2330'
+                        ? '台積電'
+                        : baseSym === '^TWII'
+                          ? '發行量加權股價指數'
+                          : `${baseSym} Corp`,
+                    exchangeTimezoneName: isTwAsset ? 'Asia/Taipei' : 'America/New_York',
                     marketState: 'REGULAR',
-                    regularMarketPrice: 992,
-                    chartPreviousClose: 980,
+                    regularMarketPrice: baseSym === '^TWII' ? 23120 : 992,
+                    chartPreviousClose: baseSym === '^TWII' ? 23000 : 980,
                     regularMarketTime: 1764552600, // 2025/2026 valid unix
                   },
                   timestamp: [1764550800, 1764551100, 1764551400],
                   indicators: {
-                    quote: [{ close: [984, 988, 992] }],
+                    quote: [
+                      {
+                        close:
+                          baseSym === '^TWII' ? [23050, 23090, 23120] : [984, 988, 992],
+                      },
+                    ],
                   },
                 },
               ],
@@ -535,7 +545,7 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       expect(s0002Evicted?.evicted_by_lru).toBe(true);
     });
 
-    it('使用者手動 PATCH 停用追蹤之標的（evicted_by_lru = false），再次查詢 quotes 時不得自動復活', async () => {
+    it('PATCH /api/market/tracked/:symbol 一律回傳 405 防止舊版誤用；且 D1 非 LRU 停用標的不得被 quotes 自動復活', async () => {
       const db = trackDb();
       const { fetcher } = createExternalMockFetch();
       const env: MarketEnv = { MARKET_DB: db };
@@ -555,7 +565,7 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
         { fetcher, today: '2026-12-01', nowIso: '2026-12-01T01:00:00.000Z' },
       );
 
-      // 手動 PATCH 停用
+      // 舊版 PWA 若呼叫 PATCH /api/market/tracked/:symbol 應一律被 405 拒絕
       const patchRes = await handleMarketRequest(
         new Request('https://example.com/api/market/tracked/AAPL', {
           method: 'PATCH',
@@ -565,9 +575,13 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
         env,
         new URL('https://example.com/api/market/tracked/AAPL'),
       );
-      expect(patchRes.status).toBe(200);
+      expect(patchRes.status).toBe(405);
 
       const store = createD1MarketStore(db);
+      await store.patchTrackedAsset('AAPL', {
+        is_active: false,
+        updated_at: '2026-12-01T02:00:00.000Z',
+      });
       const afterPatch = (await store.getTrackedAssets({ symbols: ['AAPL'] }))[0];
       expect(afterPatch?.is_active).toBe(false);
       expect(afterPatch?.evicted_by_lru).toBe(false);
@@ -735,6 +749,8 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       const body1 = (await res1.json()) as {
         symbol: string;
         interval: string;
+        asOfTime?: string;
+        source: string;
         latestPrice: number;
         previousClose: number;
         changeAmount: number;
@@ -743,10 +759,13 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       };
       expect(body1.symbol).toBe('2330');
       expect(body1.interval).toBe('5m');
-      expect(body1.latestPrice).toBe(992);
-      expect(body1.previousClose).toBe(980);
-      expect(body1.changeAmount).toBe(12);
-      expect(body1.points).toHaveLength(3);
+      expect(body1.source).toBe('TWSE + Yahoo Finance');
+      expect(body1.asOfTime).toBe('11:38');
+      expect(body1.latestPrice).toBe(980);
+      expect(body1.previousClose).toBe(970);
+      expect(body1.changeAmount).toBe(10);
+      expect(body1.points.length).toBeGreaterThanOrEqual(3);
+      expect(body1.points[body1.points.length - 1]?.price).toBe(980);
 
       // 驗證 0 次 D1 讀寫、0 次 KV 讀寫
       expect(db.readCount).toBe(0);
@@ -767,6 +786,32 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       expect(externalCalls.length).toBe(extAfterFirst);
       expect(db.readCount).toBe(0);
       expect(db.writeCount).toBe(0);
+
+      // 台灣加權指數 TWII 亦應優先整合 TWSE MIS (tse_t00.tw) 即時點數並標示時間到分
+      const twiiUrl = 'https://example.com/api/market/intraday?symbol=TWII&interval=5m';
+      const twiiRes = await handleMarketRequest(
+        new Request(twiiUrl, { method: 'GET' }),
+        env,
+        new URL(twiiUrl),
+        { fetcher, edgeCache: cache, today: '2026-12-01', nowIso: '2026-12-01T02:00:00.000Z' },
+      );
+      expect(twiiRes.status).toBe(200);
+      const twiiBody = (await twiiRes.json()) as {
+        symbol: string;
+        currency: string;
+        asOfTime?: string;
+        source: string;
+        latestPrice: number;
+        previousClose: number;
+        changeAmount: number;
+      };
+      expect(twiiBody.symbol).toBe('TWII');
+      expect(twiiBody.currency).toBe('TWD');
+      expect(twiiBody.source).toBe('TWSE + Yahoo Finance');
+      expect(twiiBody.asOfTime).toBe('11:38');
+      expect(twiiBody.latestPrice).toBe(23150.25);
+      expect(twiiBody.previousClose).toBe(23000);
+      expect(twiiBody.changeAmount).toBe(150.25);
 
       // 非法參數回傳 400 / 405
       const badSymRes = await handleMarketRequest(
@@ -998,7 +1043,7 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       );
       expect(postTracked.status).toBe(405);
 
-      // 2. PATCH 非法路徑 -> 400
+      // 2. PATCH /api/market/tracked/* 已徹底停用 -> 405
       const badPatch = await handleMarketRequest(
         new Request('https://example.com/api/market/tracked/2330,eq.1', {
           method: 'PATCH',
@@ -1008,7 +1053,7 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
         env,
         new URL('https://example.com/api/market/tracked/2330,eq.1'),
       );
-      expect(badPatch.status).toBe(400);
+      expect(badPatch.status).toBe(405);
 
       // 3. /api/market/quotes 超過 32 KB -> 413
       const bigPayload = JSON.stringify({ assets: [], currencies: [], pad: 'A'.repeat(35000) });
@@ -1146,6 +1191,94 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
         { symbol: '9901', date: '2023-09-01', actionKind: 'split', ratioNumerator: 4, ratioDenominator: 1 },
         { symbol: '9901', date: '2024-09-01', actionKind: 'reverse_split', ratioNumerator: 1, ratioDenominator: 5 },
       ]);
+    });
+  });
+
+  describe('6. 大盤指數與 0050 固定追蹤（0003 Migration、防解除 pin、亞/美股分時區 Cron）', () => {
+    it('0003_seed_market_indices.sql 植入 0050 與 7 檔大盤指數為 is_pinned = 1，且 0050 成分股同步不得解除指數 pin', async () => {
+      const db = trackDb({ seed0050: true, seedIndices: true });
+      const store = createD1MarketStore(db);
+
+      const expectedIndices = ['TWII', 'DJI', 'GSPC', 'IXIC', 'SOX', 'N225', 'KS11'];
+      const seededRows = await store.getTrackedAssets({
+        symbols: ['0050', ...expectedIndices],
+      });
+      expect(seededRows).toHaveLength(8);
+      for (const row of seededRows) {
+        expect(row.is_pinned).toBe(true);
+        expect(row.is_active).toBe(true);
+      }
+
+      // 模擬週一 0050 成分股同步（僅含 2330、2317）：大盤指數仍須維持 is_pinned = true
+      await store.syncPinned0050Constituents(
+        [
+          { symbol: '2330', assetName: '台積電', assetType: 'tw_stock', currency: 'TWD' },
+          { symbol: '2317', assetName: '鴻海', assetType: 'tw_stock', currency: 'TWD' },
+        ],
+        '2026-12-07T01:00:00.000Z',
+      );
+
+      const afterSyncRows = await store.getTrackedAssets({ symbols: expectedIndices });
+      expect(afterSyncRows).toHaveLength(7);
+      for (const row of afterSyncRows) {
+        expect(row.asset_type).toBe('index');
+        expect(row.is_pinned).toBe(true);
+        expect(row.is_active).toBe(true);
+      }
+    });
+
+    it('Cron 依亞洲場與美股場分流更新 7 檔大盤指數日收盤', async () => {
+      const db = trackDb({ seed0050: true, seedIndices: true });
+      const kv = createMockKvNamespace();
+      const { fetcher, externalCalls } = createExternalMockFetch();
+      const store = createD1MarketStore(db);
+
+      // 亞洲場 Cron（0 7 * * 1-5）：應更新 TWII、N225、KS11，不打美股指數
+      await runMarketCronSync(
+        '0 7 * * 1-5',
+        { MARKET_DB: db, MARKET_KV: kv },
+        { fetcher, today: '2026-12-01', nowIso: '2026-12-01T07:00:00.000Z' },
+      );
+
+      const twiiPrices = await store.getDailyPrices({
+        symbols: ['TWII'],
+        startDate: '2026-12-01',
+        endDate: '2026-12-01',
+      });
+      const n225Prices = await store.getDailyPrices({
+        symbols: ['N225'],
+        startDate: '2026-12-01',
+        endDate: '2026-12-01',
+      });
+      const ks11Prices = await store.getDailyPrices({
+        symbols: ['KS11'],
+        startDate: '2026-12-01',
+        endDate: '2026-12-01',
+      });
+      expect(twiiPrices).toHaveLength(1);
+      expect(n225Prices).toHaveLength(1);
+      expect(ks11Prices).toHaveLength(1);
+
+      const asiaUrls = externalCalls.map((c) => c.url).join('\n');
+      expect(asiaUrls).toContain('%5EN225');
+      expect(asiaUrls).toContain('%5EKS11');
+      expect(asiaUrls).not.toContain('%5EDJI');
+
+      // 美股場 Cron（30 22 * * 1-5）：應更新 DJI、GSPC、IXIC、SOX
+      await runMarketCronSync(
+        '30 22 * * 1-5',
+        { MARKET_DB: db, MARKET_KV: kv },
+        { fetcher, today: '2026-12-01', nowIso: '2026-12-01T22:30:00.000Z' },
+      );
+
+      for (const usIdx of ['DJI', 'GSPC', 'IXIC', 'SOX']) {
+        const prices = await store.getDailyPrices({
+          symbols: [usIdx],
+          startDate: '2026-12-01',
+          endDate: '2026-12-01',
+        });
+        expect(prices).toHaveLength(1);
+      }
     });
   });
 });

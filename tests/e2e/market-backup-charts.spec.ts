@@ -183,7 +183,8 @@ test.describe('市場行情備份與圖表表格 E2E 驗收', () => {
 
     await page.getByTestId('market-mode-multi').click();
     await expect(page.getByTestId('btn-apply-preferred-targets')).toHaveCount(0);
-    await page.getByTestId('multi-target-chip-0050').click();
+    await page.getByTestId('multi-quick-chips').getByRole('button', { name: /0050/ }).click();
+    await expect(page.getByTestId('multi-target-chip-0050')).toBeVisible();
     await expect(page.getByTestId('multi-price-table')).toContainText('0050');
     expect(backupCalls).toBe(backupBeforeChart);
   });

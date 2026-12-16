@@ -49,7 +49,6 @@ import {
 import {
   checkAndSyncMarketBackup,
   fetchTrackedAssets,
-  updateTrackedAsset,
   type TrackedAssetItem,
 } from '@/investment/utils/marketApi';
 import InvestmentImportWizardModal from './InvestmentImportWizardModal.vue';
@@ -123,7 +122,6 @@ const isSyncingBackup = ref(false);
 const trackedAssets = ref<TrackedAssetItem[]>([]);
 const isLoadingTracked = ref(false);
 const trackedErrorMessage = ref('');
-const trackedUpdatingSymbol = ref<string | null>(null);
 
 /** 依代號或名稱即時篩選公開行情追蹤清單 */
 const filteredTrackedAssets = computed<TrackedAssetItem[]>(() => {
@@ -141,27 +139,32 @@ const activeTrackedCount = computed(
   () => trackedAssets.value.filter((item) => item.isActive).length,
 );
 
-/** 取得歷史價格回補狀態之顯示標籤與樣式 */
-function getBackfillStatusBadge(item: TrackedAssetItem): {
+/** 取得追蹤標的合併狀態標籤與樣式（待補齊 / 排程中 / 失敗 / 已移除） */
+function getTrackedStatusBadge(item: TrackedAssetItem): {
   label: string;
   classes: string;
 } {
-  if (item.backfillStatus === 'done') {
-    const fromLabel = item.historyBackfilledFrom ? `（${item.historyBackfilledFrom} 起）` : '';
+  if (!item.isActive) {
     return {
-      label: `已補齊${fromLabel}`,
-      classes: 'bg-emerald-100 text-emerald-700',
+      label: '已移除',
+      classes: 'border border-slate-200 bg-slate-100 text-slate-500',
     };
   }
   if (item.backfillStatus === 'failed') {
     return {
-      label: '回補失敗',
-      classes: 'bg-rose-100 text-rose-700',
+      label: '失敗',
+      classes: 'border border-rose-200 bg-rose-50 text-rose-700',
+    };
+  }
+  if (item.backfillStatus === 'done') {
+    return {
+      label: '排程中',
+      classes: 'border border-emerald-200 bg-emerald-50 text-emerald-700',
     };
   }
   return {
-    label: '排程回補中',
-    classes: 'bg-amber-100 text-amber-800',
+    label: '待補齊',
+    classes: 'border border-amber-200 bg-amber-50 text-amber-800',
   };
 }
 
@@ -297,6 +300,8 @@ function getTrackedAssetTypeLabel(assetType: string): string {
       return '債券';
     case 'crypto':
       return '加密貨幣';
+    case 'index':
+      return '大盤指數';
     default:
       return assetType || '投資標的';
   }
@@ -350,39 +355,6 @@ async function handleManualBackupSync(): Promise<void> {
   } finally {
     isSyncingBackup.value = false;
   }
-}
-
-/** 共用更新追蹤清單設定 helper（切換 isActive 或 providerHint） */
-async function patchTrackedItem(
-  symbol: string,
-  patch: { isActive?: boolean; providerHint?: 'auto' | 'manual_only' },
-): Promise<void> {
-  if (trackedUpdatingSymbol.value) return;
-  trackedUpdatingSymbol.value = symbol;
-  trackedErrorMessage.value = '';
-  try {
-    const res = await updateTrackedAsset(symbol, patch);
-    if (!res.ok || !res.item) {
-      trackedErrorMessage.value = res.message || `更新追蹤標的「${symbol}」設定失敗`;
-      return;
-    }
-    trackedAssets.value = trackedAssets.value.map((entry) =>
-      entry.symbol === symbol ? res.item! : entry,
-    );
-  } finally {
-    trackedUpdatingSymbol.value = null;
-  }
-}
-
-/** 切換單一標的自動排程啟用／停用狀態 */
-function handleToggleTrackedActive(item: TrackedAssetItem): void {
-  void patchTrackedItem(item.symbol, { isActive: !item.isActive });
-}
-
-/** 切換單一標的抓取模式（auto ↔ manual_only） */
-function handleToggleTrackedProvider(item: TrackedAssetItem): void {
-  const nextHint = item.providerHint === 'manual_only' ? 'auto' : 'manual_only';
-  void patchTrackedItem(item.symbol, { providerHint: nextHint });
 }
 
 /** 開啟或收合新增帳戶表單 */
@@ -1171,7 +1143,7 @@ onMounted(async () => {
         <div>
           <h2 class="text-sm font-bold text-slate-800">公開行情追蹤清單（Cloudflare D1 500 檔排程用）</h2>
           <p class="text-[11px] text-slate-500">
-            固定追蹤 0050 及 50 檔成分股，結合使用者持倉採 LRU 總上限 500 檔（目前啟用 {{ activeTrackedCount }} / 500 檔）
+            固定追蹤 0050 及成分股、主要大盤指數，結合使用者持倉採 LRU 總上限 500 檔（目前啟用 {{ activeTrackedCount }} / 500 檔）
           </p>
         </div>
         <button
@@ -1229,7 +1201,7 @@ onMounted(async () => {
           v-for="item in filteredTrackedAssets"
           :key="item.symbol"
           :data-testid="`tracked-asset-${item.symbol}`"
-          class="p-3 space-y-2"
+          class="p-3 space-y-1"
         >
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0 space-y-0.5">
@@ -1240,18 +1212,6 @@ onMounted(async () => {
                 </span>
                 <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
                   {{ getTrackedAssetTypeLabel(item.assetType) }}
-                </span>
-                <span
-                  v-if="item.isPinned"
-                  class="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700"
-                >
-                  0050 固定
-                </span>
-                <span
-                  class="rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                  :class="getBackfillStatusBadge(item).classes"
-                >
-                  {{ getBackfillStatusBadge(item).label }}
                 </span>
               </div>
               <div class="text-[11px] text-slate-500 space-x-2">
@@ -1266,46 +1226,12 @@ onMounted(async () => {
               </p>
             </div>
 
-            <div class="flex flex-col items-end gap-1 shrink-0">
-              <span
-                class="rounded-full px-2 py-0.5 text-[10px] font-bold"
-                :class="
-                  item.isActive
-                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                    : 'bg-slate-100 text-slate-500 border border-slate-200'
-                "
-              >
-                {{ item.isActive ? '排程啟用中' : '已暫停' }}
-              </span>
-              <span class="text-[10px] text-slate-400">
-                {{ item.providerHint === 'manual_only' ? '僅手動模式' : '自動來源' }}
-              </span>
-            </div>
-          </div>
-
-          <div class="flex flex-wrap justify-end gap-1.5 pt-1">
-            <button
-              type="button"
-              :disabled="trackedUpdatingSymbol === item.symbol"
-              class="rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors disabled:opacity-50"
-              :class="
-                item.isActive
-                  ? 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
-                  : 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-              "
-              @click="handleToggleTrackedActive(item)"
+            <span
+              class="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold"
+              :class="getTrackedStatusBadge(item).classes"
             >
-              {{ item.isActive ? '停用追蹤' : '啟用追蹤' }}
-            </button>
-
-            <button
-              type="button"
-              :disabled="trackedUpdatingSymbol === item.symbol"
-              class="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-              @click="handleToggleTrackedProvider(item)"
-            >
-              {{ item.providerHint === 'manual_only' ? '切換為自動' : '切換為手動' }}
-            </button>
+              {{ getTrackedStatusBadge(item).label }}
+            </span>
           </div>
         </li>
       </ul>

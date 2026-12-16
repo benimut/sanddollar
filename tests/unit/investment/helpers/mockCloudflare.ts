@@ -39,6 +39,10 @@ const MIGRATION_0002_PATH = path.resolve(
   process.cwd(),
   'migrations/0002_seed_0050_constituents.sql',
 );
+const MIGRATION_0003_PATH = path.resolve(
+  process.cwd(),
+  'migrations/0003_seed_market_indices.sql',
+);
 
 /** 將傳入 D1 bind 的型別轉換為 node:sqlite 支援之原始型別 */
 function normalizeSqliteBindValue(val: unknown): SqlitePrimitive {
@@ -58,6 +62,8 @@ function isReadQuery(sql: string): boolean {
 export interface CreateMockD1Options {
   /** 是否一併套用 0002_seed_0050_constituents.sql（51 檔 pinned 成分股），預設 false */
   seed0050?: boolean;
+  /** 是否一併套用 0003_seed_market_indices.sql（台美日韓 7 檔大盤指數 + 0050），預設 false */
+  seedIndices?: boolean;
   /** 若設定此錯誤，任何查詢或批次寫入皆會拋出該錯誤（模擬 D1 服務異常） */
   failWithError?: Error | null;
 }
@@ -98,6 +104,11 @@ export function createMockD1Database(options?: CreateMockD1Options): MockD1Datab
   if (options?.seed0050) {
     const seedSql = fs.readFileSync(MIGRATION_0002_PATH, 'utf-8');
     sqlite.exec(seedSql);
+  }
+
+  if (options?.seedIndices) {
+    const indicesSql = fs.readFileSync(MIGRATION_0003_PATH, 'utf-8');
+    sqlite.exec(indicesSql);
   }
 
   let injectedError: Error | null = options?.failWithError ?? null;
