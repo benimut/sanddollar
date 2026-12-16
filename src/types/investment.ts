@@ -21,6 +21,7 @@ export type InvestmentAssetType =
   | 'fund'
   | 'bond'
   | 'crypto'
+  | 'index'
   | 'other'
   | (string & {});
 
@@ -801,6 +802,7 @@ export interface MarketIntradayResponseDto {
   interval: '1m' | '5m';
   timezone: string;
   asOfDate: string;
+  asOfTime?: string;
   latestPrice: number;
   previousClose: number | null;
   changeAmount: number | null;

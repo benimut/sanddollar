@@ -996,7 +996,7 @@ onUnmounted(() => {
                   {{ formatPrice(intradayData.latestPrice) }}
                 </div>
                 <div class="text-[10px] text-slate-400 tabular-nums">
-                  {{ intradayData.asOfDate }} · {{ intradayData.currency }}
+                  {{ intradayData.asOfDate }}{{ intradayData.asOfTime ? ` ${intradayData.asOfTime}` : '' }} · {{ intradayData.currency }}
                 </div>
               </div>
               <div class="rounded-xl bg-slate-50 p-2.5">

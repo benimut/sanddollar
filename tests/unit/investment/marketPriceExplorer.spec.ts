@@ -467,12 +467,13 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
           interval,
           timezone: 'Asia/Taipei',
           asOfDate: '2026-12-01',
+          asOfTime: '11:38',
           latestPrice: interval === '1m' ? 199.5 : 199,
           previousClose: 198,
           changeAmount: 1,
           changePercent: 0.51,
           marketState: 'REGULAR',
-          source: 'Yahoo Finance',
+          source: 'TWSE + Yahoo Finance',
           points: [
             { timestamp: 1700000000, timeLabel: '09:05', price: 198.5 },
             { timestamp: 1700000300, timeLabel: '09:10', price: interval === '1m' ? 199.5 : 199 },
@@ -494,7 +495,9 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     await flushUi(5);
 
     expect(requestedUrls.some((u) => u.includes('/api/market/intraday?symbol=0050&interval=5m'))).toBe(true);
-    expect(container.querySelector('[data-testid="intraday-summary-cards"]')?.textContent).toContain('199');
+    const summaryText = container.querySelector('[data-testid="intraday-summary-cards"]')?.textContent || '';
+    expect(summaryText).toContain('199');
+    expect(summaryText).toContain('2026-12-01 11:38');
     expect(container.querySelector('[data-testid="intraday-chart-container"]')).not.toBeNull();
 
     const btn1m = container.querySelector('[data-testid="intraday-interval-1m"]') as HTMLButtonElement;
@@ -561,7 +564,7 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     cleanup();
   });
 
-  it('InvestmentSettingsView 應移除手動輸入名稱與編輯改名按鈕，並於追蹤清單顯示 D1 500 檔額度與篩選框', async () => {
+  it('InvestmentSettingsView 應移除手動輸入名稱與編輯改名按鈕，追蹤清單移除 0050 固定與手動停用/切換按鈕並合併狀態為待補齊/排程中/失敗/已移除', async () => {
     await investmentDb.trackedAssets.put({
       symbol: '0050',
       assetName: '元大台灣50',
@@ -577,6 +580,20 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
       lastError: null,
       updatedAt: '2026-11-10T07:00:00Z',
     });
+    await investmentDb.trackedAssets.put({
+      symbol: 'TWII',
+      assetName: '台灣加權指數',
+      assetType: 'index',
+      currency: 'TWD',
+      providerHint: 'auto',
+      lastSource: 'TWSE',
+      isPinned: true,
+      isActive: true,
+      backfillStatus: 'pending',
+      lastFetchedDate: '2026-11-10',
+      lastError: null,
+      updatedAt: '2026-11-10T07:00:00Z',
+    });
 
     const { container, cleanup } = mountComponent(InvestmentSettingsView);
     await flushUi();
@@ -586,9 +603,13 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     expect(container.querySelector('[data-testid^="btn-edit-symbol-"]')).toBeNull();
 
     const trackedSection = container.querySelector('[data-testid="tracked-assets-section"]')!;
-    expect(trackedSection.textContent).toContain('2 / 500 檔');
-    expect(trackedSection.textContent).toContain('0050 固定');
-    expect(trackedSection.textContent).toContain('已補齊（2020-01-01 起）');
+    expect(trackedSection.textContent).toContain('3 / 500 檔');
+    expect(trackedSection.textContent).not.toContain('0050 固定');
+    expect(trackedSection.textContent).not.toContain('停用追蹤');
+    expect(trackedSection.textContent).not.toContain('切換為手動');
+    expect(trackedSection.textContent).toContain('排程中');
+    expect(trackedSection.textContent).toContain('待補齊');
+    expect(trackedSection.textContent).toContain('大盤指數');
     expect(trackedSection.querySelector('[data-testid="input-search-tracked-assets"]')).not.toBeNull();
 
     cleanup();

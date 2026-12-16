@@ -42,8 +42,10 @@ import {
   fetchMarketSplits,
   fetchTwMarketBatchQuotes,
   fetchTwSymbolDirectory,
+  getMarketIndexConfig,
   getTaipeiToday,
   inferTwAssetType,
+  isKnownMarketIndexSymbol,
   type IntradayInterval,
   type MarketAssetType,
   type MarketQuoteResult,
@@ -75,10 +77,8 @@ const VALID_ASSET_TYPES = new Set<MarketAssetType>([
   'us_stock',
   'us_etf',
   'fund',
+  'index',
 ]);
-
-/** PATCH /api/market/tracked/:symbol 僅允許的 providerHint 值 */
-const ALLOWED_PATCH_PROVIDER_HINTS = new Set(['auto', 'manual_only']);
 
 /** 前端傳入 /api/market/quotes 之單一持倉輸入 */
 interface QuoteAssetInput {
@@ -735,7 +735,8 @@ async function handleMarketHistory(
 }
 
 /**
- * 處理 /api/market/tracked 與 /api/market/tracked/:symbol。
+ * 處理 /api/market/tracked（唯讀查詢）：
+ * 停用、淘汰與復活完全由後端 LRU 500 機制自動管理，不開放前端手動停用、切換手動或新增。
  */
 async function handleMarketTracked(
   request: Request,
@@ -744,73 +745,24 @@ async function handleMarketTracked(
 ): Promise<Response> {
   const pathname = url.pathname.replace(/\/+$/, '');
 
-  // 路徑 1：/api/market/tracked（僅支援 GET，嚴禁 POST 手動新增觀察代碼）
+  // 路徑 1：/api/market/tracked（僅支援 GET）
   if (pathname === '/api/market/tracked') {
     if (request.method === 'GET') {
       const rows = await store.getTrackedAssets();
       return jsonResponse({ items: rows.map(toTrackedAssetDto) }, 200);
     }
     return jsonResponse(
-      { error: '不允許手動新增追蹤標的，追蹤清單由 0050 成分股與持倉自動登記。' },
+      { error: '追蹤清單為唯讀查詢，由 0050 成分股、主要大盤指數與 LRU 500 機制自動管理。' },
       405
     );
   }
 
-  // 路徑 2：/api/market/tracked/:symbol（僅支援 PATCH）
-  const prefix = '/api/market/tracked/';
-  if (pathname.startsWith(prefix)) {
-    if (request.method !== 'PATCH') {
-      return jsonResponse({ error: '僅支援 PATCH 更新追蹤設定' }, 405);
-    }
-
-    const rawSymbol = pathname.slice(prefix.length);
-    let symbol = '';
-    try {
-      symbol = decodeURIComponent(rawSymbol).trim();
-    } catch {
-      return jsonResponse({ error: '無效的標的代碼格式' }, 400);
-    }
-    if (!symbol || symbol.includes('/') || !isValidMarketSymbol(symbol)) {
-      return jsonResponse({ error: '無效的標的代碼格式' }, 400);
-    }
-
-    const parsed = await parseJsonObjectBody(request);
-    if (!parsed.ok) return parsed.response;
-
-    const patchPayload: Partial<Pick<MarketTrackedAssetRow, 'is_active' | 'provider_hint'>> = {};
-
-    if ('isActive' in parsed.body) {
-      if (typeof parsed.body.isActive !== 'boolean') {
-        return jsonResponse({ error: 'isActive 必須為布林值' }, 400);
-      }
-      patchPayload.is_active = parsed.body.isActive;
-    }
-
-    if ('providerHint' in parsed.body) {
-      const hint =
-        typeof parsed.body.providerHint === 'string' ? parsed.body.providerHint.trim() : '';
-      if (!ALLOWED_PATCH_PROVIDER_HINTS.has(hint)) {
-        return jsonResponse(
-          { error: 'providerHint 僅允許設定為 "auto" 或 "manual_only"' },
-          400
-        );
-      }
-      patchPayload.provider_hint = hint;
-    }
-
-    if (Object.keys(patchPayload).length === 0) {
-      return jsonResponse(
-        { error: '請提供至少一個合法更新欄位（isActive 或 providerHint）' },
-        400
-      );
-    }
-
-    const updated = await store.patchTrackedAsset(symbol, patchPayload);
-    if (!updated) {
-      return jsonResponse({ error: `找不到追蹤標的：${symbol}` }, 404);
-    }
-
-    return jsonResponse({ item: toTrackedAssetDto(updated) }, 200);
+  // 路徑 2：/api/market/tracked/:symbol（已停用 PATCH 修改，一律回傳 405 防止舊版前端誤用）
+  if (pathname.startsWith('/api/market/tracked/')) {
+    return jsonResponse(
+      { error: '已停用追蹤標的狀態手動修改，請由系統 LRU 機制自動管理。' },
+      405
+    );
   }
 
   return jsonResponse({ error: '找不到對應的追蹤清單 API 路徑' }, 404);
@@ -1162,7 +1114,11 @@ async function handleMarketIntraday(
 
   const inferredType =
     assetType ??
-    (/^\d{4,6}[A-Z]?$/i.test(rawSymbol) ? inferTwAssetType(rawSymbol) : 'us_stock');
+    (isKnownMarketIndexSymbol(rawSymbol)
+      ? 'index'
+      : /^\d{4,6}[A-Z]?$/i.test(rawSymbol)
+        ? inferTwAssetType(rawSymbol)
+        : 'us_stock');
 
   const edgeCache = getEdgeCache(deps);
   const cacheKeyUrl = `https://market-cache.internal/api/market/intraday/v1?symbol=${encodeURIComponent(
@@ -1198,6 +1154,7 @@ async function handleMarketIntraday(
     interval: intradayRes.interval,
     timezone: intradayRes.timezone,
     asOfDate: intradayRes.asOfDate,
+    asOfTime: intradayRes.asOfTime,
     latestPrice: intradayRes.latestPrice,
     previousClose: intradayRes.previousClose,
     changeAmount: intradayRes.changeAmount,
@@ -1628,13 +1585,18 @@ export async function runMarketCronSync(
 
     let targetAssets = activeAutoAssets.filter((row) => {
       if (isTwCron) {
-        return row.asset_type === 'tw_stock' || row.asset_type === 'tw_etf';
+        return (
+          row.asset_type === 'tw_stock' ||
+          row.asset_type === 'tw_etf' ||
+          (row.asset_type === 'index' && getMarketIndexConfig(row.symbol)?.region !== 'us')
+        );
       }
       if (isUsFundCron) {
         return (
           row.asset_type === 'us_stock' ||
           row.asset_type === 'us_etf' ||
-          row.asset_type === 'fund'
+          row.asset_type === 'fund' ||
+          (row.asset_type === 'index' && getMarketIndexConfig(row.symbol)?.region === 'us')
         );
       }
       return true;
@@ -1716,7 +1678,11 @@ export async function runMarketCronSync(
       }
 
       if (!quoteRes) {
-        if (fallbackCount >= MAX_CRON_SINGLE_FALLBACKS && !isUsFundCron) {
+        if (
+          asset.asset_type !== 'index' &&
+          fallbackCount >= MAX_CRON_SINGLE_FALLBACKS &&
+          !isUsFundCron
+        ) {
           continue;
         }
         fallbackCount += 1;

@@ -86,6 +86,7 @@ const ASSET_TYPE_BADGE_LABELS: Record<string, string> = {
   fund: '基金',
   bond: '債券',
   crypto: '加密貨幣',
+  index: '指數',
   other: '其他',
 };
 
