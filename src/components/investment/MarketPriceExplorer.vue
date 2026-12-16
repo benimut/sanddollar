@@ -42,7 +42,11 @@ import {
   fetchMarketHistory,
   fetchMarketIntraday,
 } from '@/investment/utils/marketApi';
+import SymbolSearchInput, {
+  type SymbolSearchSelectPayload,
+} from './SymbolSearchInput.vue';
 import type {
+  InvestmentAssetType,
   InvestmentEvent,
   MarketFxSnapshot,
   MarketIntradayResponseDto,
@@ -151,44 +155,52 @@ const targetMap = computed(() => {
   return map;
 });
 
-/** 單一標的清單（不依常用標的排序，依類型與代號自然排序） */
-const singleTargets = computed<SelectableMarketTarget[]>(() => {
-  return [...selectableTargets.value].sort((a, b) => {
-    if (a.kind !== b.kind) {
-      return a.kind === 'asset' ? -1 : 1;
+const trackedTypeMap = computed(() => {
+  const map = new Map<string, InvestmentAssetType>();
+  for (const t of trackedAssets.value) {
+    if (t.symbol && t.assetType) {
+      map.set(t.symbol.trim().toUpperCase(), t.assetType);
     }
-    return a.symbol.localeCompare(b.symbol);
-  });
+  }
+  return map;
 });
 
-/** 單一標的檢索過濾後清單（保留已選項目以免下拉值消失，不依常用標的排序） */
-const filteredSingleTargets = computed<SelectableMarketTarget[]>(() => {
-  const q = singleSearchQuery.value.trim().toLowerCase();
-  if (!q) return singleTargets.value;
-  return singleTargets.value.filter(
-    (t) =>
-      t.key === singleSelectedKey.value ||
-      t.symbol.toLowerCase().includes(q) ||
-      (t.name ?? '').toLowerCase().includes(q),
-  );
+/** 傳入 SymbolSearchInput 之本機候選清單（含本機追蹤標的與匯率） */
+const searchLocalSymbols = computed<
+  Array<{ symbol: string; assetName?: string; assetType?: InvestmentAssetType }>
+>(() => {
+  return selectableTargets.value.map((t) => ({
+    symbol: t.key,
+    assetName: t.kind === 'fx' ? t.name || `${t.symbol} 匯率` : t.name || t.symbol,
+    assetType:
+      t.kind === 'fx'
+        ? 'other'
+        : trackedTypeMap.value.get(t.symbol.toUpperCase()),
+  }));
 });
 
-/** 多標的標籤列預設只顯示常用偏好標的與目前已選入比較之標的 */
+/** 傳入 SymbolSearchInput 之快捷常用標的晶片 */
+const quickChipTargets = computed(() =>
+  preferredSymbols.value.map((sym) => ({ symbol: sym, isPreferred: true })),
+);
+
+/** 多標的標籤列：僅顯示目前已選入比較之標的（含尚未收錄於本機者，點標籤即移除） */
 const visibleMultiChipTargets = computed<SelectableMarketTarget[]>(() => {
-  return selectableTargets.value.filter(
-    (t) => t.isPreferred || multiSelectedKeys.value.includes(t.key),
-  );
-});
-
-/** 多標的搜尋輸入框即時符合之候選清單（供搜尋加入非偏好標的） */
-const multiSearchMatches = computed<SelectableMarketTarget[]>(() => {
-  const q = multiSearchQuery.value.trim().toLowerCase();
-  if (!q) return [];
-  return selectableTargets.value.filter(
-    (t) =>
-      t.symbol.toLowerCase().includes(q) ||
-      (t.name ?? '').toLowerCase().includes(q),
-  );
+  return multiSelectedKeys.value.map((key) => {
+    const existing = targetMap.value.get(key);
+    if (existing) return existing;
+    return {
+      key,
+      symbol: key,
+      name: '',
+      kind: key.startsWith('FX:') ? 'fx' : 'asset',
+      currency: 'TWD',
+      isPreferred: preferredSymbols.value.includes(key.toUpperCase()),
+      latestDate: '',
+      latestPrice: 0,
+      pointCount: 0,
+    };
+  });
 });
 
 /** 計算套用至引擎的有效起訖日 */
@@ -323,6 +335,25 @@ function switchExplorerMode(mode: ExplorerMode) {
     quickRange.value = '1m';
   }
   activeMode.value = mode;
+}
+
+/** 處理單一標的搜尋選取 */
+function handleSingleSymbolSelect(payload: SymbolSearchSelectPayload) {
+  const cleaned = payload.symbol.trim();
+  if (!cleaned) return;
+  singleSelectedKey.value = cleaned;
+}
+
+/** 處理多標的搜尋加入比較（加入後清空搜尋框以便繼續搜尋下一個） */
+function handleMultiSymbolSelect(payload: SymbolSearchSelectPayload) {
+  const key = payload.symbol.trim();
+  if (!key) return;
+  if (!multiSelectedKeys.value.includes(key)) {
+    multiSelectedKeys.value = [...multiSelectedKeys.value, key];
+  }
+  void nextTick(() => {
+    multiSearchQuery.value = '';
+  });
 }
 
 /** 切換多標的複選 */
@@ -726,6 +757,7 @@ watch(
     if (cleaned) {
       activeMode.value = 'single';
       singleSelectedKey.value = cleaned;
+      singleSearchQuery.value = cleaned;
     }
   },
   { immediate: true },
@@ -891,32 +923,20 @@ onUnmounted(() => {
     <template v-else-if="activeMode === 'single'">
       <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
         <div class="space-y-2">
-          <label for="single-target-select" class="block text-xs font-bold text-slate-700">
+          <label for="single-target-search" class="block text-xs font-bold text-slate-700">
             選擇追蹤標的
           </label>
-          <input
+          <SymbolSearchInput
+            id="single-target-search"
             v-model="singleSearchQuery"
-            type="search"
-            data-testid="input-single-market-search"
-            placeholder="檢索代號或名稱..."
-            aria-label="檢索追蹤標的"
-            class="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-800 focus:border-cyan-700 focus:bg-white focus:outline-none"
+            input-name="singleMarketSearch"
+            input-test-id="input-single-market-search"
+            quick-chips-test-id="single-quick-chips"
+            :quick-chips="quickChipTargets"
+            :local-symbols="searchLocalSymbols"
+            placeholder="輸入代號或名稱檢索（如 2330、台積電、AAPL）"
+            @select="handleSingleSymbolSelect"
           />
-          <select
-            id="single-target-select"
-            v-model="singleSelectedKey"
-            data-testid="select-single-market-target"
-            class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 focus:border-cyan-700 focus:outline-none"
-          >
-            <option value="">-- 請選擇標的 --</option>
-            <option
-              v-for="t in filteredSingleTargets"
-              :key="t.key"
-              :value="t.key"
-            >
-              {{ t.symbol }}{{ t.name ? ` · ${t.name}` : '' }}（{{ t.pointCount }} 筆）
-            </option>
-          </select>
         </div>
 
         <div
@@ -924,7 +944,7 @@ onUnmounted(() => {
           data-testid="single-empty-prompt"
           class="rounded-xl bg-slate-50 p-6 text-center text-xs text-slate-500"
         >
-          請從上方下拉選單選擇一檔標的，檢視價格走勢圖與買賣標記。
+          請從上方搜尋框或常用標的選擇一檔標的，檢視價格走勢圖與買賣標記。
         </div>
 
         <!-- 當日（1D）按需盤中分時面板 -->
@@ -1216,71 +1236,35 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- 多標的搜尋加入框（可檢索並加入非偏好標的） -->
-        <div class="space-y-1.5">
-          <input
-            v-model="multiSearchQuery"
-            type="search"
-            data-testid="input-multi-market-search"
-            placeholder="搜尋代號或名稱以加入比較..."
-            aria-label="搜尋加入比較標的"
-            class="w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs text-slate-800 focus:border-cyan-700 focus:bg-white focus:outline-none"
-          />
-          <div
-            v-if="multiSearchQuery.trim()"
-            data-testid="multi-search-results"
-            class="rounded-xl border border-slate-200 bg-slate-50 p-2 space-y-1 max-h-40 overflow-y-auto"
-          >
-            <div v-if="multiSearchMatches.length === 0" class="text-center py-2 text-[11px] text-slate-400">
-              查無符合「{{ multiSearchQuery.trim() }}」的追蹤標的
-            </div>
-            <button
-              v-for="t in multiSearchMatches"
-              :key="`search-${t.key}`"
-              type="button"
-              :data-testid="`multi-search-item-${t.key}`"
-              class="w-full flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors"
-              :class="
-                multiSelectedKeys.includes(t.key)
-                  ? 'bg-cyan-50 text-cyan-900 font-bold'
-                  : 'bg-white text-slate-700 hover:bg-slate-100'
-              "
-              @click="toggleMultiTarget(t.key)"
-            >
-              <span class="truncate">
-                {{ t.isPreferred ? '★ ' : '' }}{{ t.symbol }}{{ t.name ? ` · ${t.name}` : '' }}
-              </span>
-              <span class="text-[11px] shrink-0 ml-2">
-                {{ multiSelectedKeys.includes(t.key) ? '✓ 已選' : '+ 加入' }}
-              </span>
-            </button>
-          </div>
-        </div>
+        <!-- 多標的搜尋加入框（共用 SymbolSearchInput，含常用快捷晶片與 focus 展開） -->
+        <SymbolSearchInput
+          v-model="multiSearchQuery"
+          input-name="multiMarketSearch"
+          input-test-id="input-multi-market-search"
+          quick-chips-test-id="multi-quick-chips"
+          :quick-chips="quickChipTargets"
+          :local-symbols="searchLocalSymbols"
+          placeholder="搜尋代號或名稱以加入比較..."
+          @select="handleMultiSymbolSelect"
+        />
 
-        <!-- 複選標籤列（僅顯示常用偏好標的＋目前已選標的） -->
-        <div class="flex flex-wrap gap-1.5" data-testid="multi-target-selector">
+        <!-- 已選比較標的標籤列（僅顯示已選標的，點一下即移除） -->
+        <div
+          v-if="visibleMultiChipTargets.length > 0"
+          class="flex flex-wrap gap-1.5"
+          data-testid="multi-target-selector"
+        >
           <button
             v-for="t in visibleMultiChipTargets"
             :key="t.key"
             type="button"
             :data-testid="`multi-target-chip-${t.key}`"
-            :aria-pressed="multiSelectedKeys.includes(t.key)"
-            class="rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors"
-            :class="
-              multiSelectedKeys.includes(t.key)
-                ? 'border-cyan-700 bg-cyan-800 text-white'
-                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-            "
+            :aria-pressed="true"
+            class="rounded-full border border-cyan-700 bg-cyan-800 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-cyan-900"
             @click="toggleMultiTarget(t.key)"
           >
-            {{ t.isPreferred ? '★ ' : '' }}{{ t.symbol }}
+            {{ t.isPreferred ? '★ ' : '' }}{{ t.symbol }} ✕
           </button>
-          <span
-            v-if="visibleMultiChipTargets.length === 0"
-            class="text-[11px] text-slate-400"
-          >
-            尚未設定常用標的，請透過上方搜尋框檢索並加入比較標的。
-          </span>
         </div>
 
         <div
@@ -1288,7 +1272,7 @@ onUnmounted(() => {
           data-testid="multi-empty-prompt"
           class="rounded-xl bg-slate-50 p-6 text-center text-xs text-slate-500"
         >
-          請點擊上方常用標的標籤或透過搜尋框加入標的進行比較。
+          請點擊上方常用標的或透過搜尋框加入標的進行比較。
         </div>
 
         <template v-else-if="multiResult">
@@ -1315,7 +1299,7 @@ onUnmounted(() => {
                       {{ targetMap.get(row.targetKey)?.isPreferred ? '★ ' : '' }}{{ row.targetKey }}
                     </div>
                     <div class="text-[10px] text-slate-400 tabular-nums">
-                      {{ row.latestDate || '—' }}（{{ row.pointCount }} 筆）
+                      {{ row.latestDate || '—' }}（{{ row.pointCount === 0 && !targetMap.has(row.targetKey) ? '未收錄' : `${row.pointCount} 筆` }}）
                     </div>
                   </td>
                   <td class="px-3 py-2 text-right font-bold text-slate-900 tabular-nums">
