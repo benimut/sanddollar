@@ -98,6 +98,13 @@ export const DEFAULT_US_SYMBOL_SEEDS: readonly SymbolDirectoryEntry[] = [
   { symbol: 'TLT', name: 'iShares 20+ Year Treasury Bond ETF', assetType: 'us_etf' },
   { symbol: 'SGOV', name: 'iShares 0-3 Month Treasury Bond ETF', assetType: 'us_etf' },
   { symbol: 'VWRA', name: 'Vanguard FTSE All-World UCITS ETF', assetType: 'us_etf' },
+  { symbol: 'TWII', name: '台灣加權指數', assetType: 'index' },
+  { symbol: 'DJI', name: '道瓊工業指數', assetType: 'index' },
+  { symbol: 'GSPC', name: 'S&P 500 指數', assetType: 'index' },
+  { symbol: 'IXIC', name: '那斯達克綜合指數', assetType: 'index' },
+  { symbol: 'SOX', name: '費城半導體指數', assetType: 'index' },
+  { symbol: 'N225', name: '日經 225 指數', assetType: 'index' },
+  { symbol: 'KS11', name: '韓國 KOSPI 指數', assetType: 'index' },
 ];
 
 /**
@@ -115,7 +122,8 @@ function sanitizeDirectoryEntry(raw: unknown): SymbolDirectoryEntry | null {
     assetType !== 'tw_etf' &&
     assetType !== 'us_stock' &&
     assetType !== 'us_etf' &&
-    assetType !== 'fund'
+    assetType !== 'fund' &&
+    assetType !== 'index'
   ) {
     return null;
   }

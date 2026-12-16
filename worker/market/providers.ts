@@ -10,7 +10,92 @@
  */
 
 /** 支援之投資資產類型 */
-export type MarketAssetType = 'tw_stock' | 'tw_etf' | 'us_stock' | 'us_etf' | 'fund';
+export type MarketAssetType = 'tw_stock' | 'tw_etf' | 'us_stock' | 'us_etf' | 'fund' | 'index';
+
+/** 固定大盤指數設定（省略 ^，查詢 Yahoo Finance 時自動補回） */
+export interface MarketIndexConfig {
+  symbol: string;
+  yahooSymbol: string;
+  misExCh?: string;
+  name: string;
+  currency: string;
+  timezone: string;
+  region: 'asia' | 'us';
+}
+
+export const PINNED_MARKET_INDEX_CONFIGS: readonly MarketIndexConfig[] = [
+  {
+    symbol: 'TWII',
+    yahooSymbol: '^TWII',
+    misExCh: 'tse_t00.tw',
+    name: '台灣加權指數',
+    currency: 'TWD',
+    timezone: 'Asia/Taipei',
+    region: 'asia',
+  },
+  {
+    symbol: 'DJI',
+    yahooSymbol: '^DJI',
+    name: '道瓊工業指數',
+    currency: 'USD',
+    timezone: 'America/New_York',
+    region: 'us',
+  },
+  {
+    symbol: 'GSPC',
+    yahooSymbol: '^GSPC',
+    name: 'S&P 500 指數',
+    currency: 'USD',
+    timezone: 'America/New_York',
+    region: 'us',
+  },
+  {
+    symbol: 'IXIC',
+    yahooSymbol: '^IXIC',
+    name: '那斯達克綜合指數',
+    currency: 'USD',
+    timezone: 'America/New_York',
+    region: 'us',
+  },
+  {
+    symbol: 'SOX',
+    yahooSymbol: '^SOX',
+    name: '費城半導體指數',
+    currency: 'USD',
+    timezone: 'America/New_York',
+    region: 'us',
+  },
+  {
+    symbol: 'N225',
+    yahooSymbol: '^N225',
+    name: '日經 225 指數',
+    currency: 'JPY',
+    timezone: 'Asia/Tokyo',
+    region: 'asia',
+  },
+  {
+    symbol: 'KS11',
+    yahooSymbol: '^KS11',
+    name: '韓國 KOSPI 指數',
+    currency: 'KRW',
+    timezone: 'Asia/Seoul',
+    region: 'asia',
+  },
+];
+
+const MARKET_INDEX_BY_SYMBOL = new Map<string, MarketIndexConfig>(
+  PINNED_MARKET_INDEX_CONFIGS.map((cfg) => [cfg.symbol.toUpperCase(), cfg])
+);
+
+/** 判斷代碼是否為內建固定大盤指數 */
+export function isKnownMarketIndexSymbol(symbol: string): boolean {
+  return MARKET_INDEX_BY_SYMBOL.has(symbol.trim().toUpperCase());
+}
+
+/** 取得大盤指數設定（查無回傳 null） */
+export function getMarketIndexConfig(symbol: string): MarketIndexConfig | null {
+  return MARKET_INDEX_BY_SYMBOL.get(symbol.trim().toUpperCase()) ?? null;
+}
 
 /** 台股市場別 */
 export type TwMarketExchange = 'TWSE' | 'TPEx';
@@ -174,12 +259,13 @@ export type IntradayPricesResult =
       interval: IntradayInterval;
       timezone: string;
       asOfDate: string;
+      asOfTime: string;
       latestPrice: number;
       previousClose: number | null;
       changeAmount: number | null;
       changePercent: number | null;
       marketState: string;
-      source: 'Yahoo Finance';
+      source: string;
       points: IntradayPoint[];
     }
   | {
@@ -295,22 +381,42 @@ async function safeFetchJson<T>(
   }
 }
 
+/** MIS 即時報價細節結構（含時間 HH:mm 與昨收參考價） */
+interface MisTwseRealtimeDetail {
+  ok: true;
+  symbol: string;
+  price: number;
+  previousClose: number | null;
+  date: string;
+  time: string;
+  source: 'TWSE' | 'TPEx';
+  assetName?: string;
+}
+
+/** 將 MIS 揭示時間（如 "13:30:00" 或 "09:05:12"）正規化為 HH:mm */
+function normalizeMisTime(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const m = /^(\d{1,2}):(\d{2})/.exec(raw.trim());
+  if (!m) return '';
+  return `${m[1].padStart(2, '0')}:${m[2]}`;
+}
+
 /**
- * 解析 MIS TWSE/TPEx 即時報價 API 回應。
+ * 解析 MIS TWSE/TPEx 即時報價 API 回應（保留揭示時間與昨收價供盤中即時使用）。
  */
-async function fetchMisTwseQuote(
+async function fetchMisTwseRealtimeDetail(
   fetcher: typeof fetch,
-  exchangePrefix: 'tse' | 'otc',
+  exCh: string,
   symbol: string,
   source: 'TWSE' | 'TPEx',
   today: string
-): Promise<MarketQuoteResult> {
-  const url = `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${exchangePrefix}_${encodeURIComponent(
-    symbol
-  )}.tw&json=1&delay=0`;
+): Promise<MisTwseRealtimeDetail | { ok: false; symbol: string; error: string }> {
+  const url = `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${encodeURIComponent(
+    exCh
+  )}&json=1&delay=0`;
   const res = await safeFetchJson<{
     rtcode?: string;
-    msgArray?: Array<{ c?: string; n?: string; z?: string; y?: string; d?: string }>;
+    msgArray?: Array<{ c?: string; n?: string; z?: string; y?: string; d?: string; t?: string }>;
   }>(fetcher, url);
 
   if (!res.ok) {
@@ -334,10 +440,40 @@ async function fetchMisTwseQuote(
     ok: true,
     symbol,
     price,
+    previousClose: parsePositiveNumber(matched.y),
     date: normalizeExternalDate(matched.d, today),
-    currency: 'TWD',
+    time: normalizeMisTime(matched.t),
     source,
     assetName: typeof matched.n === 'string' && matched.n.trim() ? matched.n.trim() : undefined,
+  };
+}
+
+/**
+ * 解析 MIS TWSE/TPEx 即時報價 API 回應。
+ */
+async function fetchMisTwseQuote(
+  fetcher: typeof fetch,
+  exchangePrefix: 'tse' | 'otc',
+  symbol: string,
+  source: 'TWSE' | 'TPEx',
+  today: string
+): Promise<MarketQuoteResult> {
+  const detail = await fetchMisTwseRealtimeDetail(
+    fetcher,
+    `${exchangePrefix}_${symbol}.tw`,
+    symbol,
+    source,
+    today
+  );
+  if (!detail.ok) return detail;
+  return {
+    ok: true,
+    symbol: detail.symbol,
+    price: detail.price,
+    date: detail.date,
+    currency: 'TWD',
+    source: detail.source,
+    ...(detail.assetName ? { assetName: detail.assetName } : {}),
   };
 }
 
@@ -712,6 +848,46 @@ export async function fetchMarketQuote(
     // 3. 台灣基金：公開基金淨值來源
     if (input.assetType === 'fund') {
       return await fetchTaiwanFundNav(fetcher, symbol, defaultCurrency, today);
+    }
+
+    // 4. 全球主要大盤指數：台灣加權指數優先試 TWSE MIS (tse_t00.tw)，其餘走 Yahoo Finance (^...)
+    if (input.assetType === 'index') {
+      const idxCfg = getMarketIndexConfig(symbol);
+      if (idxCfg?.misExCh) {
+        const misDetail = await fetchMisTwseRealtimeDetail(
+          fetcher,
+          idxCfg.misExCh,
+          symbol,
+          'TWSE',
+          today
+        );
+        if (misDetail.ok) {
+          return {
+            ok: true,
+            symbol,
+            price: misDetail.price,
+            date: misDetail.date,
+            currency: idxCfg.currency,
+            source: 'TWSE',
+            assetName: idxCfg.name,
+          };
+        }
+      }
+
+      const yahooSym = idxCfg?.yahooSymbol || (symbol.startsWith('^') ? symbol : `^${symbol}`);
+      const yahooRes = await fetchYahooChartRaw(fetcher, yahooSym, today);
+      if (yahooRes.ok) {
+        return {
+          ok: true,
+          symbol,
+          price: yahooRes.price,
+          date: yahooRes.date,
+          currency: idxCfg?.currency || yahooRes.currency || defaultCurrency,
+          source: 'Yahoo Finance',
+          assetName: idxCfg?.name || yahooRes.assetName,
+        };
+      }
+      return { ok: false, symbol, error: yahooRes.error };
     }
 
     return { ok: false, symbol, error: `不支援的資產類型：${String(input.assetType)}` };
@@ -1203,6 +1379,12 @@ export async function fetchMarketSplits(
  */
 function resolveYahooCandidateSymbols(symbol: string, assetType: MarketAssetType): string[] {
   const cleaned = symbol.trim();
+  const indexCfg = getMarketIndexConfig(cleaned);
+  if (assetType === 'index' || indexCfg) {
+    if (indexCfg) return [indexCfg.yahooSymbol];
+    return [cleaned.startsWith('^') ? cleaned : `^${cleaned}`];
+  }
+
   if (assetType === 'tw_stock' || assetType === 'tw_etf') {
     if (cleaned.includes('.')) return [cleaned];
     return [`${cleaned}.TW`, `${cleaned}.TWO`];
@@ -1267,8 +1449,11 @@ export async function fetchHistoricalDailyPrices(
   const today = options?.today || getTaipeiToday();
   const startDate = input.startDate || '2020-01-01';
   const endDate = input.endDate || today;
+  const idxCfg = getMarketIndexConfig(symbol);
   const defaultCurrency =
-    input.currency?.trim().toUpperCase() || (input.assetType.startsWith('us_') ? 'USD' : 'TWD');
+    input.currency?.trim().toUpperCase() ||
+    idxCfg?.currency ||
+    (input.assetType.startsWith('us_') ? 'USD' : 'TWD');
 
   if (!symbol) {
     return { ok: false, symbol: '', error: '標的代碼不可為空' };
@@ -1448,9 +1633,10 @@ export async function fetchIntradayPrices(
     return { ok: false, symbol: '', error: '標的代碼不可為空' };
   }
 
+  const idxCfg = getMarketIndexConfig(symbol);
   const inferredType: MarketAssetType =
     input.assetType ??
-    (/^\d{4,6}[A-Z]?$/i.test(symbol) ? inferTwAssetType(symbol) : 'us_stock');
+    (idxCfg ? 'index' : /^\d{4,6}[A-Z]?$/i.test(symbol) ? inferTwAssetType(symbol) : 'us_stock');
 
   if (inferredType === 'fund') {
     return {
@@ -1462,6 +1648,27 @@ export async function fetchIntradayPrices(
 
   const isTwAsset = inferredType === 'tw_stock' || inferredType === 'tw_etf';
   const candidates = resolveYahooCandidateSymbols(symbol, inferredType);
+
+  // 台股個股/ETF 與台灣加權指數（TWII）並行查詢 TWSE MIS 即時報價（延遲僅約 5 秒）
+  const misPromise: Promise<MisTwseRealtimeDetail | { ok: false; symbol: string; error: string } | null> =
+    idxCfg?.misExCh
+      ? fetchMisTwseRealtimeDetail(fetcher, idxCfg.misExCh, symbol, 'TWSE', today)
+      : isTwAsset
+        ? fetchMisTwseRealtimeDetail(fetcher, `tse_${symbol}.tw`, symbol, 'TWSE', today)
+        : Promise.resolve(null);
+
+  let yahooParsed: {
+    yahooSymbol: string;
+    assetName?: string;
+    currency: string;
+    timezone: string;
+    asOfDate: string;
+    asOfTime: string;
+    latestPrice: number;
+    previousClose: number | null;
+    marketState: string;
+    points: IntradayPoint[];
+  } | null = null;
   let lastError = 'Yahoo Finance 查無當日盤中分時資料';
 
   for (const yahooSymbol of candidates) {
@@ -1482,11 +1689,13 @@ export async function fetchIntradayPrices(
     }
 
     const meta = firstResult.meta ?? {};
-    const timezone = isTwAsset
-      ? 'Asia/Taipei'
-      : typeof meta.exchangeTimezoneName === 'string' && meta.exchangeTimezoneName.trim()
-        ? meta.exchangeTimezoneName.trim()
-        : 'America/New_York';
+    const timezone =
+      idxCfg?.timezone ||
+      (isTwAsset
+        ? 'Asia/Taipei'
+        : typeof meta.exchangeTimezoneName === 'string' && meta.exchangeTimezoneName.trim()
+          ? meta.exchangeTimezoneName.trim()
+          : 'America/New_York');
 
     const timestamps = Array.isArray(firstResult.timestamp) ? firstResult.timestamp : [];
     const closes = firstResult.indicators?.quote?.[0]?.close ?? [];
@@ -1515,43 +1724,134 @@ export async function fetchIntradayPrices(
     const previousClose =
       parsePositiveNumber(meta.chartPreviousClose) ?? parsePositiveNumber(meta.previousClose);
 
-    const changeAmount =
-      previousClose !== null ? Number((latestPrice - previousClose).toFixed(6)) : null;
-    const changePercent =
-      previousClose !== null && previousClose > 0
-        ? Number((((latestPrice - previousClose) / previousClose) * 100).toFixed(4))
-        : null;
-
     const lastTs =
       meta.regularMarketTime ?? (points.length > 0 ? points[points.length - 1].timestamp : undefined);
     const asOfDate = unixSecondsToTaipeiDate(lastTs, today);
-    const currency = isTwAsset
-      ? 'TWD'
-      : typeof meta.currency === 'string' && meta.currency.trim()
-        ? meta.currency.trim().toUpperCase()
-        : 'USD';
+    const asOfTime =
+      typeof lastTs === 'number' && Number.isFinite(lastTs) && lastTs > 0
+        ? formatUnixTimeLabel(lastTs, timezone)
+        : points.length > 0
+          ? points[points.length - 1].timeLabel
+          : '';
+    const currency =
+      idxCfg?.currency ||
+      (isTwAsset
+        ? 'TWD'
+        : typeof meta.currency === 'string' && meta.currency.trim()
+          ? meta.currency.trim().toUpperCase()
+          : 'USD');
     const rawName =
+      idxCfg?.name ||
       (typeof meta.shortName === 'string' && meta.shortName.trim()) ||
       (typeof meta.longName === 'string' && meta.longName.trim()) ||
       '';
 
-    return {
-      ok: true,
-      symbol,
+    yahooParsed = {
+      yahooSymbol,
       ...(rawName ? { assetName: rawName } : {}),
       currency,
-      interval,
       timezone,
       asOfDate,
+      asOfTime,
       latestPrice,
       previousClose,
-      changeAmount,
-      changePercent,
       marketState: typeof meta.marketState === 'string' ? meta.marketState : 'REGULAR',
-      source: 'Yahoo Finance',
       points,
     };
+    break;
   }
 
-  return { ok: false, symbol, error: lastError };
+  let misDetail = await misPromise;
+  // 若台股上櫃 (.TWO) 且 tse 查詢無果，補查 otc 即時報價
+  if (
+    isTwAsset &&
+    (!misDetail || !misDetail.ok) &&
+    yahooParsed?.yahooSymbol.toUpperCase().endsWith('.TWO')
+  ) {
+    misDetail = await fetchMisTwseRealtimeDetail(fetcher, `otc_${symbol}.tw`, symbol, 'TPEx', today);
+  }
+
+  // 優先使用 TWSE/TPEx MIS 即時報價覆蓋最新價與揭示時間，並保留 Yahoo 分時折線
+  if (misDetail && misDetail.ok) {
+    const misValidForToday = !yahooParsed || misDetail.date >= yahooParsed.asOfDate;
+    if (misValidForToday) {
+      const points = yahooParsed ? [...yahooParsed.points] : [];
+      if (misDetail.time) {
+        const lastPt = points[points.length - 1];
+        if (lastPt && lastPt.timeLabel === misDetail.time) {
+          points[points.length - 1] = { ...lastPt, price: misDetail.price };
+        } else if (!lastPt || misDetail.time > lastPt.timeLabel) {
+          points.push({
+            timestamp: Math.floor(Date.now() / 1000),
+            timeLabel: misDetail.time,
+            price: misDetail.price,
+          });
+        }
+      }
+
+      const previousClose = misDetail.previousClose ?? yahooParsed?.previousClose ?? null;
+      const changeAmount =
+        previousClose !== null ? Number((misDetail.price - previousClose).toFixed(6)) : null;
+      const changePercent =
+        previousClose !== null && previousClose > 0
+          ? Number((((misDetail.price - previousClose) / previousClose) * 100).toFixed(4))
+          : null;
+
+      return {
+        ok: true,
+        symbol,
+        ...(misDetail.assetName || yahooParsed?.assetName
+          ? { assetName: idxCfg?.name || misDetail.assetName || yahooParsed?.assetName }
+          : {}),
+        currency: idxCfg?.currency || yahooParsed?.currency || 'TWD',
+        interval,
+        timezone: idxCfg?.timezone || yahooParsed?.timezone || 'Asia/Taipei',
+        asOfDate: misDetail.date,
+        asOfTime: misDetail.time || yahooParsed?.asOfTime || '',
+        latestPrice: misDetail.price,
+        previousClose,
+        changeAmount,
+        changePercent,
+        marketState: yahooParsed?.marketState || 'REGULAR',
+        source: yahooParsed ? `${misDetail.source} + Yahoo Finance` : misDetail.source,
+        points,
+      };
+    }
+  }
+
+  if (!yahooParsed) {
+    return { ok: false, symbol, error: lastError };
+  }
+
+  const changeAmount =
+    yahooParsed.previousClose !== null
+      ? Number((yahooParsed.latestPrice - yahooParsed.previousClose).toFixed(6))
+      : null;
+  const changePercent =
+    yahooParsed.previousClose !== null && yahooParsed.previousClose > 0
+      ? Number(
+          (
+            ((yahooParsed.latestPrice - yahooParsed.previousClose) / yahooParsed.previousClose) *
+            100
+          ).toFixed(4)
+        )
+      : null;
+
+  return {
+    ok: true,
+    symbol,
+    ...(yahooParsed.assetName ? { assetName: yahooParsed.assetName } : {}),
+    currency: yahooParsed.currency,
+    interval,
+    timezone: yahooParsed.timezone,
+    asOfDate: yahooParsed.asOfDate,
+    asOfTime: yahooParsed.asOfTime,
+    latestPrice: yahooParsed.latestPrice,
+    previousClose: yahooParsed.previousClose,
+    changeAmount,
+    changePercent,
+    marketState: yahooParsed.marketState,
+    source: 'Yahoo Finance',
+    points: yahooParsed.points,
+  };
 }

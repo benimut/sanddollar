@@ -485,7 +485,7 @@ export function createD1MarketStore(db: D1DatabaseLike) {
       const targetSymbolSet = new Set(validItems.map((c) => c.symbol.trim()));
 
       const toUnpin = currentPinned
-        .filter((row) => !targetSymbolSet.has(row.symbol))
+        .filter((row) => row.asset_type !== 'index' && !targetSymbolSet.has(row.symbol))
         .map((row) => row.symbol);
 
       const stmts: D1PreparedStatementLike[] = [];

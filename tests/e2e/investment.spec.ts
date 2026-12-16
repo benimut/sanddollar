@@ -657,21 +657,15 @@ test.describe('Sand Dollar 投資模組端對端驗收流程 (Investment E2E)', 
       await expect(page.getByTestId('import-commit-success')).toBeVisible();
       await page.getByRole('button', { name: '完成並關閉' }).click();
 
-      // 2. 驗證公開行情追蹤清單管理（顯示來源、支援切換開關，且無手動新增代碼入口）
+      // 2. 驗證公開行情追蹤清單（唯讀展示來源與狀態，無手動新增、停用或切換手動按鈕）
       const trackedSection = page.locator('section').filter({ hasText: /公開行情追蹤清單|追蹤清單/ }).first();
       await expect(trackedSection).toBeVisible();
       await expect(trackedSection).toContainText('2330');
       await expect(trackedSection).toContainText('TWSE');
       await expect(trackedSection).toContainText('VOO');
       await expect(trackedSection).toContainText('Yahoo Finance');
-      // 嚴禁存在手動新增觀察代碼輸入框或按鈕
-      await expect(trackedSection.getByRole('button', { name: /新增標的|加入追蹤|新增代碼/ })).toHaveCount(0);
-
-      // 切換其中一筆追蹤狀態（確認觸發 PATCH /api/market/tracked/:symbol）
-      const prevPatchCount = patchCalls.length;
-      const toggleBtn = trackedSection.getByRole('button', { name: /停用|啟用|手動|自動/ }).first();
-      await toggleBtn.click();
-      await expect.poll(() => patchCalls.length).toBeGreaterThan(prevPatchCount);
+      // 嚴禁存在手動新增觀察代碼、停用追蹤或切換手動按鈕
+      await expect(trackedSection.getByRole('button', { name: /新增標的|加入追蹤|新增代碼|停用追蹤|啟用追蹤|切換為手動|切換為自動/ })).toHaveCount(0);
 
       // 3. 匯出獨立投資 JSON 備份，驗證不含日常支出／收入欄位
       const [download] = await Promise.all([

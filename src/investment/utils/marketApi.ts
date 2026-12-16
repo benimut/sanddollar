@@ -6,7 +6,7 @@
  * 1. syncHeldMarketQuotes：自本機投資帳務提取目前持有標的與外幣，呼叫 POST /api/market/quotes 同步最新報價與匯率並寫入本機快照。
  * 2. fetchMarketHistory：呼叫 POST /api/market/history 按需補抓區間歷史收盤價與匯率並寫入本機快照。
  * 3. fetchMarketIntraday：呼叫 GET /api/market/intraday 取得盤中當日 1D 分時波動與即時漲跌幅。
- * 4. fetchTrackedAssets / updateTrackedAsset：查詢與調整 Cloudflare D1 自動排程追蹤清單設定（僅支援 isActive 與 providerHint 切換）。
+ * 4. fetchTrackedAssets：唯讀查詢 Cloudflare D1 公開行情追蹤清單。
  * 5. fetchSymbolDirectory / fetchTwSymbolDirectory：查詢與快取 Cloudflare KV 公開代號-名稱對照表。
  * 6. fetchMarketSplits：去識別化歷史股票分割查詢（自動分批每批最多 20 檔）。
  * 7. 複用 cloudflareApi.ts 分級錯誤分類，於離線、未登入、HTTP 429 免費額度上限或伺服器異常時優雅降級，絕不拋出未捕捉例外阻斷主流程。
@@ -150,20 +150,6 @@ export interface FetchTrackedAssetsResult {
   statusKind: MarketApiStatusKind;
   message: string;
   items: TrackedAssetItem[];
-}
-
-/** updateTrackedAsset 更新欄位 */
-export interface UpdateTrackedAssetPatch {
-  isActive?: boolean;
-  providerHint?: 'auto' | 'manual_only';
-}
-
-/** updateTrackedAsset 回傳結果 */
-export interface UpdateTrackedAssetResult {
-  ok: boolean;
-  statusKind: MarketApiStatusKind;
-  message: string;
-  item: TrackedAssetItem | null;
 }
 
 /** 離線狀態統一友善提示 */
@@ -531,51 +517,6 @@ export async function fetchTrackedAssets(
     statusKind: 'ok',
     message: '',
     items: Array.isArray(res.data?.items) ? res.data.items : [],
-  };
-}
-
-/**
- * 更新單一追蹤標的設定（僅支援 isActive 與 providerHint 切換）
- */
-export async function updateTrackedAsset(
-  symbol: string,
-  patch: UpdateTrackedAssetPatch,
-  options: { fetcher?: typeof fetch } = {},
-): Promise<UpdateTrackedAssetResult> {
-  const trimmedSymbol = symbol.trim();
-  if (!trimmedSymbol) {
-    return {
-      ok: false,
-      statusKind: 'client_error',
-      message: '標的代碼不可為空',
-      item: null,
-    };
-  }
-
-  const encodedSymbol = encodeURIComponent(trimmedSymbol);
-  const res = await requestMarketJson<{ item?: TrackedAssetItem }>(
-    `/api/market/tracked/${encodedSymbol}`,
-    {
-      method: 'PATCH',
-      body: patch,
-      fetcher: options.fetcher,
-    },
-  );
-
-  if (!res.ok) {
-    return {
-      ok: false,
-      statusKind: res.statusKind,
-      message: res.message,
-      item: null,
-    };
-  }
-
-  return {
-    ok: true,
-    statusKind: 'ok',
-    message: '',
-    item: res.data?.item ?? null,
   };
 }
 

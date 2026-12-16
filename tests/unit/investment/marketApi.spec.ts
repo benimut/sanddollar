@@ -27,7 +27,6 @@ import {
   syncHeldMarketQuotes,
   fetchMarketHistory,
   fetchTrackedAssets,
-  updateTrackedAsset,
   fetchSymbolDirectory,
   clearSymbolDirectoryCache,
   fetchTwSymbolDirectory,
@@ -557,72 +556,6 @@ describe('公開行情與匯率用戶端服務 (marketApi)', () => {
     });
   });
 
-  describe('updateTrackedAsset 更新追蹤清單項目設定', () => {
-    it('應呼叫 PATCH /api/market/tracked/:symbol（含 URL 編碼）並回傳更新後項目', async () => {
-      let capturedUrl = '';
-      let capturedMethod = '';
-      let capturedBody: Record<string, unknown> = {};
-
-      const mockFetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        capturedUrl = typeof input === 'string' ? input : input.toString();
-        capturedMethod = init?.method ?? 'GET';
-        capturedBody = JSON.parse(String(init?.body ?? '{}'));
-        return createJsonResponse({
-          item: {
-            symbol: 'BRK/B',
-            assetName: 'Berkshire Hathaway',
-            assetType: 'us_stock',
-            currency: 'USD',
-            providerHint: 'manual_only',
-            lastSource: 'Yahoo Finance',
-            isActive: false,
-            lastFetchedDate: '2026-02-01',
-            lastError: null,
-            updatedAt: '2026-02-02T00:00:00Z',
-          },
-        });
-      });
-
-      const result = await updateTrackedAsset(
-        'BRK/B',
-        { isActive: false, providerHint: 'manual_only' },
-        { fetcher: mockFetcher as unknown as typeof fetch },
-      );
-
-      expect(capturedUrl).toBe('/api/market/tracked/BRK%2FB');
-      expect(capturedMethod).toBe('PATCH');
-      expect(capturedBody).toEqual({ isActive: false, providerHint: 'manual_only' });
-      expect(result.ok).toBe(true);
-      expect(result.item).toMatchObject({
-        symbol: 'BRK/B',
-        isActive: false,
-        providerHint: 'manual_only',
-      });
-    });
-
-    it('遭遇 HTTP 404、429、500 或網路異常時應優雅降級回傳 ok: false', async () => {
-      const notFoundFetcher = vi.fn(async () => createJsonResponse({ error: 'Not Found' }, 404));
-      const notFoundRes = await updateTrackedAsset(
-        'NO_SUCH',
-        { isActive: false },
-        { fetcher: notFoundFetcher as unknown as typeof fetch },
-      );
-      expect(notFoundRes.ok).toBe(false);
-      expect(notFoundRes.message).toBeTruthy();
-
-      const throwFetcher = vi.fn(async () => {
-        throw new Error('Network disconnected');
-      });
-      const throwRes = await updateTrackedAsset(
-        '2330',
-        { isActive: true },
-        { fetcher: throwFetcher as unknown as typeof fetch },
-      );
-      expect(throwRes.ok).toBe(false);
-      expect(throwRes.message).toBeTruthy();
-    });
-  });
-
   describe('fetchTwSymbolDirectory & clearTwSymbolDirectoryCache 台股名稱對照表查詢', () => {
     beforeEach(() => {
       clearTwSymbolDirectoryCache();
@@ -910,6 +843,7 @@ describe('公開行情與匯率用戶端服務 (marketApi)', () => {
         interval: '5m',
         timezone: 'Asia/Taipei',
         asOfDate: '2026-12-01',
+        asOfTime: '09:10',
         latestPrice: 985,
         previousClose: 970,
         changeAmount: 15,
@@ -935,6 +869,7 @@ describe('公開行情與匯率用戶端服務 (marketApi)', () => {
       });
       expect(requestedUrl).toBe('/api/market/intraday?symbol=2330&interval=5m');
       expect(res.ok).toBe(true);
+      expect(res.data?.asOfTime).toBe('09:10');
       expect(res.data?.latestPrice).toBe(985);
       expect(res.data?.points).toHaveLength(2);
     });
