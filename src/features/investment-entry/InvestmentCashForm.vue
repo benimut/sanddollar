@@ -1,13 +1,13 @@
 <script setup lang="ts">
 
 import { ref, computed, watch, onMounted, useId } from 'vue';
-import { db } from '@/db';
+import { db } from './owner';
 import {
   getInvestmentAccounts,
   getInvestmentEvents,
   addInvestmentEvent,
   updateInvestmentEvent,
-} from '@/db/investmentDb';
+} from './owner';
 import {
   replayLedger,
   validateLedgerMutation,

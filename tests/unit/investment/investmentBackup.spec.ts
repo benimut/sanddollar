@@ -31,7 +31,7 @@ import {
 } from '@/investment/utils/investmentBackup';
 import { parseCsvRows } from '@/investment/importers/utils';
 import type { InvestmentEvent } from '@/types/investment';
-import InvestmentSettingsView from '@/components/investment/InvestmentSettingsView.vue';
+import { InvestmentSettingsView } from '@/features/investment-settings';
 
 interface MountResult {
   app: ReturnType<typeof createApp>;

@@ -19,7 +19,7 @@ import {
   getLatestPriceSnapshots,
   getLatestFxSnapshots,
   getMarketSyncMetadata,
-} from '@/db/investmentDb';
+} from './owner';
 import { LEDGER_EPSILON, replayLedger } from '@/investment/engine/ledgerEngine';
 import {
   formatCurrencyAmount,
@@ -35,10 +35,10 @@ import {
   extractHeldAssetsAndCurrencies,
   syncHeldMarketQuotes,
 } from '@/investment/utils/marketApi';
-import InvestmentAccountModal from '@/components/investment/InvestmentAccountModal.vue';
+import InvestmentAccountModal from './InvestmentAccountModal.vue';
 import ManualPriceModal, {
   type ManualPriceModalTarget,
-} from '@/components/investment/ManualPriceModal.vue';
+} from './ManualPriceModal.vue';
 
 type AssetFilterCategory = 'all' | 'tw' | 'us' | 'fund';
 

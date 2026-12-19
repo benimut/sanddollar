@@ -10,7 +10,7 @@ import {
   getPaymentMethods,
   getPreferredIncomeSource,
   getPreferredPaymentMethod,
-} from '@/db';
+} from './owner';
 import { sortStringsNaturally } from '@/utils/sort';
 import type { DailySyncFormState } from '@/types/investment';
 

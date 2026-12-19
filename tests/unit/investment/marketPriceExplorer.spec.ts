@@ -13,9 +13,9 @@ import {
   INVESTMENT_PREFERRED_SYMBOLS_STORAGE_KEY,
   useInvestmentPreferences,
 } from '@/investment/composables/useInvestmentPreferences';
-import MarketPriceExplorer from '@/components/investment/MarketPriceExplorer.vue';
-import InvestmentSettingsView from '@/components/investment/InvestmentSettingsView.vue';
-import InvestmentHoldingsView from '@/components/investment/InvestmentHoldingsView.vue';
+import { MarketPriceExplorer } from '@/features/investment-market';
+import { InvestmentSettingsView } from '@/features/investment-settings';
+import { InvestmentHoldingsView } from '@/features/investment-holdings';
 
 const mockChartInstances: Array<{
   config: {

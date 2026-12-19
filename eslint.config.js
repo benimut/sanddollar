@@ -82,7 +82,7 @@ export default [
     },
   },
   {
-    files: ['src/features/**/*.vue'],
+    files: ['src/**/*.vue'],
     rules: {
       'no-restricted-imports': [
         'error',

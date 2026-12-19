@@ -1,7 +1,7 @@
 <script setup lang="ts">
 
 import { ref, computed, watch, onMounted, useId } from 'vue';
-import { db } from '@/db';
+import { db } from './owner';
 import {
   getInvestmentAccounts,
   getInvestmentEvents,
@@ -9,7 +9,7 @@ import {
   upsertInvestmentSymbol,
   addInvestmentEvent,
   updateInvestmentEvent,
-} from '@/db/investmentDb';
+} from './owner';
 import { validateLedgerMutation } from '@/investment/engine/ledgerEngine';
 import {
   syncInvestmentEventToDaily,
@@ -25,7 +25,7 @@ import {
   type InvestmentIncomeCategory,
   type InvestmentSymbolRecord,
 } from '@/types/investment';
-import SymbolSearchInput from './SymbolSearchInput.vue';
+import { SymbolSearchInput } from '@/features/investment-market';
 import DailySyncSection from './DailySyncSection.vue';
 
 const props = withDefaults(

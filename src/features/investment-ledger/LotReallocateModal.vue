@@ -1,7 +1,7 @@
 <script setup lang="ts">
 
 import { ref, computed, watch, onMounted, useId } from 'vue';
-import { updateInvestmentEvent } from '@/db/investmentDb';
+import { updateInvestmentEvent } from './owner';
 import {
   getAvailableLotsForSell,
   computeFifoAllocations,
@@ -15,7 +15,7 @@ import type {
   LotAllocationMode,
   OpenLot,
 } from '@/types/investment';
-import LotAllocationPicker from './LotAllocationPicker.vue';
+import LotAllocationPicker from '@/shared/ui/LotAllocationPicker.vue';
 
 const props = withDefaults(
   defineProps<{

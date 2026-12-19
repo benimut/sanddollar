@@ -6,7 +6,7 @@ import {
   getInvestmentEvents,
   addInvestmentEvent,
   updateInvestmentEvent,
-} from '@/db/investmentDb';
+} from './owner';
 import {
   replayLedger,
   validateLedgerMutation,

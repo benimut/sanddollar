@@ -20,7 +20,7 @@ import {
   investmentDb,
   getInvestmentAccounts,
   getInvestmentEvents,
-} from '@/db/investmentDb';
+} from './owner';
 import {
   generateInvestmentReport,
   type AllocationSlice,
@@ -36,7 +36,7 @@ import {
 } from '@/utils/date';
 import { isBrowserOffline } from '@/utils/cloudflareApi';
 import { fetchMarketHistory } from '@/investment/utils/marketApi';
-import MarketPriceExplorer from './MarketPriceExplorer.vue';
+import { MarketPriceExplorer } from '@/features/investment-market';
 import type {
   InvestmentAccount,
   InvestmentEvent,

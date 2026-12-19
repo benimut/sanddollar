@@ -9,14 +9,14 @@ import {
   getCategories,
   getIncomeSourceRecords,
   getPaymentMethods,
-} from '@/db';
+} from './owner';
 import {
   getAllTrackedAssetsCache,
   getInvestmentAccounts,
   getInvestmentEvents,
   getInvestmentSymbols,
   investmentDb,
-} from '@/db/investmentDb';
+} from './owner';
 import { CATHAY_SEC_TW_CSV_PLUGIN_ID } from '@/investment/importers/plugins/cathaySecTwCsvPlugin';
 import { getBrokerImportPluginById, getBrokerImportPlugins } from '@/investment/importers/registry';
 import { commitBrokerImport, previewBrokerImport } from '@/investment/importers/pipeline';

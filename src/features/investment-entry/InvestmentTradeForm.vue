@@ -9,7 +9,7 @@ import {
   upsertInvestmentSymbol,
   addInvestmentEvent,
   updateInvestmentEvent,
-} from '@/db/investmentDb';
+} from './owner';
 import { useInvestmentPreferences } from '@/investment/composables/useInvestmentPreferences';
 import {
   replayLedger,
@@ -33,10 +33,10 @@ import {
   type LotAllocationMode,
   type OpenLot,
 } from '@/types/investment';
-import SymbolSearchInput, {
+import { SymbolSearchInput, 
   type SymbolSearchSelectPayload,
-} from './SymbolSearchInput.vue';
-import LotAllocationPicker from './LotAllocationPicker.vue';
+ } from '@/features/investment-market';
+import LotAllocationPicker from '@/shared/ui/LotAllocationPicker.vue';
 
 type TradeFormMode = 'buy' | 'sell' | 'ipo';
 
