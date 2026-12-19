@@ -1,12 +1,3 @@
-/**
- * @file aiInvoiceSettings.ts
- * @description 紙本發票 AI 辨識參數（模型、思考層級、圖片解析度）管理與本機持久化工具模組
- *
- * 核心職責：
- * 1. 定義目前支援的 Gemini 模型清單及各模型對應合法的 thinking_level 範圍。
- * 2. 提供設定值正規化邏輯（normalizeAiInvoiceSettings），切換模型時自動確保思考層級合法。
- * 3. 提供安全的 localStorage 讀寫介面，供設定頁面與發票掃描模組共用。
- */
 
 /** 支援之紙本發票辨識 Gemini 模型代碼 */
 export type AiInvoiceModelId =
@@ -15,51 +6,37 @@ export type AiInvoiceModelId =
   | 'gemini-3.5-flash-lite'
   | 'gemini-4-hydrogen';
 
-/** 支援之思考層級（對應 Interactions API generation_config.thinking_level） */
 export type AiThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 
-/** 支援之圖片輸入解析度（對應 Interactions API ImageContent.resolution） */
 export type AiMediaResolution = 'low' | 'medium' | 'high';
 
-/** 紙本發票 AI 辨識設定結構 */
 export interface AiInvoiceSettings {
   /** 選用之 Gemini 模型代碼 */
   model: AiInvoiceModelId;
-  /** 模型內部思考推理層級 */
   thinkingLevel: AiThinkingLevel;
-  /** 圖片輸入視覺 Token 解析度等級 */
   mediaResolution: AiMediaResolution;
 }
 
-/** 單一模型選項描述介面 */
 export interface AiInvoiceModelOption {
-  /** 模型 API 代碼 */
   id: AiInvoiceModelId;
-  /** 使用者介面顯示名稱 */
   label: string;
-  /** 模型特性簡述 */
   description: string;
-  /** 該模型官方支援之合法思考層級清單 */
   supportedThinkingLevels: readonly AiThinkingLevel[];
-  /** 該模型建議預設思考層級 */
   defaultThinkingLevel: AiThinkingLevel;
 }
 
-/** 思考層級選項描述介面 */
 export interface AiThinkingLevelOption {
   value: AiThinkingLevel;
   label: string;
   description: string;
 }
 
-/** 圖片解析度選項描述介面 */
 export interface AiMediaResolutionOption {
   value: AiMediaResolution;
   label: string;
   description: string;
 }
 
-/** 儲存紙本發票 AI 設定之 localStorage 鍵名 */
 export const AI_INVOICE_SETTINGS_STORAGE_KEY = 'sanddollar_ai_invoice_settings';
 
 /** 支援的 Gemini 模型與合法思考層級對照清單 */
@@ -94,7 +71,6 @@ export const AI_INVOICE_MODELS: readonly AiInvoiceModelOption[] = [
   },
 ] as const;
 
-/** 思考層級下拉選項定義 */
 export const AI_THINKING_LEVEL_OPTIONS: readonly AiThinkingLevelOption[] = [
   {
     value: 'minimal',
@@ -118,7 +94,6 @@ export const AI_THINKING_LEVEL_OPTIONS: readonly AiThinkingLevelOption[] = [
   },
 ] as const;
 
-/** 圖片解析度下拉選項定義 */
 export const AI_MEDIA_RESOLUTION_OPTIONS: readonly AiMediaResolutionOption[] = [
   {
     value: 'low',
@@ -137,7 +112,6 @@ export const AI_MEDIA_RESOLUTION_OPTIONS: readonly AiMediaResolutionOption[] = [
   },
 ] as const;
 
-/** 預設紙本發票 AI 辨識設定 */
 export const DEFAULT_AI_INVOICE_SETTINGS: AiInvoiceSettings = {
   model: 'gemini-3.6-flash',
   thinkingLevel: 'minimal',
@@ -161,13 +135,6 @@ export function getSupportedThinkingLevels(model: AiInvoiceModelId): AiThinkingL
   return matched ? [...matched.supportedThinkingLevels] : ['minimal', 'low', 'medium', 'high'];
 }
 
-/**
- * 驗證並正規化 AI 辨識設定
- * 若模型無效則回退預設模型；若思考層級不被該模型支援，自動切換至該模型的預設合法層級。
- *
- * @param raw - 原始或局部設定物件
- * @returns 保證完全合法且彼此相容的設定物件
- */
 export function normalizeAiInvoiceSettings(
   raw?: Partial<AiInvoiceSettings> | null
 ): AiInvoiceSettings {
@@ -192,12 +159,6 @@ export function normalizeAiInvoiceSettings(
   };
 }
 
-/**
- * 從 localStorage 安全讀取並正規化紙本發票 AI 設定
- * 若無痕模式、尚未設定或內容損毀，安全回傳 DEFAULT_AI_INVOICE_SETTINGS。
- *
- * @returns 正規化後的 AI 辨識設定
- */
 export function loadAiInvoiceSettings(): AiInvoiceSettings {
   try {
     if (typeof window === 'undefined' || !window.localStorage) {
@@ -214,12 +175,6 @@ export function loadAiInvoiceSettings(): AiInvoiceSettings {
   }
 }
 
-/**
- * 正規化並寫入紙本發票 AI 設定至 localStorage
- *
- * @param settings - 欲儲存的設定物件
- * @returns 實際正規化並儲存的設定物件
- */
 export function saveAiInvoiceSettings(settings: Partial<AiInvoiceSettings>): AiInvoiceSettings {
   const normalized = normalizeAiInvoiceSettings(settings);
   try {

@@ -1,9 +1,3 @@
-/**
- * @file settings_db.spec.ts
- * @description Sand Dollar 設定頁面所需資料庫操作與 CRUD 函式單元測試
- * 涵蓋分類 (categories)、支付方式 (paymentMethods)、收入來源 (incomeSources)、
- * 回饋來源 (rewardSources) 之 CRUD 操作，以及清空全庫資料 (clearAllDatabaseData)。
- */
 
 import 'fake-indexeddb/auto';
 import Dexie from 'dexie';
@@ -58,14 +52,10 @@ import {
 
 describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (settings_db.spec.ts)', () => {
   beforeEach(async () => {
-    // 每個測試執行前清空資料庫與記憶體快取，確保測試環境完全隔離
     await clearAllDatabaseData();
     clearMerchantItemsCache();
   });
 
-  // ==========================================
-  // 1. 分類管理 (Categories) CRUD 測試
-  // ==========================================
   describe('分類管理 (Categories) 更新與刪除操作', () => {
     it('updateCategory 應能正常更新指定分類名稱並回傳受影響筆數 1', async () => {
       const id = await addCategory({ name: '午餐', type: 'expense', isDefault: false });
@@ -93,7 +83,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
       await expect(updateCategory(id, '')).rejects.toThrow('分類名稱不可為空');
       await expect(updateCategory(id, '    ')).rejects.toThrow('分類名稱不可為空');
 
-      // 確認原始資料未被修改
       const list = await getCategories('expense');
       const record = list.find((c) => c.id === id);
       expect(record?.name).toBe('點心');
@@ -128,19 +117,15 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
       const id1 = await addCategory({ name: '餐飲', type: 'expense', isDefault: false });
       const id2 = await addCategory({ name: '交通', type: 'expense', isDefault: false });
 
-      // 嘗試將 id2 更新為已存在的同類型名稱 '餐飲'
       await expect(updateCategory(id2, '餐飲')).rejects.toThrow(/已存在/);
       await expect(updateCategory(id2, '  餐飲  ')).rejects.toThrow(/已存在/);
 
-      // 確認原始資料未被異動
       const list = await getCategories('expense');
       expect(list.find((c) => c.id === id2)?.name).toBe('交通');
     });
 
     it('updateCategory 若更新名稱與不同 type 之分類名稱相同時，應允許正常更新', async () => {
-      // 收入分類已有「投資」
       await addCategory({ name: '投資', type: 'income', isDefault: false });
-      // 支出分類新增「理財」
       const expId = await addCategory({ name: '理財', type: 'expense', isDefault: false });
 
       // 將支出分類「理財」更新為「投資」，因為 type 不同，應允許成功
@@ -154,7 +139,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
     it('updateCategory 修改支出分類成功時，所有歷史 expenses 記錄中品項 category 必須被同步批次替換', async () => {
       const catId = await addCategory({ name: '餐飲', type: 'expense', isDefault: false });
 
-      // 建立包含 '餐飲' 與其他分類品項的歷史支出記錄
       await addExpense({
         date: '2026-11-01',
         merchant: '麥當勞',
@@ -177,11 +161,9 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
         ],
       });
 
-      // 將「餐飲」更新為「飲食」
       const affected = await updateCategory(catId, '飲食');
       expect(affected).toBe(1);
 
-      // 驗證歷史支出記錄中的品項分類是否已批次替換
       const expenses = await getExpenses();
       const exp1 = expenses.find((e) => e.merchant === '麥當勞');
       const exp2 = expenses.find((e) => e.merchant === '肯德基');
@@ -209,11 +191,9 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
         isForeign: false,
       });
 
-      // 將「獎金」更新為「業績獎金」
       const affected = await updateCategory(catId, '業績獎金');
       expect(affected).toBe(1);
 
-      // 驗證歷史收入記錄中的 category 是否已批次替換
       const incomes = await getIncomes();
       const inc1 = incomes.find((i) => i.amount === 20000);
       const inc2 = incomes.find((i) => i.amount === 60000);
@@ -238,9 +218,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
     });
   });
 
-  // ==========================================
-  // 2. 支付方式管理 (PaymentMethods) CRUD 測試
-  // ==========================================
   describe('支付方式管理 (PaymentMethods) CRUD 操作', () => {
     it('getPaymentMethodRecords 在資料庫無資料時應回傳空陣列', async () => {
       const records = await getPaymentMethodRecords();
@@ -352,11 +329,9 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
         items: [],
       });
 
-      // 將「現金」更新為「實體現金」
       const affected = await updatePaymentMethod(payId, '實體現金');
       expect(affected).toBe(1);
 
-      // 驗證歷史支出記錄中的 paymentMethod 是否已同步變更
       const expenses = await getExpenses();
       const exp1 = expenses.find((e) => e.merchant === '7-11');
       const exp2 = expenses.find((e) => e.merchant === '全家');
@@ -381,9 +356,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
     });
   });
 
-  // ==========================================
-  // 3. 收入來源管理 (IncomeSources) CRUD 測試
-  // ==========================================
   describe('收入來源管理 (IncomeSources) CRUD 操作', () => {
     it('getIncomeSourceRecords 在資料庫無資料時應回傳空陣列', async () => {
       const records = await getIncomeSourceRecords();
@@ -407,7 +379,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
       await expect(addIncomeSource('')).rejects.toThrow(/不可為空/);
       await expect(addIncomeSource('   ')).rejects.toThrow(/不可為空/);
 
-      // 確認未寫入任何 fallback 資料
       const records = await getIncomeSourceRecords();
       expect(records).toEqual([]);
     });
@@ -490,11 +461,9 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
         isForeign: false,
       });
 
-      // 將「薪水」更新為「正職月薪」
       const affected = await updateIncomeSource(incId, '正職月薪');
       expect(affected).toBe(1);
 
-      // 驗證歷史收入記錄中的 source 是否已同步變更
       const incomes = await getIncomes();
       const inc1 = incomes.find((i) => i.amount === 50000);
       const inc2 = incomes.find((i) => i.amount === 8000);
@@ -519,11 +488,9 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
     });
 
     it('getDistinctIncomeSources 應只讀取 incomeSources 設定表，當自設定表刪除後立即不再出現（即使歷史表記錄中仍有該同名來源）', async () => {
-      // 1. 新增設定表記錄
       const id1 = await addIncomeSource('薪資收入');
       const id2 = await addIncomeSource('外包接案');
 
-      // 2. 建立包含「外包接案」與僅存在於歷史表記錄的「舊歷史收入」
       await addIncome({
         date: '2026-11-01',
         source: '外包接案',
@@ -539,16 +506,13 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
         isForeign: false,
       });
 
-      // 3. 初始讀取：應只包含設定表之項目，歷史表記錄的「舊歷史收入」不應被讀出
       let distinct = await getDistinctIncomeSources();
       expect(distinct).toContain('薪資收入');
       expect(distinct).toContain('外包接案');
       expect(distinct).not.toContain('舊歷史收入');
 
-      // 4. 自 incomeSources 設定表刪除「外包接案」
       await deleteIncomeSource(id2);
 
-      // 5. 再次呼叫 getDistinctIncomeSources()，即使 incomes 表中仍有「外包接案」，也不應再出現
       distinct = await getDistinctIncomeSources();
       expect(distinct).toContain('薪資收入');
       expect(distinct).not.toContain('外包接案');
@@ -556,10 +520,8 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
     });
 
     it('getDistinctIncomeSources 當 incomeSources 設定表為空（0 筆）時，即使 incomes 歷史表記錄中存在多筆歷史來源，必須回傳空陣列 []，嚴禁回退讀取歷史表記錄', async () => {
-      // 確保 incomeSources 設定表為空（0 筆）
       expect(await db.incomeSources.count()).toBe(0);
 
-      // 寫入多筆歷史收入記錄（模擬曾有記帳歷史但設定表尚未建立或已被全部清空的情境）
       await addIncome({
         date: '2026-11-01',
         source: '歷史正職薪水',
@@ -575,7 +537,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
         isForeign: false,
       });
 
-      // 驗證 incomes 表確實存在歷史資料
       expect(await db.incomes.count()).toBe(2);
 
       // 呼叫 getDistinctIncomeSources()，依據新規格必須回傳空陣列 []，嚴禁回退讀取 incomes 歷史記錄（防止刪除所有設定後歷史來源死灰復燃）
@@ -584,9 +545,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
     });
   });
 
-  // ==========================================
-  // 4. 回饋來源管理 (RewardSources) CRUD 測試
-  // ==========================================
   describe('回饋來源管理 (RewardSources) CRUD 操作', () => {
     it('getRewardSourceRecords 在資料庫無資料時應回傳空陣列', async () => {
       const records = await getRewardSourceRecords();
@@ -614,7 +572,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
       await expect(addRewardSource('')).rejects.toThrow(/不可為空/);
       await expect(addRewardSource('   ')).rejects.toThrow(/不可為空/);
 
-      // 確認未寫入任何 fallback 資料
       const records = await getRewardSourceRecords();
       expect(records).toEqual([]);
     });
@@ -693,11 +650,9 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
         amount: 50,
       });
 
-      // 將「街口幣」更新為「街口幣點數」
       const affected = await updateRewardSource(rewId, '街口幣點數');
       expect(affected).toBe(1);
 
-      // 驗證歷史回饋記錄中的 sourceName 是否已同步變更
       const rewards = await getRewards();
       const rew1 = rewards.find((r) => r.amount === 120);
       const rew2 = rewards.find((r) => r.amount === 50);
@@ -725,11 +680,9 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
       const getDistinctRewardSources = (dbModule as any).getDistinctRewardSources;
       expect(typeof getDistinctRewardSources, 'getDistinctRewardSources 必須為公開導出之函式').toBe('function');
 
-      // 1. 新增設定表記錄
       const id1 = await addRewardSource('LINE Points');
       const id2 = await addRewardSource('街口幣');
 
-      // 2. 建立包含「街口幣」與僅存在於歷史表的「舊全聯點數」之記錄
       await addReward({
         yearMonth: '2026-11',
         sourceName: '街口幣',
@@ -741,16 +694,13 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
         amount: 80,
       });
 
-      // 3. 初始讀取：應只包含設定表之項目，歷史表記錄的「舊全聯點數」不應出現
       let distinct = await getDistinctRewardSources();
       expect(distinct).toContain('LINE Points');
       expect(distinct).toContain('街口幣');
       expect(distinct).not.toContain('舊全聯點數');
 
-      // 4. 自 rewardSources 設定表刪除「街口幣」
       await deleteRewardSource(id2);
 
-      // 5. 再次呼叫 getDistinctRewardSources()，即使 rewards 歷史表記錄中仍有「街口幣」，也不應再出現
       distinct = await getDistinctRewardSources();
       expect(distinct).toContain('LINE Points');
       expect(distinct).not.toContain('街口幣');
@@ -758,12 +708,8 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
     });
   });
 
-  // ==========================================
-  // 5. 清空全庫資料 (clearAllDatabaseData) 與重設測試
-  // ==========================================
   describe('全庫資料清空 (clearAllDatabaseData) 與計數器重設', () => {
     it('clearAllDatabaseData 應能一次清空 7 個資料表之全部內容', async () => {
-      // 1. 在 7 個資料表中各填入一筆測試資料
       await addExpense({
         date: '2026-11-08',
         merchant: '7-11',
@@ -789,7 +735,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
       await addIncomeSource('測試收入');
       await addRewardSource('測試回饋');
 
-      // 驗證寫入成功
       expect(await db.expenses.count()).toBe(1);
       expect(await db.incomes.count()).toBe(1);
       expect(await db.rewards.count()).toBe(1);
@@ -798,10 +743,8 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
       expect(await db.incomeSources.count()).toBe(1);
       expect(await db.rewardSources.count()).toBe(1);
 
-      // 2. 執行全庫清空
       await clearAllDatabaseData();
 
-      // 3. 驗證 7 個表格筆數全為 0
       expect(await db.expenses.count()).toBe(0);
       expect(await db.incomes.count()).toBe(0);
       expect(await db.rewards.count()).toBe(0);
@@ -812,7 +755,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
     });
 
     it('clearAllDatabaseData 執行後，各表之 autoIncrement 計數器應重設，新增記錄由 ID 1 開始', async () => {
-      // 填入並清空
       await addCategory({ name: '舊分類', type: 'expense', isDefault: false });
       await addPaymentMethod('舊支付');
       await addIncomeSource('舊收入');
@@ -820,7 +762,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
 
       await clearAllDatabaseData();
 
-      // 清空後再次新增，檢驗 ID 是否重新從 1 開始計算
       const catId = await addCategory({ name: '新分類', type: 'expense', isDefault: false });
       const payId = await addPaymentMethod('新支付');
       const incId = await addIncomeSource('新收入');
@@ -833,7 +774,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
     });
 
     it('clearMerchantItemsCache 能正確清空記憶體中的商家商品快取', async () => {
-      // 寫入商品快取
       cacheMerchantItems('測試咖啡廳', [
         { id: '1', type: 'item', name: '拿鐵', quantity: 1, unitPrice: 85, subtotal: 85, category: '餐飲' },
       ]);
@@ -842,7 +782,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
       expect(items.length).toBe(1);
       expect(items[0].name).toBe('拿鐵');
 
-      // 清空快取
       clearMerchantItemsCache();
 
       items = await getItemsByMerchant('測試咖啡廳');
@@ -850,34 +789,25 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
     });
 
     it('clearAllDatabaseData 執行後應一併清空商家商品之記憶體快取', async () => {
-      // 1. 寫入商品快取至記憶體
       cacheMerchantItems('快取測試店家', [
         { id: '1', type: 'item', name: '招牌奶茶', quantity: 1, unitPrice: 50, subtotal: 50, category: '餐飲' },
       ]);
 
-      // 驗證快取確實存在
       let cachedItems = await getItemsByMerchant('快取測試店家');
       expect(cachedItems.length).toBe(1);
       expect(cachedItems[0].name).toBe('招牌奶茶');
 
-      // 2. 僅呼叫 clearAllDatabaseData()，不手動呼叫 clearMerchantItemsCache()
       await clearAllDatabaseData();
 
-      // 3. 驗證記憶體快取已被徹底清空
       cachedItems = await getItemsByMerchant('快取測試店家');
       expect(cachedItems.length).toBe(0);
     });
   });
 
-  // ==========================================
-  // 6. 資料庫版本升級 (version 4) 與歷史來源自動遷移測試
-  // ==========================================
   describe('資料庫版本升級 (version 4) 與歷史來源自動遷移', () => {
     it('TrackerDatabase 應宣告 version(6) 並包含 incomeSources、rewardSources 與 merchants 資料表', async () => {
-      // 驗證目前資料庫版本號為 6
       expect(db.verno).toBe(6);
 
-      // 驗證 8 個表格皆正常宣告存在
       expect(db.tables.map((t) => t.name)).toEqual(
         expect.arrayContaining([
           'expenses',
@@ -895,7 +825,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
     it('version(4) upgrade 遷移應自動從歷史 incomes 與 rewards 提取不重複非空來源寫入新表', async () => {
       const upgradeDbName = `UpgradeTestDB_${Date.now()}`;
 
-      // 1. 建立舊版本資料庫 (模擬 Version 3，尚無 incomeSources / rewardSources 表)
       const oldDb = new Dexie(upgradeDbName);
       oldDb.version(3).stores({
         expenses: '++id, date, merchant, paymentMethod, totalAmount, isForeign',
@@ -906,7 +835,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
       });
       await oldDb.open();
 
-      // 寫入包含重複、前後空白與空白值的歷史收入與回饋記錄
       await oldDb.table('incomes').bulkAdd([
         { date: '2026-11-01', source: '正職薪水', category: '薪資', amount: 50000, isForeign: false },
         { date: '2026-11-02', source: '  正職薪水  ', category: '薪資', amount: 3000, isForeign: false },
@@ -923,19 +851,16 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
 
       oldDb.close();
 
-      // 2. 使用新版 TrackerDatabase 開啟同一資料庫以觸發 version(4) upgrade 遷移
       const upgradedDb = new TrackerDatabase(upgradeDbName);
       await upgradedDb.open();
 
       expect(upgradedDb.verno).toBe(6);
 
-      // 3. 驗證 incomeSources 自動提取與去重結果
       const incomeSources = await upgradedDb.incomeSources.toArray();
       const incomeSourceNames = incomeSources.map((s) => s.name);
       expect(incomeSourceNames).toHaveLength(2);
       expect(incomeSourceNames).toEqual(expect.arrayContaining(['正職薪水', '股票股利']));
 
-      // 4. 驗證 rewardSources 自動提取與去重結果
       const rewardSources = await upgradedDb.rewardSources.toArray();
       const rewardSourceNames = rewardSources.map((r) => r.name);
       expect(rewardSourceNames).toHaveLength(2);
@@ -946,9 +871,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
     });
   });
 
-  // ==========================================
-  // 7. 選單預設項目 (isPreferred) 與 version(5) 遷移測試
-  // ==========================================
   describe('選單預設項目 (isPreferred) 管理與舊資料庫遷移', () => {
     it('新增第一筆分類與設定項目時應自動設為預設，後續新增不會覆蓋原有預設', async () => {
       const cat1 = await addCategory({ name: '餐飲', type: 'expense', isDefault: false });
@@ -972,7 +894,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
       await setPreferredCategory(idB);
       expect(await getPreferredCategoryName('expense')).toBe('A交通');
 
-      // 刪除目前預設 'A交通'，剩餘只有 'B餐飲' 應自動成為預設
       await deleteCategory(idB);
       const remaining = await getCategories('expense');
       expect(remaining).toHaveLength(1);
@@ -980,7 +901,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
       expect(remaining[0].isPreferred).toBe(true);
       expect(await getPreferredCategoryName('expense')).toBe('B餐飲');
 
-      // 測試收入來源與回饋來源切換預設
       const src1 = await addIncomeSource('接案');
       const src2 = await addIncomeSource('薪資');
       await setPreferredIncomeSource(src2);
@@ -1038,29 +958,22 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
     });
   });
 
-  // ==========================================
-  // 7. 店家管理與多選常用 (merchants) 測試
-  // ==========================================
   describe('店家管理與多選常用 (merchants)', () => {
     it('新增店家預設不設為常用，且可多選切換與全部取消', async () => {
       const id1 = await addMerchant('全家便利商店');
       const id2 = await addMerchant('星巴克');
       const id3 = await addMerchant('7-ELEVEN');
 
-      // 預設皆不為常用，不自動設定
       expect(await getPreferredMerchants()).toEqual([]);
 
-      // 多選開啟 2 個常用店家
       await togglePreferredMerchant(id1);
       await togglePreferredMerchant(id2);
       expect(await getPreferredMerchants()).toEqual(['全家便利商店', '星巴克']);
 
-      // 全部取消後維持空陣列，不自動補齊
       await togglePreferredMerchant(id1);
       await togglePreferredMerchant(id2);
       expect(await getPreferredMerchants()).toEqual([]);
 
-      // id3 仍存在於設定表
       const records = await getMerchantRecords();
       expect(records.map((r) => r.id)).toContain(id3);
     });

@@ -1,15 +1,4 @@
 <script setup lang="ts">
-/**
- * @file InvestmentHoldingsView.vue
- * @description Sand Dollar 投資模式「💼 持倉總覽」主視圖元件
- *
- * 核心職責：
- * 1. 無帳戶時提供 2 步驟引導空狀態（建立第一個帳戶 → 匯入或記一筆交易）。
- * 2. 透過確定性帳務重放引擎（replayLedger）計算全部帳戶或單一帳戶之總資產、
- *    未實現損益、累積淨投入本金與多幣別現金池（含移動平均換匯成本與即時折算）。
- * 3. 提供資產類別快篩、排序、單檔持倉卡片、手風琴未沖銷買進批次展開、
- *    「賣出此標的」跳轉、手動改價／改匯率彈窗與漲跌配色偏好即時切換。
- */
 
 import { ref, computed, onMounted } from 'vue';
 import type {
@@ -51,13 +40,10 @@ import ManualPriceModal, {
   type ManualPriceModalTarget,
 } from '@/components/investment/ManualPriceModal.vue';
 
-/** 投資類別快篩類型 */
 type AssetFilterCategory = 'all' | 'tw' | 'us' | 'fund';
 
-/** 持倉排序方式 */
 type HoldingSortOption = 'value_desc' | 'pnl_desc' | 'rate_desc' | 'symbol_asc';
 
-/** 彙總後的現金池顯示項目 */
 interface AggregatedCashPool {
   currency: string;
   balance: number;
@@ -76,7 +62,6 @@ const emit = defineEmits<{
 
 const { pnlScheme } = useInvestmentPreferences();
 
-/** 原始資料庫狀態 */
 const accounts = ref<InvestmentAccount[]>([]);
 const events = ref<InvestmentEvent[]>([]);
 const priceSnapshots = ref<MarketPriceSnapshot[]>([]);
@@ -84,20 +69,17 @@ const fxSnapshots = ref<MarketFxSnapshot[]>([]);
 const syncMeta = ref<MarketSyncMetadata | null>(null);
 const isLoading = ref(true);
 
-/** 畫面篩選與展開控制狀態 */
 const selectedAccountId = ref<'all' | number>('all');
 const selectedAssetFilter = ref<AssetFilterCategory>('all');
 const sortOption = ref<HoldingSortOption>('value_desc');
 const isCashPoolExpanded = ref(false);
 const expandedLotKeys = ref<Record<string, boolean>>({});
 
-/** 行情重整非阻斷提示訊息與狀態等級 */
 const isSyncingQuotes = ref(false);
 const quoteNoticeMessage = ref('');
 const quoteNoticeKind = ref<'info' | 'warning' | 'error'>('info');
 const quoteAuthRequired = ref(false);
 
-/** 格式化本機行情最新資料時間（取遠端資料更新時間，無則退回本機快照最新日期） */
 const latestDataTimeLabel = computed<string>(() => {
   const candidates: number[] = [];
   for (const iso of [syncMeta.value?.pricesUpdatedAt, syncMeta.value?.fxUpdatedAt]) {
@@ -126,7 +108,6 @@ const latestDataTimeLabel = computed<string>(() => {
   return latestDate;
 });
 
-/** 彈窗控制狀態 */
 const isAccountModalOpen = ref(false);
 const editingAccount = ref<InvestmentAccount | null>(null);
 const isPriceModalOpen = ref(false);
@@ -152,7 +133,6 @@ async function loadPortfolioData(): Promise<void> {
     fxSnapshots.value = loadedFx;
     syncMeta.value = loadedSyncMeta;
 
-    // 若選取中的帳戶已不存在，安全退回全部帳戶
     if (
       selectedAccountId.value !== 'all' &&
       !loadedAccounts.some((a) => a.id === selectedAccountId.value)
@@ -164,7 +144,6 @@ async function loadPortfolioData(): Promise<void> {
   }
 }
 
-/** 帳戶 ID 對照名稱映射表 */
 const accountNameMap = computed(() => {
   const map = new Map<number, string>();
   for (const acc of accounts.value) {
@@ -175,7 +154,6 @@ const accountNameMap = computed(() => {
   return map;
 });
 
-/** 完整帳務重放計算結果 */
 const replayResult = computed<LedgerReplayResult>(() =>
   replayLedger(accounts.value, events.value, {
     priceSnapshots: priceSnapshots.value,
@@ -183,7 +161,6 @@ const replayResult = computed<LedgerReplayResult>(() =>
   }),
 );
 
-/** 最新對台幣匯率快照映射表 */
 const latestFxToTwdMap = computed(() => {
   const map = new Map<string, MarketFxSnapshot>();
   for (const snap of fxSnapshots.value) {
@@ -200,7 +177,6 @@ const latestFxToTwdMap = computed(() => {
   return map;
 });
 
-/** 依帳戶篩選後的帳戶狀態清單 */
 const filteredAccountStates = computed(() => {
   const allStates = Object.values(replayResult.value.accountStates);
   if (selectedAccountId.value === 'all') {
@@ -209,7 +185,6 @@ const filteredAccountStates = computed(() => {
   return allStates.filter((s) => s.accountId === selectedAccountId.value);
 });
 
-/** 依帳戶篩選並依幣別合併後的多幣別現金池清單 */
 const aggregatedCashPools = computed<AggregatedCashPool[]>(() => {
   const map = new Map<
     string,
@@ -222,7 +197,6 @@ const aggregatedCashPools = computed<AggregatedCashPool[]>(() => {
 
   for (const accState of filteredAccountStates.value) {
     for (const pool of Object.values(accState.cashPools)) {
-      // 保留正數與負數外幣現金池（僅略過已歸零之非台幣池）
       if (Math.abs(pool.balance) <= LEDGER_EPSILON && pool.currency !== 'TWD') continue;
       const entry = map.get(pool.currency) ?? {
         balance: 0,
@@ -238,7 +212,6 @@ const aggregatedCashPools = computed<AggregatedCashPool[]>(() => {
     }
   }
 
-  // 若篩選狀態下尚無 TWD 紀錄（理論上開戶就有），補上 0 以便介面穩定
   if (filteredAccountStates.value.length > 0 && !map.has('TWD')) {
     map.set('TWD', { balance: 0, totalTwdCost: 0, fallbackRate: 1 });
   }
@@ -273,7 +246,6 @@ const aggregatedCashPools = computed<AggregatedCashPool[]>(() => {
   });
 });
 
-/** 依帳戶篩選後的持有標的清單（尚未套用類別與排序） */
 const accountFilteredHoldings = computed<HoldingSummary[]>(() => {
   const list = replayResult.value.holdings;
   if (selectedAccountId.value === 'all') {
@@ -282,7 +254,6 @@ const accountFilteredHoldings = computed<HoldingSummary[]>(() => {
   return list.filter((h) => h.accountId === selectedAccountId.value);
 });
 
-/** 核心統計指標（隨帳戶篩選連動） */
 const portfolioMetrics = computed(() => {
   const netCapitalTwd = filteredAccountStates.value.reduce((sum, s) => sum + s.netCapitalTwd, 0);
   const totalCashTwd = aggregatedCashPools.value.reduce((sum, p) => sum + p.twdEquivalent, 0);
@@ -297,7 +268,6 @@ const portfolioMetrics = computed(() => {
       totalMarketValueTwd += h.marketValueTwd;
       totalUnrealizedPnlTwd += h.unrealizedPnlTwd ?? 0;
     } else {
-      // 若尚未設定任何市價，市值暫以成本估計以免總資產低估為僅剩現金
       totalMarketValueTwd += h.totalCostTwd;
     }
   }
@@ -317,7 +287,6 @@ const portfolioMetrics = computed(() => {
   };
 });
 
-/** 依類別篩選並排序後之持倉卡片清單 */
 const displayedHoldings = computed<HoldingSummary[]>(() => {
   const filtered = accountFilteredHoldings.value.filter((h) => {
     if (selectedAssetFilter.value === 'all') return true;
@@ -349,7 +318,6 @@ const displayedHoldings = computed<HoldingSummary[]>(() => {
   });
 });
 
-/** 依 (accountId, symbol) 分組的未沖銷買進批次映射表 */
 const openLotsByKey = computed(() => {
   const map = new Map<string, OpenLot[]>();
   for (const lot of replayResult.value.openLots) {
@@ -364,15 +332,11 @@ const openLotsByKey = computed(() => {
   return map;
 });
 
-/** 目前選取的單一帳戶物件（若為全部帳戶則回傳 null） */
 const currentSelectedAccount = computed(() => {
   if (selectedAccountId.value === 'all') return null;
   return accounts.value.find((a) => a.id === selectedAccountId.value) ?? null;
 });
 
-/**
- * 格式化單價或淨值（保留至多 4 位小數）
- */
 function formatUnitPrice(price: number | undefined, currency: string): string {
   if (price === undefined || !Number.isFinite(price)) return '—';
   const formatted = price.toLocaleString('zh-TW', {
@@ -382,9 +346,6 @@ function formatUnitPrice(price: number | undefined, currency: string): string {
   return `${currency} ${formatted}`;
 }
 
-/**
- * 取得資產類別繁體中文顯示標籤
- */
 function getAssetTypeLabel(assetType?: InvestmentAssetType): string {
   switch (assetType) {
     case 'tw_stock':
@@ -406,9 +367,6 @@ function getAssetTypeLabel(assetType?: InvestmentAssetType): string {
   }
 }
 
-/**
- * 計算單檔持倉於目前總資產中之佔比百分比字串
- */
 function getHoldingWeightText(holding: HoldingSummary): string {
   const totalAssets = portfolioMetrics.value.totalAssetsTwd;
   if (totalAssets <= LEDGER_EPSILON) return '0.0%';
@@ -417,31 +375,19 @@ function getHoldingWeightText(holding: HoldingSummary): string {
   return `${pct.toFixed(1)}%`;
 }
 
-/**
- * 取得特定持倉所屬未沖銷批次陣列
- */
 function getLotsForHolding(holding: HoldingSummary): OpenLot[] {
   return openLotsByKey.value.get(`${holding.accountId}__${holding.symbol}`) ?? [];
 }
 
-/**
- * 檢查持倉卡片之批次手風琴是否展開
- */
 function isLotExpanded(holding: HoldingSummary): boolean {
   return Boolean(expandedLotKeys.value[`${holding.accountId}__${holding.symbol}`]);
 }
 
-/**
- * 切換持倉卡片之批次手風琴展開狀態
- */
 function toggleLotAccordion(holding: HoldingSummary): void {
   const key = `${holding.accountId}__${holding.symbol}`;
   expandedLotKeys.value[key] = !expandedLotKeys.value[key];
 }
 
-/**
- * 開啟編輯目前選取帳戶彈窗
- */
 function openEditAccountModal(account: InvestmentAccount): void {
   editingAccount.value = account;
   isAccountModalOpen.value = true;
@@ -455,9 +401,6 @@ function handleAccessLogin(): void {
   window.location.assign(`/api/auth?returnTo=${encodeURIComponent(returnTo)}`);
 }
 
-/**
- * 帳戶儲存成功後重新載入資料，並自動切換至新建立的帳戶（若原本處於空狀態）
- */
 async function handleAccountSaved(accountId: number): Promise<void> {
   const wasEmpty = accounts.value.length === 0;
   isAccountModalOpen.value = false;
@@ -468,9 +411,6 @@ async function handleAccountSaved(accountId: number): Promise<void> {
   }
 }
 
-/**
- * 開啟手動改價彈窗（標的市價）
- */
 function openManualPriceModal(holding: HoldingSummary): void {
   priceModalTarget.value = {
     mode: 'price',
@@ -482,9 +422,6 @@ function openManualPriceModal(holding: HoldingSummary): void {
   isPriceModalOpen.value = true;
 }
 
-/**
- * 開啟手動更新匯率彈窗
- */
 function openManualFxModal(pool: AggregatedCashPool): void {
   priceModalTarget.value = {
     mode: 'fx',
@@ -495,9 +432,6 @@ function openManualFxModal(pool: AggregatedCashPool): void {
   isPriceModalOpen.value = true;
 }
 
-/**
- * 手動行情／匯率更新成功後重新載入並即時重算
- */
 async function handlePriceSaved(): Promise<void> {
   isPriceModalOpen.value = false;
   priceModalTarget.value = null;
@@ -525,7 +459,6 @@ async function handleRefreshQuotes(): Promise<void> {
       return;
     }
 
-    // 檢查是否有遠端尚未追蹤的新持倉標的或本機尚無快照之外幣
     const [held, trackedCache, latestFx] = await Promise.all([
       extractHeldAssetsAndCurrencies(),
       getAllTrackedAssetsCache(),

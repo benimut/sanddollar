@@ -1,13 +1,3 @@
-/**
- * @file transactionList_full_edit.spec.ts
- * @description 明細列表完整編輯流程與跨元件聯動單元測試套件 (TransactionList Full Edit Suite)
- *
- * 定案規格：
- * 1. 在 TransactionList.vue 點擊「編輯」時，emit 'edit' 事件通知父元件（App.vue）。
- * 2. 父元件收到後切換回「記帳」頁籤，並將完整資料帶入記帳表單 (TransactionForm.vue)。
- * 3. 記帳表單進入編輯模式（顯示「修改支出/收入/回饋記錄」），完整填入原有品項、店家、日期、金額等。
- * 4. 儲存完成後，呼叫 updateExpense / updateIncome / updateReward 更新 IndexedDB，並自動切換回「明細」分頁重新呈現。
- */
 
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
@@ -104,7 +94,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         const editBtns = Array.from(container.querySelectorAll<HTMLButtonElement>('button.btn-edit'));
         expect(editBtns.length).toBeGreaterThan(0);
 
-        // 點擊編輯按鈕
         editBtns[0].click();
         await flushAsync(50);
 
@@ -122,7 +111,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
 
   describe('2. App.vue 頂層完整編輯聯動流程 (End-to-End Workflow)', () => {
     it('在明細點擊支出「編輯」後切換至「記帳」頁籤進入編輯模式，修改品項與金額儲存後自動返回明細頁籤', async () => {
-      // 預先建立對應的支出分類與支付方式設定
       if (db.categories) {
         await db.categories.add({ name: '餐飲', type: 'expense', isDefault: true });
       }
@@ -153,13 +141,11 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
 
       const expId = await addExpense(initialExpense);
 
-      // 掛載 App.vue
       const { container, cleanup } = mountComponent(App);
 
       try {
         await flushAsync(100);
 
-        // 2. 切換至「明細」分頁
         const listNavBtn = Array.from(container.querySelectorAll('nav button')).find((b) =>
           b.textContent?.includes('明細')
         );
@@ -167,37 +153,31 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         listNavBtn!.click();
         await flushAsync(100);
 
-        // 3. 在明細列表中尋找編輯按鈕並點擊
         const editBtn = container.querySelector<HTMLButtonElement>('button.btn-edit');
         expect(editBtn, '明細列表應有編輯按鈕').toBeTruthy();
         editBtn!.click();
         await flushAsync(100);
 
-        // 4. 驗證 App 自動切換回「記帳」分頁
         const transactionNavBtn = Array.from(container.querySelectorAll('nav button')).find((b) =>
           b.textContent?.includes('記帳')
         );
         expect(transactionNavBtn?.getAttribute('aria-selected')).toBe('true');
 
-        // 5. 驗證表單呈現編輯模式（例如包含「修改支出」字樣）
         const formTitleOrSubmit = container.textContent;
         expect(
           formTitleOrSubmit?.includes('修改支出') || formTitleOrSubmit?.includes('更新支出'),
           '記帳表單應進入修改支出模式'
         ).toBe(true);
 
-        // 6. 驗證品名輸入框已帶入「藜麥燒肉珍珠堡」
         const nameInput = container.querySelector<HTMLInputElement>('#expense-name');
         expect(nameInput?.value).toBe('藜麥燒肉珍珠堡');
 
-        // 7. 使用者修改單價為 120
         const priceInput = container.querySelector<HTMLInputElement>('#expense-amount');
         expect(priceInput).toBeTruthy();
         priceInput!.value = '120';
         priceInput!.dispatchEvent(new Event('input'));
         await flushAsync(50);
 
-        // 8. 點擊「修改支出記錄」/「儲存」按鈕
         const submitBtn = container.querySelector<HTMLButtonElement>(
           '#btn-submit-expense, button[type="submit"]'
         );
@@ -212,7 +192,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         expect(updated?.items[0].unitPrice).toBe(120);
         expect(updated?.totalAmount).toBe(120);
 
-        // 10. 驗證儲存完成後自動切換回「明細」分頁
         expect(listNavBtn?.getAttribute('aria-selected')).toBe('true');
       } finally {
         cleanup();
@@ -220,7 +199,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
     });
 
     it('在明細點擊收入「編輯」後切換至「記帳」頁籤進入編輯模式，修改金額儲存後自動返回明細頁籤', async () => {
-      // 預先建立對應的收入分類與來源設定
       if (db.categories) {
         await db.categories.add({ name: '兼職', type: 'income', isDefault: true });
       }
@@ -246,32 +224,27 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
       try {
         await flushAsync(100);
 
-        // 切換至「明細」分頁
         const listNavBtn = Array.from(container.querySelectorAll('nav button')).find((b) =>
           b.textContent?.includes('明細')
         );
         listNavBtn!.click();
         await flushAsync(100);
 
-        // 點擊編輯
         const editBtn = container.querySelector<HTMLButtonElement>('button.btn-edit');
         editBtn!.click();
         await flushAsync(100);
 
-        // 驗證進入修改收入模式
         expect(
           container.textContent?.includes('修改收入') || container.textContent?.includes('更新收入'),
           '記帳表單應進入修改收入模式'
         ).toBe(true);
 
-        // 修改金額為 9500
         const amountInput = container.querySelector<HTMLInputElement>('#income-amount');
         expect(amountInput).toBeTruthy();
         amountInput!.value = '9500';
         amountInput!.dispatchEvent(new Event('input'));
         await flushAsync(50);
 
-        // 點擊儲存
         const submitBtn = container.querySelector<HTMLButtonElement>(
           '#btn-submit-income, button[type="submit"]'
         );
@@ -283,7 +256,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         const updated = incomes.find((i) => i.id === incId);
         expect(updated?.amount).toBe(9500);
 
-        // 驗證自動返回明細頁
         expect(listNavBtn?.getAttribute('aria-selected')).toBe('true');
       } finally {
         cleanup();
@@ -293,7 +265,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
 
   describe('3. 明細列表分類篩選與關鍵字搜尋功能 (Filter & Search Workflow)', () => {
     beforeEach(async () => {
-      // 建立測試資料
       await addExpense({
         date: '2026-11-02',
         merchant: '星巴克',
@@ -375,7 +346,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         const categoryFilter = container.querySelector<HTMLSelectElement>('#filter-category');
         expect(categoryFilter).not.toBeNull();
 
-        // 選擇「餐飲」分類
         categoryFilter!.value = '餐飲';
         categoryFilter!.dispatchEvent(new Event('change'));
         await flushAsync(50);
@@ -402,7 +372,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         const keywordFilter = container.querySelector<HTMLInputElement>('#filter-keyword');
         expect(keywordFilter).not.toBeNull();
 
-        // 搜尋店家「誠品」
         keywordFilter!.value = '誠品';
         keywordFilter!.dispatchEvent(new Event('input'));
         await flushAsync(50);
@@ -411,7 +380,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         expect(content).toContain('誠品書店');
         expect(content).not.toContain('星巴克');
 
-        // 搜尋品名「焦糖」
         keywordFilter!.value = '焦糖';
         keywordFilter!.dispatchEvent(new Event('input'));
         await flushAsync(50);
@@ -434,7 +402,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         if (db.rewards) await db.rewards.clear();
       }
 
-      // 建立一筆多品項不同分類的消費：品項 A「餐飲」200元、品項 B「生活」500元，整筆總額 700元
       await addExpense({
         date: '2026-11-15',
         merchant: '複合生活選物',
@@ -479,12 +446,10 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         expect(toggleBtn, '應具備當月收支摘要展開切換按鈕').toBeDefined();
         expect(toggleBtn?.getAttribute('aria-expanded')).toBe('false');
 
-        // 預設收折狀態下不應顯示當月支出、當月收入、當月結餘卡片
         expect(container.textContent).not.toContain('當月支出');
         expect(container.textContent).not.toContain('當月收入');
         expect(container.textContent).not.toContain('當月結餘');
 
-        // 點擊展開後應顯示三張統計卡片與對應金額
         toggleBtn!.click();
         await flushAsync(50);
 
@@ -494,7 +459,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         expect(container.textContent).toContain('當月結餘');
         expect(container.textContent).toContain('700');
 
-        // 再次點擊應重新收合
         toggleBtn!.click();
         await flushAsync(50);
 
@@ -515,7 +479,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
       try {
         await flushAsync(100);
 
-        // 先展開當月收支摘要卡片
         const toggleBtn = Array.from(container.querySelectorAll('button')).find((b) =>
           b.textContent?.includes('當月收支摘要')
         );
@@ -526,7 +489,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         const categoryFilter = container.querySelector<HTMLSelectElement>('#filter-category');
         expect(categoryFilter, '應具備分類篩選下拉選單').not.toBeNull();
 
-        // 輔助函式：取得統計卡片中「當月支出」顯示的文字
         const getExpenseCardText = () => {
           const expenseLabel = Array.from(container.querySelectorAll('span')).find(
             (s) => s.textContent?.trim() === '當月支出'
@@ -534,10 +496,8 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
           return expenseLabel?.parentElement?.textContent || '';
         };
 
-        // 1. 未篩選特定分類（全部分類）時，總支出應為整筆 700 元
         expect(getExpenseCardText()).toContain('700');
 
-        // 2. 篩選「餐飲」分類時，統計卡片上的「當月支出」應為 200 元（而非整筆 700 元）
         categoryFilter!.value = '餐飲';
         categoryFilter!.dispatchEvent(new Event('change'));
         await flushAsync(50);
@@ -545,7 +505,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         expect(getExpenseCardText()).toContain('200');
         expect(getExpenseCardText()).not.toContain('700');
 
-        // 3. 篩選「生活」分類時，統計卡片上的「當月支出」應為 500 元（而非整筆 700 元）
         categoryFilter!.value = '生活';
         categoryFilter!.dispatchEvent(new Event('change'));
         await flushAsync(50);
@@ -568,7 +527,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         const categoryFilter = container.querySelector<HTMLSelectElement>('#filter-category');
         expect(categoryFilter, '應具備分類篩選下拉選單').not.toBeNull();
 
-        // 取得單筆支出明細卡片右側金額元素文字（排除頂部統計卡片）
         const getDetailCardAmountText = () => {
           const editBtn = container.querySelector('.btn-edit');
           const card = editBtn?.closest('div.rounded-xl');
@@ -576,10 +534,8 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
           return amountSpan?.textContent?.trim() || '';
         };
 
-        // 1. 未篩選特定分類（全部分類）時，單筆明細卡片顯示金額為整筆 700 元
         expect(getDetailCardAmountText()).toContain('700');
 
-        // 2. 篩選「餐飲」分類時，單筆明細卡片顯示金額應為 200 元（反映該筆在餐飲分類之小計，而非整筆 700 元）
         categoryFilter!.value = '餐飲';
         categoryFilter!.dispatchEvent(new Event('change'));
         await flushAsync(50);
@@ -593,7 +549,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
           '篩選「餐飲」時，單筆明細卡片顯示金額不得再顯示整筆全額 700 元'
         ).not.toContain('700');
 
-        // 3. 篩選「生活」分類時，單筆明細卡片顯示金額應為 500 元（反映該筆在生活分類之小計，而非整筆 700 元）
         categoryFilter!.value = '生活';
         categoryFilter!.dispatchEvent(new Event('change'));
         await flushAsync(50);
@@ -622,7 +577,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         const categoryFilter = container.querySelector<HTMLSelectElement>('#filter-category');
         expect(categoryFilter, '應具備分類篩選下拉選單').not.toBeNull();
 
-        // 取得單筆支出明細卡片右側金額區塊顯示之完整文字
         const getDetailCardRightText = () => {
           const editBtn = container.querySelector('.btn-edit');
           const card = editBtn?.closest('div.rounded-xl');
@@ -636,7 +590,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         expect(allText).not.toContain('(餐飲)');
         expect(allText).not.toContain('(生活)');
 
-        // 2. 篩選「餐飲」分類時，單筆支出卡片右側顯示文字必須包含金額小計 200 與分類標註「(餐飲)」
         categoryFilter!.value = '餐飲';
         categoryFilter!.dispatchEvent(new Event('change'));
         await flushAsync(50);
@@ -645,7 +598,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         expect(foodText, '篩選「餐飲」時，單筆支出卡片右側應顯示金額 200').toContain('200');
         expect(foodText, '篩選「餐飲」時，單筆支出卡片右側文字必須明確標註「(餐飲)」').toContain('(餐飲)');
 
-        // 3. 篩選「生活」分類時，單筆支出卡片右側顯示文字必須包含金額小計 500 與分類標註「(生活)」
         categoryFilter!.value = '生活';
         categoryFilter!.dispatchEvent(new Event('change'));
         await flushAsync(50);
@@ -662,7 +614,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
   describe('5. 規格 v1.3: TransactionList 時區防護行為測試 (Timezone Safeguard)', () => {
     it('在無傳入 initialMonth prop 且處於跨月邊界的清晨時區時，預設月份應採用本地時區年月而非 UTC 年月', async () => {
       // 模擬情境：本地時間為 2026-11-01 02:30:00 (台灣時間 GMT+8)，此時 UTC 時間為 2026-10-31 18:30:00 (10月份)
-      // 若使用 new Date().toISOString().slice(0, 7) 會誤算為 2026-10
       // 規範要求必須依本地時區計算為 2026-11
       const fakeDate = new Date('2026-11-01T02:30:00+08:00');
       vi.useFakeTimers({ toFake: ['Date'] });
@@ -690,7 +641,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
 
   describe('6. 明細排序與分類選單自然文字排序測試', () => {
     it('支出與收入明細應依日期由新到舊排序，日期相同時依寫入順序由後到前排序', async () => {
-      // 寫入不同日期與同日期的多筆支出
       await addExpense({
         date: '2026-11-02',
         merchant: '店家A-1102',
@@ -722,7 +672,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         updatedAt: 3000,
       });
 
-      // 寫入同日期與不同日期的收入
       await addIncome({
         date: '2026-11-01',
         source: '來源1-1101',
@@ -759,7 +708,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         await flushAsync(100);
         const text = container.textContent || '';
 
-        // 支出應依 店家C-1105晚 -> 店家B-1105早 -> 店家A-1102 排列
         const posC = text.indexOf('店家C-1105晚');
         const posB = text.indexOf('店家B-1105早');
         const posA = text.indexOf('店家A-1102');
@@ -767,7 +715,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         expect(posB).toBeGreaterThan(posC);
         expect(posA).toBeGreaterThan(posB);
 
-        // 收入應依 來源3-1104晚 -> 來源2-1104早 -> 來源1-1101 排列
         const inc3 = text.indexOf('來源3-1104晚');
         const inc2 = text.indexOf('來源2-1104早');
         const inc1 = text.indexOf('來源1-1101');
@@ -805,7 +752,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
           container.querySelectorAll<HTMLOptionElement>('#filter-category option')
         ).map((opt) => opt.value);
 
-        // 第一個是空字串「全部分類」，後續應依自然數字順序排列
         expect(options).toEqual(['', '分類1', '分類2', '分類10']);
       } finally {
         cleanup();
@@ -853,7 +799,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         );
         expect(cards).toHaveLength(3);
 
-        // 1. 卡片內不應出現「支出」、「收入」、「回饋」類型標籤文字，並具備對應顏色與左側色條
         const [expCard, incCard, rewCard] = cards;
         expect(expCard.className).toContain('border-l-rose-500');
         expect(incCard.className).toContain('border-l-emerald-500');
@@ -866,7 +811,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
           expect(badgeTexts).not.toContain('回饋');
         }
 
-        // 2. 編輯與刪除按鈕垂直排列 (flex-col)，且按鈕內不含「編輯」「刪除」文字，改為 SVG 圖示
         for (const card of cards) {
           const editBtn = card.querySelector<HTMLButtonElement>('.btn-edit');
           const deleteBtn = card.querySelector<HTMLButtonElement>('.btn-delete');
@@ -880,7 +824,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
           expect(editBtn!.getAttribute('aria-label')).toBeTruthy();
           expect(deleteBtn!.getAttribute('aria-label')).toBeTruthy();
 
-          // 3. 日期與總金額垂直排列（同處於 flex-col 容器內）
           const amountEl = card.querySelector('.text-sm.font-extrabold');
           expect(amountEl).toBeTruthy();
           const dateAndAmountBox = amountEl!.parentElement;
@@ -888,7 +831,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
           expect(dateAndAmountBox?.textContent).toMatch(/2026-11/);
         }
 
-        // 4. 收入分類應位於來源名稱上方，並採垂直排列
         const incHeaderSpans = Array.from(incCard.querySelectorAll('.flex-col > span'));
         expect(incHeaderSpans.length).toBeGreaterThanOrEqual(2);
         expect(incHeaderSpans[0].textContent?.trim()).toBe('薪資');
@@ -932,9 +874,8 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         expect(cardText).not.toContain('商品四不應顯示');
         expect(cardText).toContain('...');
 
-        // 確認商品明細為一筆一行（各自獨立的 div）
         const itemLines = Array.from(card!.querySelectorAll('.text-slate-500 > div'));
-        expect(itemLines.length).toBe(4); // 前三筆商品 + "..." 一行
+        expect(itemLines.length).toBe(4);
         expect(itemLines[0].textContent?.trim()).toBe('商品一 (1x$10)');
         expect(itemLines[1].textContent?.trim()).toBe('商品二 (2x$20)');
         expect(itemLines[2].textContent?.trim()).toBe('商品三 (1x$30)');
@@ -1153,7 +1094,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         card.click();
         await flushAsync(50);
 
-        // 不應觸發編輯事件
         expect(onEdit).not.toHaveBeenCalled();
 
         // 唯讀彈窗應開啟並完整顯示第 4 項商品、折扣、發票號碼與備註
@@ -1171,7 +1111,6 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
     });
 
     it('在唯讀明細彈窗點擊商品品項，應開啟價格趨勢彈窗並呈現跨月份同商店同商品價格變化', async () => {
-      // 跨月份（10 月與 11 月）於同一商店購買同一商品
       await addExpense({
         date: '2026-10-05',
         merchant: '全家便利商店',
@@ -1210,13 +1149,11 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
         card.click();
         await flushAsync(50);
 
-        // 2. 點擊「拿鐵咖啡」品項開啟價格趨勢視窗
         const productBtn = container.querySelector('[data-testid="detail-product-item"]') as HTMLButtonElement;
         expect(productBtn).toBeTruthy();
         productBtn.click();
         await flushAsync(50);
 
-        // 3. 驗證價格趨勢視窗開啟且包含跨月份（10月 + 11月）兩筆歷史紀錄
         const priceModal = container.querySelector('[data-testid="price-history-modal"]');
         expect(priceModal).toBeTruthy();
         expect(priceModal!.querySelector('[data-testid="selected-merchant-label"]')?.textContent?.trim()).toBe('全家便利商店');

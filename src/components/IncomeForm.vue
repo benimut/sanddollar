@@ -1,16 +1,4 @@
 <script setup lang="ts">
-/**
- * @file IncomeForm.vue
- * @description 所得收入表記錄輸入子表單元件
- *
- * 核心業務職責：
- * 1. 國內/海外模式置頂切換（預設國內）。
- * 2. 移除存入帳戶欄位，簡化收入記錄輸入。
- * 3. 分類支援「新增」選項，選中時展開自訂輸入框，未填寫直接儲存自動 fallback 為「其他」。
- * 4. 海外外幣模式排版一致化：將幣別、外幣金額與台幣到帳金額整合於同一區塊內並列展示。
- * 5. 海外手續費輸入與雙幣別切換：支援台幣 (TWD) 或外幣輸入，自動換算等值台幣手續費並寫入 fee。
- * 6. 支援舊記錄編輯模式：帶入歷史資料修改並呼叫 updateIncome。
- */
 
 import { ref, computed, onMounted, watch } from 'vue';
 import {
@@ -36,31 +24,22 @@ const emit = defineEmits<{
   (e: 'cancel'): void;
 }>();
 
-/** 是否處於編輯舊記錄模式 */
 const isEditMode = computed(() => !!props.editData && !!props.editData.id);
 
-// ==================== 國內 / 海外切換 ====================
-/** 是否為海外外幣收入交易（預設為 false 國內） */
 const isForeignIncome = ref(false);
 
 // 歷史收入來源不重複清單
 const distinctSources = ref<string[]>([]);
-/** 使用者設定的預設收入來源 */
 const defaultIncomeSource = ref('');
 
-/** 是否正在新增自訂收入來源 */
 const isAddingSource = ref(false);
-/** 自訂輸入之新收入來源名稱 */
 const customSourceName = ref('');
-/** 收入來源下拉選單選取值 */
 const selectedSourceOption = ref('');
 
-// ==================== 收入表單狀態 ====================
 const incomeDate = ref(getTodayDateString());
 const incomeSource = ref('');
 const incomeCategory = ref('');
 
-// 使用共用 Composable 管理收入分類
 const {
   categories: incomeCategoryList,
   defaultCategory: defaultIncomeCategory,
@@ -75,19 +54,15 @@ const {
   },
 });
 
-/** 備註說明輸入字串 */
 const incomeNote = ref('');
 
-/** 台幣到帳金額 */
 const incomeAmount = ref<number | ''>('');
 
-// 海外收入欄位
 const foreignIncomeCurrency = ref('USD');
 const foreignIncomeAmount = ref<number | ''>('');
 const incomeFeeCurrency = ref('TWD');
 const incomeFeeAmount = ref<number | ''>('');
 
-// 表單驗證錯誤狀態
 const errorMessage = ref('');
 const errorField = ref('');
 
@@ -114,11 +89,6 @@ function errorBorderClass(field: string): string {
   return errorField.value === field ? 'border-rose-500 ring-2 ring-rose-200' : '';
 }
 
-// ==================== 計算屬性 ====================
-
-/**
- * 折合台幣手續費金額
- */
 const calculatedTwdFee = computed(() => {
   if (!isForeignIncome.value) return 0;
   const rawFee = Number(incomeFeeAmount.value) || 0;
@@ -126,7 +96,6 @@ const calculatedTwdFee = computed(() => {
   if (incomeFeeCurrency.value === 'TWD') {
     return Math.round(rawFee);
   }
-  // 外幣手續費依匯率換算為等值台幣手續費
   const fAmt = Number(foreignIncomeAmount.value) || 0;
   const twdAmt = Number(incomeAmount.value) || 0;
   if (fAmt > 0 && twdAmt > 0) {
@@ -136,10 +105,6 @@ const calculatedTwdFee = computed(() => {
   return 0;
 });
 
-/**
- * 實質換算匯率（含手續費之實際換匯匯率）
- * 完整委託 calculateForeignIncome 共用核心邏輯
- */
 const effectiveExchangeRate = computed(() => {
   if (!isForeignIncome.value) return 0;
   const fAmt = Number(foreignIncomeAmount.value) || 0;
@@ -150,13 +115,9 @@ const effectiveExchangeRate = computed(() => {
   const feeRate = twdAmt > 0 && fee > 0 ? fee / twdAmt : 0;
   const res = calculateForeignIncome(fAmt, twdAmt, feeRate);
 
-  // 實質換算匯率：若有手續費則反映等效入帳匯率
   return fAmt > 0 ? (twdAmt + fee) / fAmt : res.effectiveRate;
 });
 
-/**
- * 海外收入換算資訊物件
- */
 const foreignIncomeCalc = computed(() => {
   if (!isForeignIncome.value) return null;
   const fAmt = Number(foreignIncomeAmount.value) || 0;
@@ -173,9 +134,6 @@ const foreignIncomeCalc = computed(() => {
 
 const isListsLoaded = ref(false);
 
-/**
- * 編輯模式下比對設定清單，若分類或收入來源已不存在於目前設定清單中則留空
- */
 function reconcileEditSelections() {
   if (!isEditMode.value || !isListsLoaded.value) return;
 
@@ -197,7 +155,6 @@ function reconcileEditSelections() {
   }
 }
 
-// 監聽 props.editData 進入編輯模式時完整帶入資料
 watch(
   () => props.editData,
   (data) => {
@@ -220,8 +177,6 @@ watch(
   { immediate: true }
 );
 
-// ==================== 生命週期與方法 ====================
-
 onMounted(async () => {
   await Promise.all([
     loadDistinctSources(),
@@ -242,9 +197,6 @@ onMounted(async () => {
   }
 });
 
-/**
- * 讀取收入來源清單（只讀取收入來源設定表，絕不聯集歷史表記錄）
- */
 async function loadDistinctSources() {
   try {
     const [sources, preferred] = await Promise.all([
@@ -260,9 +212,6 @@ async function loadDistinctSources() {
   }
 }
 
-/**
- * 監聽收入來源選單變更
- */
 function handleSourceSelectChange(e: Event) {
   const target = e.target as HTMLSelectElement;
   if (target.value === '__add_new__') {
@@ -274,18 +223,12 @@ function handleSourceSelectChange(e: Event) {
   }
 }
 
-/**
- * 處理自訂收入來源文字輸入
- */
 function handleCustomSourceInput(e: Event) {
   const val = (e.target as HTMLInputElement).value;
   customSourceName.value = val;
   incomeSource.value = val;
 }
 
-/**
- * 監聽收入分類變更，選取「新增」時展開自訂分類輸入框
- */
 function handleCategoryChange(e: Event) {
   const target = e.target as HTMLSelectElement;
   if (target.value === '__add_new__') {
@@ -294,9 +237,6 @@ function handleCategoryChange(e: Event) {
   }
 }
 
-/**
- * 重設表單狀態為初始空白
- */
 function resetForm() {
   clearValidationError();
   incomeDate.value = getTodayDateString();
@@ -315,17 +255,11 @@ function resetForm() {
   incomeCategory.value = defaultIncomeCategory.value || incomeCategoryList.value[0] || '';
 }
 
-/**
- * 取消編輯舊記錄並通知外部
- */
 function handleCancelEdit() {
   resetForm();
   emit('cancel');
 }
 
-/**
- * 驗證收入表單所有必填與數值邊界規則
- */
 function validateIncomeForm(): boolean {
   clearValidationError();
 
@@ -373,15 +307,11 @@ function validateIncomeForm(): boolean {
   return true;
 }
 
-/**
- * 送出儲存收入表記錄
- */
 async function handleSaveIncome() {
   if (!validateIncomeForm()) {
     return;
   }
 
-  // 處理自訂分類建立（無 fallback）
   let finalCategory = incomeCategory.value.trim();
   if (showAddCategory.value || !finalCategory || finalCategory === '__add_new__') {
     const cleanCat = newCategoryName.value.trim();
@@ -389,7 +319,6 @@ async function handleSaveIncome() {
     finalCategory = cleanCat;
   }
 
-  // 處理收入來源（無 fallback）
   let finalSource = '';
   const isAddingState = isAddingSource.value || selectedSourceOption.value === '__add_new__';
   if (isAddingState) {
@@ -426,7 +355,6 @@ async function handleSaveIncome() {
   } else {
     const newId = await addIncome(record);
 
-    // 若本次有新來源，動態更新歷史來源清單並維持自然文字排序
     if (record.source && !distinctSources.value.includes(record.source)) {
       distinctSources.value = sortStringsNaturally([...distinctSources.value, record.source]);
     }

@@ -1,15 +1,3 @@
-/**
- * @file worker/index.ts
- * @description Sanddollar Cloudflare Worker 後端入口（整合 Static Assets 與紙本發票 AI 辨識 API）
- *
- * 核心職責：
- * 1. 提供同源 POST /api/parse-invoice 端點，支援 multipart/form-data 二進位上傳（主力）與 JSON Base64（向下相容）。
- * 2. 以原生 fetch() 直呼 Gemini Interactions REST API（v1beta + Api-Revision: 2026-05-20），移除龐大 SDK 相依以消除冷啟動。
- * 3. 依據前端設定頁選擇（模型、thinking_level、resolution）經白名單與相容性檢核後呼叫模型並回傳結構化 JSON 與效能遙測。
- * 4. 提供 GET /api/auth 檢查／完成 Cloudflare Access 認證；非 /api/* 路徑委派予 Workers Static Assets 託管 Vue SPA。
- * 5. 提供 POST /api/report-bug 端點，驗證錯誤回報請求並透過 GitHub REST API 自動建立 Issue。
- * 6. 掛載 /api/market/* 公開市場行情快取 API 與每日 Cron 排程（委派予 worker/market/handlers）。
- */
 
 import { handleMarketRequest, runMarketCronSync } from './market/handlers';
 import type { D1DatabaseLike } from './market/d1Store';
@@ -21,7 +9,6 @@ import {
 
 /** Cloudflare Worker 環境綁定與 Secret 介面 */
 interface Env {
-  /** Workers Static Assets 靜態資源綁定 */
   ASSETS: Fetcher;
   /** Cloudflare D1 市場行情資料庫綁定 */
   MARKET_DB?: D1DatabaseLike;
@@ -31,11 +18,9 @@ interface Env {
   CF_ACCESS_AUD?: string;
   /** Cloudflare Access Team Domain（選填；設定後強制核對 JWT iss） */
   CF_ACCESS_TEAM_DOMAIN?: string;
-  /** 本機開發環境是否強制啟用 Access JWT 驗證（設為 'true' 啟用） */
   ENFORCE_ACCESS_JWT?: string;
   /** 透過 Cloudflare Worker Secret 注入之 Gemini API 金鑰 */
   GEMINI_API_KEY?: string;
-  /** 每日紙本發票 AI 辨識次數安全上限（未設定或非法時預設為 50 次） */
   DAILY_PARSE_INVOICE_LIMIT?: string;
   /** 透過 Cloudflare Worker Secret 注入之 GitHub Fine-grained PAT（僅需 Issues 讀寫權限） */
   GITHUB_TOKEN?: string;
@@ -45,7 +30,6 @@ interface Env {
   GITHUB_REPO?: string;
 }
 
-/** 支援之圖片 MIME 類型白名單 */
 type SupportedImageMimeType = 'image/jpeg' | 'image/png' | 'image/webp';
 
 /** 支援之 Gemini 模型白名單 */
@@ -55,13 +39,10 @@ type SupportedModelId =
   | 'gemini-3.5-flash-lite'
   | 'gemini-4-hydrogen';
 
-/** 支援之思考層級 */
 type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 
-/** 支援之圖片解析度等級 */
 type MediaResolution = 'low' | 'medium' | 'high';
 
-/** 前端以 JSON 送入之紙本發票辨識請求酬載（向下相容保留） */
 interface ParseInvoiceJsonBody {
   imageBase64?: unknown;
   mimeType?: unknown;
@@ -72,7 +53,6 @@ interface ParseInvoiceJsonBody {
   mediaResolution?: unknown;
 }
 
-/** 前端由電子發票 QR Code 離線預先解出之結構化上下文 */
 interface ParsedQrContext {
   invoiceNumber: string;
   date: string;
@@ -81,7 +61,6 @@ interface ParsedQrContext {
   items: NormalizedInvoiceItem[];
 }
 
-/** 解析後統一之發票請求輸入結構 */
 interface ExtractedInvoiceRequest {
   imageBase64: string;
   mimeType: SupportedImageMimeType;
@@ -93,7 +72,6 @@ interface ExtractedInvoiceRequest {
   mediaResolution: MediaResolution;
 }
 
-/** 回傳予前端之商品明細結構 */
 interface NormalizedInvoiceItem {
   name: string;
   quantity: number;
@@ -102,14 +80,12 @@ interface NormalizedInvoiceItem {
   category: string;
 }
 
-/** 回傳予前端之折抵項目結構 */
 interface NormalizedInvoiceDiscount {
   name: string;
   amount: number;
   category: string;
 }
 
-/** 回傳予前端之完整辨識結果結構（對齊前端 ParsedInvoiceResult） */
 interface NormalizedPaperInvoiceResult {
   merchant: string;
   invoiceNumber: string;
@@ -121,7 +97,6 @@ interface NormalizedPaperInvoiceResult {
   source: 'paper';
 }
 
-/** 回傳予前端之效能與 Token 遙測中繼資料 */
 interface ParseInvoiceMeta {
   model: SupportedModelId;
   thinkingLevel: ThinkingLevel;
@@ -170,42 +145,31 @@ const GEMINI_INTERACTIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/
 /** Gemini Interactions API 修訂版本標頭（啟用新版 steps 與 response_format 結構） */
 const GEMINI_API_REVISION = '2026-05-20';
 
-/** 每日紙本發票 AI 辨識預設安全上限 */
 export const DEFAULT_DAILY_PARSE_INVOICE_LIMIT = 50;
 
-/** 紙本發票 AI 辨識每日計數 KV 鍵名前綴 */
 export const PARSE_INVOICE_QUOTA_KV_PREFIX = 'quota:parse_invoice:';
 
-/** 紙本發票 AI 辨識每日計數 KV 自動過期時間（48 小時） */
 const PARSE_INVOICE_QUOTA_TTL_SECONDS = 172800;
 
-/** 允許之圖片 MIME 類型白名單 */
 const ALLOWED_MIME_TYPES = new Set<SupportedImageMimeType>([
   'image/jpeg',
   'image/png',
   'image/webp',
 ]);
 
-/** 二進位上傳圖片最大位元組數（2MB） */
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 
-/** JSON 請求本文最大位元組數（約 3MB） */
 const MAX_REQUEST_BYTES = 3 * 1024 * 1024;
 
-/** 單張圖片 Base64 字串長度上限（約對應原始影像 2MB） */
 const MAX_BASE64_LENGTH = 2_800_000;
 
-/** 最多接受之支出分類筆數 */
 const MAX_CATEGORIES_COUNT = 60;
 
-/** 單一分類名稱最大字元長度 */
 const MAX_CATEGORY_NAME_LENGTH = 40;
 
-/** 預設模型與圖片解析度 */
 const DEFAULT_MODEL: SupportedModelId = 'gemini-3.6-flash';
 const DEFAULT_MEDIA_RESOLUTION: MediaResolution = 'medium';
 
-/** 各模型支援之思考層級規則與預設值 */
 const MODEL_THINKING_RULES: Record<
   SupportedModelId,
   { allowed: readonly ThinkingLevel[]; defaultLevel: ThinkingLevel }
@@ -228,10 +192,8 @@ const MODEL_THINKING_RULES: Record<
   },
 };
 
-/** 允許之圖片解析度集合 */
 const ALLOWED_RESOLUTIONS = new Set<MediaResolution>(['low', 'medium', 'high']);
 
-/** 強制模型輸出結構化發票結果之精簡 JSON Schema */
 const PAPER_INVOICE_RESPONSE_SCHEMA = {
   type: 'object',
   properties: {
@@ -287,9 +249,6 @@ const PAPER_INVOICE_RESPONSE_SCHEMA = {
   required: ['merchant', 'invoiceNumber', 'date', 'randomCode', 'totalAmount', 'items', 'discounts'],
 };
 
-/**
- * 建構標準 JSON 回應並附上基礎安全與禁快取標頭
- */
 function jsonResponse(
   payload: unknown,
   status = 200,
@@ -307,9 +266,6 @@ function jsonResponse(
   });
 }
 
-/**
- * 確保子模組（例如 /api/market/*）回傳之 API 回應亦附帶 `X-Content-Type-Options: nosniff`
- */
 function withNoSniffHeader(response: Response): Response {
   if (response.headers.get('X-Content-Type-Options') === 'nosniff') {
     return response;
@@ -339,9 +295,6 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
-/**
- * 驗證並正規化 AI 模型、思考層級與圖片解析度設定
- */
 function sanitizeAiParams(
   rawModel: unknown,
   rawThinkingLevel: unknown,
@@ -372,9 +325,6 @@ function sanitizeAiParams(
   return { model, thinkingLevel, mediaResolution };
 }
 
-/**
- * 驗證並正規化前端傳入之支出分類清單
- */
 function sanitizeCategories(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -392,10 +342,6 @@ function sanitizeCategories(raw: unknown): string[] {
   return result;
 }
 
-/**
- * 驗證並正規化前端傳入之電子發票 QR Code 上下文資料
- * 若缺乏有效發票號碼、總金額或品項則回傳 null，視為純紙本模式。
- */
 function sanitizeQrContext(raw: unknown): ParsedQrContext | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -454,15 +400,11 @@ function sanitizeQrContext(raw: unknown): ParsedQrContext | null {
   };
 }
 
-/**
- * 解析來自 multipart/form-data 或 application/json 的發票辨識請求內容
- */
 async function extractParseInvoiceRequest(
   request: Request
 ): Promise<{ ok: true; data: ExtractedInvoiceRequest } | { ok: false; response: Response }> {
   const contentType = (request.headers.get('content-type') || '').toLowerCase();
 
-  // 路徑 A：multipart/form-data（二進位檔案上傳，省去 Base64 網路膨脹）
   if (contentType.includes('multipart/form-data')) {
     const contentLengthHeader = request.headers.get('content-length');
     if (contentLengthHeader && Number(contentLengthHeader) > MAX_REQUEST_BYTES) {
@@ -565,7 +507,6 @@ async function extractParseInvoiceRequest(
     };
   }
 
-  // 路徑 B：application/json（向下相容既有測試與呼叫端）
   if (contentType.includes('application/json')) {
     const contentLengthHeader = request.headers.get('content-length');
     if (contentLengthHeader && Number(contentLengthHeader) > MAX_REQUEST_BYTES) {
@@ -644,9 +585,6 @@ async function extractParseInvoiceRequest(
   };
 }
 
-/**
- * 驗證西元 YYYY-MM-DD 日期是否為合法曆法日期
- */
 function normalizeValidDate(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
@@ -672,28 +610,18 @@ function normalizeValidDate(raw: unknown): string {
   return trimmed;
 }
 
-/**
- * 正規化統一發票號碼（移除連字號與空白並轉大寫）
- */
 function normalizeInvoiceNumber(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const cleaned = raw.replace(/[\s-]/g, '').toUpperCase();
   return /^[A-Z]{2}\d{8}$/.test(cleaned) ? cleaned : '';
 }
 
-/**
- * 正規化 4 碼隨機碼
- */
 function normalizeRandomCode(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const cleaned = raw.trim();
   return /^\d{4}$/.test(cleaned) ? cleaned : '';
 }
 
-/**
- * 將模型回傳的原始物件做嚴格型別防禦與正規化，確保符合前端契約
- * 當提供 QR Code 精準上下文時，以 QR 的發票號碼、日期、隨機碼與總金額作為權威保底覆寫，杜絕 OCR 數字錯字。
- */
 function normalizeModelOutput(
   raw: Record<string, unknown>,
   allowedCategories: string[],
@@ -747,7 +675,6 @@ function normalizeModelOutput(
     });
   }
 
-  // 若 QR 原有明確品項而模型未回傳任何明細時，保底沿用 QR 既有品項確保不遺失明細
   const items =
     qrContext && qrContext.items.length > 0 && parsedItems.length === 0
       ? qrContext.items
@@ -884,9 +811,6 @@ function extractInteractionOutputText(payload: InteractionApiResponse): string {
   return '';
 }
 
-/**
- * 安全轉換可選 Token 計數為非負整數
- */
 function toOptionalTokenCount(val: unknown): number | undefined {
   if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
     return undefined;
@@ -952,9 +876,6 @@ function extractSafeGeminiError(err: unknown): { status?: number; summary: strin
   return { status, summary: sanitized || '未知上游錯誤' };
 }
 
-/**
- * 解析每日紙本發票 AI 辨識安全上限（僅接受正整數，缺省或非法時退回預設值 50）
- */
 function resolveDailyParseInvoiceLimit(rawLimit: string | undefined): number {
   if (typeof rawLimit !== 'string') {
     return DEFAULT_DAILY_PARSE_INVOICE_LIMIT;
@@ -967,9 +888,6 @@ function resolveDailyParseInvoiceLimit(rawLimit: string | undefined): number {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : DEFAULT_DAILY_PARSE_INVOICE_LIMIT;
 }
 
-/**
- * 解析 KV 中儲存之當日已使用次數（非法或空值視為 0）
- */
 function parseQuotaCount(rawValue: unknown): number {
   if (typeof rawValue !== 'string') {
     return 0;
@@ -1013,9 +931,6 @@ async function checkAndConsumeParseInvoiceQuota(
   }
 }
 
-/**
- * 處理紙本發票辨識 API 請求 (POST /api/parse-invoice)
- */
 async function handleParseInvoice(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') {
     return jsonResponse({ error: '僅支援 POST 請求' }, 405);
@@ -1147,7 +1062,6 @@ async function handleParseInvoice(request: Request, env: Env): Promise<Response>
   }
 }
 
-/** ASCII 控制字元正規表示式（含 0x00-0x1F 與 0x7F），用於阻擋異常重新導向向量 */
 const CONTROL_CHAR_REGEX = /[\u0000-\u001f\u007f]/;
 
 /**
@@ -1248,18 +1162,12 @@ function handleAuthEndpoint(request: Request, url: URL, env: Env): Response {
   });
 }
 
-// ==================== 錯誤回報自動建立 GitHub Issue ====================
-
-/** 錯誤回報請求本文最大位元組數（16 KB，防範無界請求緩衝耗盡記憶體） */
 const MAX_BUG_REPORT_BYTES = 16 * 1024;
-/** 錯誤回報標題最大字元數 */
 const MAX_BUG_TITLE_LENGTH = 120;
-/** 錯誤回報詳細說明最大字元數 */
 const MAX_BUG_DESCRIPTION_LENGTH = 4000;
 /** GitHub REST API 版本標頭 */
 const GITHUB_API_VERSION = '2022-11-28';
 
-/** 支援之錯誤回報問題類型白名單 */
 type BugReportCategory = 'bug' | 'ui' | 'ai-invoice' | 'enhancement' | 'other';
 
 /** 各問題類型對應之 Issue 標題前綴與 GitHub Labels */
@@ -1274,7 +1182,6 @@ const BUG_REPORT_CATEGORY_CONFIG: Record<
   other: { prefix: '其他', labels: ['user-report'] },
 };
 
-/** 清洗後之可選環境診斷資訊結構 */
 interface SanitizedBugDiagnostics {
   appVersion?: string;
   reportedAt?: string;
@@ -1286,7 +1193,6 @@ interface SanitizedBugDiagnostics {
   aiSettings?: string;
 }
 
-/** 驗證後之錯誤回報請求內容 */
 interface ExtractedBugReportRequest {
   category: BugReportCategory;
   title: string;
@@ -1294,9 +1200,6 @@ interface ExtractedBugReportRequest {
   diagnostics: SanitizedBugDiagnostics | null;
 }
 
-/**
- * 將字串清洗為單行文字：移除換行與控制字元並依上限截斷
- */
 function sanitizeSingleLine(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
   return raw
@@ -1306,9 +1209,6 @@ function sanitizeSingleLine(raw: unknown, maxLen: number): string {
     .slice(0, maxLen);
 }
 
-/**
- * 清洗來自前端之裝置與環境診斷資訊（白名單過濾與欄位截斷）
- */
 function sanitizeDiagnostics(raw: unknown): SanitizedBugDiagnostics | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return null;
@@ -1344,9 +1244,6 @@ function sanitizeDiagnostics(raw: unknown): SanitizedBugDiagnostics | null {
   return Object.keys(cleaned).length > 0 ? cleaned : null;
 }
 
-/**
- * 解析並嚴格驗證 POST /api/report-bug 的 JSON 請求內容
- */
 async function extractBugReportRequest(
   request: Request
 ): Promise<{ ok: true; data: ExtractedBugReportRequest } | { ok: false; response: Response }> {
@@ -1399,13 +1296,11 @@ async function extractBugReportRequest(
   }
   const category = categoryRaw as BugReportCategory;
 
-  // 標題強制轉為單行並檢查去除空白後不可為空
   const title = sanitizeSingleLine(body.title, MAX_BUG_TITLE_LENGTH);
   if (!title) {
     return { ok: false, response: jsonResponse({ error: '請填寫問題標題' }, 400) };
   }
 
-  // 詳細說明保留換行結構，但移除除 \n/\t 外的控制字元
   const rawDescription = typeof body.description === 'string' ? body.description : '';
   const description = rawDescription
     .replace(/\r\n?/g, '\n')
@@ -1462,7 +1357,6 @@ function buildGitHubIssueBody(data: ExtractedBugReportRequest): string {
       ['AI 發票設定', data.diagnostics.aiSettings],
     ];
 
-    // 若舊呼叫端僅提供 userAgent 而無 browserSummary，則相容列於主表
     if (!data.diagnostics.browserSummary && data.diagnostics.userAgent) {
       diagRows.push(['瀏覽器 User-Agent', data.diagnostics.userAgent]);
     }
@@ -1475,7 +1369,6 @@ function buildGitHubIssueBody(data: ExtractedBugReportRequest): string {
       }
     }
 
-    // 保留完整原始 User-Agent 於折疊備註區塊，兼顧主表精簡與深度排查需求
     if (data.diagnostics.browserSummary && data.diagnostics.userAgent) {
       const safeUa = data.diagnostics.userAgent.replace(/`/g, "'");
       sections.push(

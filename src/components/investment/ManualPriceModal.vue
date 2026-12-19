@@ -1,22 +1,9 @@
 <script setup lang="ts">
-/**
- * @file ManualPriceModal.vue
- * @description 手動更新標的市價／基金淨值或匯率原生對話框元件
- *
- * 核心職責：
- * 1. 支援 `price`（更新標的收盤價／淨值）與 `fx`（更新對台幣參考匯率）兩種模式。
- * 2. 驗證輸入數值須大於 0 且日期有效，送出後寫入獨立投資資料庫對應快照表，
- *    來源統一標註為「手動輸入」。
- * 3. 採用原生 `<dialog>` 並相容測試環境之 open 退回屬性及背景捲動隔離樣式。
- */
 
 import { ref, computed, watch, onMounted } from 'vue';
 import { upsertPriceSnapshot, upsertFxSnapshot } from '@/db/investmentDb';
 import { getTodayDateString } from '@/utils/date';
 
-/**
- * 手動改價／改匯率彈窗目標描述（Discriminated Union）
- */
 export type ManualPriceModalTarget =
   | {
       mode: 'price';
@@ -33,9 +20,7 @@ export type ManualPriceModalTarget =
     };
 
 const props = defineProps<{
-  /** 是否顯示對話框 */
   isOpen: boolean;
-  /** 本次更新之標的價格或匯率目標 */
   target: ManualPriceModalTarget | null;
 }>();
 
@@ -44,10 +29,8 @@ const emit = defineEmits<{
   (e: 'cancel'): void;
 }>();
 
-/** 原生 <dialog> DOM 參照 */
 const dialogRef = ref<HTMLDialogElement | null>(null);
 
-/** 表單輸入狀態（v-model 於 type="number" 時可能為 number 或 string） */
 const numericInput = ref<string | number>('');
 const snapshotDate = ref(getTodayDateString());
 const errorMessage = ref('');
@@ -55,9 +38,6 @@ const isSaving = ref(false);
 
 const isFxMode = computed(() => props.target?.mode === 'fx');
 
-/**
- * 依據傳入之 target 重置輸入欄位與錯誤狀態
- */
 function resetFormFromTarget(): void {
   errorMessage.value = '';
   isSaving.value = false;
@@ -81,9 +61,6 @@ function resetFormFromTarget(): void {
   }
 }
 
-/**
- * 開啟原生 <dialog>（相容測試環境無 showModal 時退回 open 屬性）
- */
 function openNativeDialog(): void {
   const el = dialogRef.value;
   if (!el) return;
@@ -96,11 +73,6 @@ function openNativeDialog(): void {
   }
 }
 
-/**
- * 關閉原生 <dialog> 元素，並依是否會觸發 native close 事件決定是否由呼叫端補發 cancel
- *
- * @returns 若已透過 native `el.close()` 關閉（會由 `@close` 觸發 emit）則回傳 `true`
- */
 function closeNativeDialogElement(): boolean {
   const el = dialogRef.value;
   if (!el) return false;
@@ -115,9 +87,6 @@ function closeNativeDialogElement(): boolean {
   return false;
 }
 
-/**
- * 使用者點擊取消／關閉按鈕
- */
 function handleRequestCancel(): void {
   if (isSaving.value) return;
   const closedByNative = closeNativeDialogElement();
@@ -126,9 +95,6 @@ function handleRequestCancel(): void {
   }
 }
 
-/**
- * 監聽原生 <dialog> close 事件
- */
 function handleDialogClose(): void {
   const el = dialogRef.value;
   if (el) {
@@ -139,9 +105,6 @@ function handleDialogClose(): void {
   }
 }
 
-/**
- * 寫入期間阻擋 Esc 關閉
- */
 function handleDialogCancel(event: Event): void {
   if (isSaving.value) {
     event.preventDefault();

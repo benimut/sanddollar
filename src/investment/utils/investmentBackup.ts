@@ -1,12 +1,3 @@
-/**
- * @file investmentBackup.ts
- * @description Sanddollar 投資模組獨立本機 JSON 備份還原與 CSV 報表匯出工具
- * 核心職責：
- * 1. 獨立匯出投資資料庫四張資料表（accounts、events、priceSnapshots、fxSnapshots），與日常記帳庫完全隔離
- * 2. 純唯讀合併差異預覽（previewInvestmentBackupImport）與全時間序防呆檢查
- * 3. 安全合併寫入與嚴格 ID 重編（包含 accountId、targetAccountId 與 lotAllocations[].buyEventId）
- * 4. 交易明細與已實現損益 UTF-8 BOM CSV 匯出
- */
 
 import { investmentDb, type InvestmentDatabase } from '@/db/investmentDb';
 import { EVENT_TYPE_PRIORITY, replayLedger } from '@/investment/engine/ledgerEngine';
@@ -22,9 +13,6 @@ import {
   type RealizedTrade,
 } from '@/types/investment';
 
-/**
- * 投資備份 JSON 檔案標準格式
- */
 export interface InvestmentBackupPayload {
   version: number;
   exportedAt: string;
@@ -37,9 +25,6 @@ export interface InvestmentBackupPayload {
   };
 }
 
-/**
- * 投資資料表筆數統計
- */
 export interface InvestmentBackupTableCounts {
   accounts: number;
   events: number;
@@ -48,9 +33,6 @@ export interface InvestmentBackupTableCounts {
   symbols?: number;
 }
 
-/**
- * 投資備份合併匯入差異預覽內容
- */
 export interface InvestmentBackupPreviewData {
   exportedAt?: string;
   toAdd: {
@@ -66,18 +48,12 @@ export interface InvestmentBackupPreviewData {
   totalSkipped: number;
 }
 
-/**
- * 投資備份預覽回傳結果
- */
 export interface InvestmentBackupPreviewResult {
   success: boolean;
   preview?: InvestmentBackupPreviewData;
   error?: string;
 }
 
-/**
- * 投資備份合併匯入執行結果
- */
 export interface InvestmentBackupImportResult {
   success: boolean;
   importedCount: InvestmentBackupTableCounts;
@@ -85,9 +61,6 @@ export interface InvestmentBackupImportResult {
   error?: string;
 }
 
-/**
- * 內部用規劃項目（包含負數臨時識別碼，供交易內嚴格 ID 重編）
- */
 interface PlannedMergeContext {
   exportedAt?: string;
   accountsToAdd: Array<{ tempId: number; record: Omit<InvestmentAccount, 'id'> }>;
@@ -127,9 +100,6 @@ function normNum(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-/**
- * 建立投資帳戶去重指紋（忽略 id 與 updatedAt）
- */
 function buildAccountFingerprint(account: Pick<InvestmentAccount, 'name' | 'initialCapitalTwd' | 'initialCapitalDate' | 'note'>): string {
   return JSON.stringify({
     name: normStr(account.name),
@@ -139,9 +109,6 @@ function buildAccountFingerprint(account: Pick<InvestmentAccount, 'name' | 'init
   });
 }
 
-/**
- * 建立投資事件去重指紋（採用解析重編後之目標帳戶與買進批次識別碼）
- */
 function buildEventFingerprint(
   event: InvestmentEvent,
   resolvedAccountId: number,
@@ -181,9 +148,6 @@ function buildEventFingerprint(
   });
 }
 
-/**
- * 解析並驗證投資備份 JSON 字串結構完整性
- */
 function parseAndValidateBackupJson(
   jsonString: string,
 ): { valid: true; payload: InvestmentBackupPayload } | { valid: false; error: string } {
@@ -307,9 +271,6 @@ function parseAndValidateBackupJson(
   };
 }
 
-/**
- * 以明確欄位白名單清洗備份投資帳戶資料，剝除 `id` 與任何未知屬性
- */
 function sanitizeBackupAccount(src: InvestmentAccount): Omit<InvestmentAccount, 'id'> {
   const now = Date.now();
   return {
@@ -366,9 +327,6 @@ function sanitizeBackupEvent(
   };
 }
 
-/**
- * 以明確欄位白名單清洗備份行情快照資料，剝除 `id` 與未知屬性並補齊選填欄位預設值
- */
 function sanitizeBackupPriceSnapshot(src: MarketPriceSnapshot): Omit<MarketPriceSnapshot, 'id'> {
   return {
     symbol: src.symbol,
@@ -380,9 +338,6 @@ function sanitizeBackupPriceSnapshot(src: MarketPriceSnapshot): Omit<MarketPrice
   };
 }
 
-/**
- * 以明確欄位白名單清洗備份匯率快照資料，剝除 `id` 與未知屬性並補齊選填欄位預設值
- */
 function sanitizeBackupFxSnapshot(src: MarketFxSnapshot): Omit<MarketFxSnapshot, 'id'> {
   return {
     baseCurrency: src.baseCurrency,
@@ -394,9 +349,6 @@ function sanitizeBackupFxSnapshot(src: MarketFxSnapshot): Omit<MarketFxSnapshot,
   };
 }
 
-/**
- * 計算投資備份合併計畫，包含帳戶與事件去重、ID 重編映射以及全時間序帳務重放驗證
- */
 async function computeInvestmentMergePlan(
   payload: InvestmentBackupPayload,
   targetDb: InvestmentDatabase,
@@ -409,7 +361,6 @@ async function computeInvestmentMergePlan(
 
   const skippedCount = createEmptyCounts();
 
-  // 1. 帳戶去重與建立 oldAccountId -> resolvedAccountId 映射（既有帳戶為正數 ID，新帳戶為負數臨時 ID）
   const existingAccountByFp = new Map<string, number>();
   for (const acc of existingAccounts) {
     if (acc.id !== undefined) {
@@ -441,12 +392,10 @@ async function computeInvestmentMergePlan(
       if (oldId !== undefined) {
         accountIdMap.set(oldId, tempId);
       }
-      // 防止同一份備份重複包含相同新帳戶
       existingAccountByFp.set(fp, tempId);
     }
   }
 
-  // 2. 將備份事件依確定性順序排列（確保 buy 先於同日或後續引用之 sell 處理），再進行事件重編與去重
   const sortedSourceEvents = [...payload.data.events].sort((a, b) => {
     const dateCmp = a.date.localeCompare(b.date);
     if (dateCmp !== 0) return dateCmp;
@@ -458,7 +407,6 @@ async function computeInvestmentMergePlan(
     return (a.id ?? 0) - (b.id ?? 0);
   });
 
-  // 先建立既有事件指紋對照表
   const existingEventByFp = new Map<string, number>();
   for (const ev of existingEvents) {
     if (ev.id === undefined) continue;
@@ -553,7 +501,6 @@ async function computeInvestmentMergePlan(
     existingEventByFp.set(fp, tempEventId);
   }
 
-  // 3. 市場快照去重（依複合鍵 [symbol+date] 與 [baseCurrency+quoteCurrency+date]）
   const existingPriceKeys = new Set(existingPrices.map((p) => `${p.symbol}__${p.date}`));
   const priceSnapshotsToAdd: Array<Omit<MarketPriceSnapshot, 'id'>> = [];
   for (const snap of payload.data.priceSnapshots) {
@@ -646,12 +593,6 @@ async function computeInvestmentMergePlan(
   };
 }
 
-/**
- * 匯出投資資料庫（SandDollarInvestmentDB）核心資料表為格式化 JSON 字串
- *
- * @param dbInstance - 選填之投資資料庫實例，預設為全域 investmentDb
- * @returns 格式化後之 JSON 備份字串
- */
 export async function exportInvestmentBackupData(
   dbInstance: InvestmentDatabase = investmentDb,
 ): Promise<string> {
@@ -775,13 +716,11 @@ export async function importInvestmentBackupData(
         const tempAccountIdToReal = new Map<number, number>();
         const tempEventIdToReal = new Map<number, number>();
 
-        // 1. 寫入新帳戶並建立臨時負數 ID -> 真實自增 ID 對照表
         for (const item of plan.accountsToAdd) {
           const realAccId = (await dbInstance.accounts.add({ ...item.record })) as number;
           tempAccountIdToReal.set(item.tempId, realAccId);
         }
 
-        // 2. 依確定性順序寫入新事件並嚴格重編 accountId、targetAccountId 與 lotAllocations[].buyEventId
         for (const item of plan.eventsToAdd) {
           const rec = item.record;
           const realAccountId =
@@ -827,7 +766,6 @@ export async function importInvestmentBackupData(
           tempEventIdToReal.set(item.tempId, realEventId);
         }
 
-        // 3. 寫入市場股價、匯率快照與標的字典
         if (plan.priceSnapshotsToAdd.length > 0) {
           await dbInstance.priceSnapshots.bulkAdd(plan.priceSnapshotsToAdd);
         }
@@ -858,13 +796,6 @@ export async function importInvestmentBackupData(
   }
 }
 
-/**
- * 將所有投資交易事件匯出為含 UTF-8 BOM 的 CSV 字串
- *
- * @param events - 投資事件陣列
- * @param accounts - 投資帳戶清單（用於解析帳戶名稱）
- * @returns 含 UTF-8 BOM 之 CSV 字串
- */
 export function exportInvestmentEventsCsv(
   events: InvestmentEvent[],
   accounts: InvestmentAccount[],
@@ -957,13 +888,6 @@ export function exportInvestmentEventsCsv(
   return ensureUtf8Bom(`${rows.join('\r\n')}\r\n`);
 }
 
-/**
- * 將已實現損益交易明細匯出為含 UTF-8 BOM 的 CSV 字串
- *
- * @param realizedTrades - 由帳務引擎計算出之已實現損益明細陣列
- * @param accounts - 投資帳戶清單（用於解析帳戶名稱）
- * @returns 含 UTF-8 BOM 之 CSV 字串
- */
 export function exportRealizedPnlCsv(
   realizedTrades: RealizedTrade[],
   accounts: InvestmentAccount[],

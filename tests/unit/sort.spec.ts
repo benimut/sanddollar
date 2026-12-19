@@ -1,7 +1,3 @@
-/**
- * @file sort.spec.ts
- * @description Sanddollar 排序工具模組單元測試
- */
 
 import { describe, it, expect } from 'vitest';
 import {
@@ -17,7 +13,6 @@ describe('sort.ts 排序工具單元測試', () => {
       const input = ['項目10', '項目2', '項目1', '項目20'];
       const sorted = sortStringsNaturally(input);
       expect(sorted).toEqual(['項目1', '項目2', '項目10', '項目20']);
-      // 確認未修改原陣列
       expect(input).toEqual(['項目10', '項目2', '項目1', '項目20']);
     });
 

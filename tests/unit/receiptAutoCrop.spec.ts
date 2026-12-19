@@ -15,9 +15,6 @@ function createSeededNoise(seedInit = 42) {
   };
 }
 
-/**
- * 繪製具備多色木紋背景與文字／條碼明細紋理的發票測試影像資料
- */
 function createSyntheticReceiptImage(options: {
   width: number;
   height: number;
@@ -42,27 +39,23 @@ function createSyntheticReceiptImage(options: {
 
       if (!insidePaper) {
         if (whiteBackground) {
-          // 淺灰白桌面帶細微斜向桌面紋理
           const grain = ((x + y) % 5 === 0 ? -6 : 2) + Math.floor(noise * 0.4);
           r = 242 + grain;
           g = 242 + grain;
           b = 240 + grain;
         } else {
-          // 深色木桌漸層＋木紋條紋
           const stripe = Math.sin(y * 0.35 + x * 0.06) * 10;
           r = 92 + stripe + noise;
           g = 64 + stripe * 0.7 + noise;
           b = 44 + stripe * 0.5 + noise;
         }
       } else {
-        // 紙本發票底色帶光影漸層
         const paperTone =
           244 - Math.floor(((y - paperBox.y0) / Math.max(1, paperBox.y1 - paperBox.y0)) * 12);
         r = paperTone + Math.floor(noise * 0.4);
         g = paperTone + Math.floor(noise * 0.4);
         b = paperTone - 3 + Math.floor(noise * 0.4);
 
-        // 在發票內部模擬標題、金額文字行與底部條碼深色線段
         const relX = (x - paperBox.x0) / Math.max(1, paperBox.x1 - paperBox.x0);
         const relY = (y - paperBox.y0) / Math.max(1, paperBox.y1 - paperBox.y0);
         const isTextRow =
@@ -102,7 +95,6 @@ describe('receiptAutoCrop 純前端紙本發票自動初框偵測套件', () => 
     expect(result?.method).toBe('paper');
 
     const rect = result!.rect;
-    // 應緊貼紙張真實邊界（容許 3×3 降噪 1~2px 微差）且不額外外擴至背景
     expect(rect.x).toBeGreaterThanOrEqual(40 / 180);
     expect(rect.x).toBeLessThanOrEqual(44 / 180);
     expect(rect.y).toBeGreaterThanOrEqual(24 / 220);
@@ -126,7 +118,6 @@ describe('receiptAutoCrop 純前端紙本發票自動初框偵測套件', () => 
     expect(result?.method).toBe('text-gradient');
 
     const rect = result!.rect;
-    // 應包住核心文字與條碼區且無過度外擴邊距
     expect(rect.x).toBeLessThanOrEqual(62 / 180);
     expect(rect.y).toBeLessThanOrEqual(56 / 220);
     expect(rect.x + rect.width).toBeGreaterThanOrEqual(118 / 180);
@@ -167,7 +158,6 @@ describe('receiptAutoCrop 純前端紙本發票自動初框偵測套件', () => 
     };
     expect(detectReceiptBoundsFromImageData(tiny)).toBeNull();
 
-    // 低對比紋理畫面（無發票主體）
     const w = 120;
     const h = 120;
     const flatGrad = new Uint8ClampedArray(w * h * 4);

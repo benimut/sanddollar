@@ -1,14 +1,4 @@
 <script setup lang="ts">
-/**
- * @file LotAllocationPicker.vue
- * @description 賣出沖銷買進批次選擇器元件
- *
- * 核心職責：
- * 1. 列出目前帳戶與標的的所有未清倉買進批次（買進日期、剩餘可賣股數、單位原幣成本）。
- * 2. 提供每筆批次之手動沖銷數量輸入框，支援高精度小數股數（如美股 0.125 股）。
- * 3. 提供「⚡ 依 FIFO 填滿」按鈕，自動依先進先出順序計算各批沖銷量。
- * 4. 即時彙總已分配股數與待分配差額，供賣出表單與批次重配視窗共用。
- */
 
 import { computed } from 'vue';
 import { computeFifoAllocations, LEDGER_EPSILON } from '@/investment/engine/ledgerEngine';
@@ -16,13 +6,9 @@ import type { LotAllocationItem, LotAllocationMode, OpenLot } from '@/types/inve
 
 const props = withDefaults(
   defineProps<{
-    /** 可供沖銷的開放買進批次清單 */
     lots: OpenLot[];
-    /** 目標賣出總股數 */
     sellQuantity: number;
-    /** 目前配對模式（'fifo' 或 'manual'） */
     allocationMode: LotAllocationMode;
-    /** 雙向綁定之批次分配明細 */
     modelValue: LotAllocationItem[];
   }>(),
   {},
@@ -33,7 +19,6 @@ const emit = defineEmits<{
   (e: 'update:allocationMode', mode: LotAllocationMode): void;
 }>();
 
-/** 依 buyEventId 建立目前輸入數量映射表 */
 const quantityByLotId = computed<Map<number, number>>(() => {
   const map = new Map<number, number>();
   for (const item of props.modelValue) {
@@ -42,23 +27,19 @@ const quantityByLotId = computed<Map<number, number>>(() => {
   return map;
 });
 
-/** 所有可用批次之總可賣股數 */
 const totalAvailableQuantity = computed(() =>
   props.lots.reduce((sum, lot) => sum + lot.remainingQuantity, 0),
 );
 
-/** 目前各批次合計已分配股數 */
 const totalAllocatedQuantity = computed(() =>
   props.modelValue.reduce((sum, item) => sum + (Number.isFinite(item.quantity) ? item.quantity : 0), 0),
 );
 
-/** 與目標賣出股數之差額 */
 const quantityMismatch = computed(() => {
   if (!Number.isFinite(props.sellQuantity) || props.sellQuantity <= 0) return false;
   return Math.abs(totalAllocatedQuantity.value - props.sellQuantity) > LEDGER_EPSILON;
 });
 
-/** 是否有任一批次分配量超過該批剩餘可用股數或小於 0 */
 const hasLotOverflow = computed(() =>
   props.lots.some((lot) => {
     const qty = quantityByLotId.value.get(lot.buyEventId) ?? 0;
@@ -66,9 +47,6 @@ const hasLotOverflow = computed(() =>
   }),
 );
 
-/**
- * 格式化數字顯示（保留最多 6 位小數並去除尾隨零）
- */
 function formatQty(val: number): string {
   if (!Number.isFinite(val)) return '0';
   return Number(val.toFixed(6)).toLocaleString('zh-TW', {
@@ -76,18 +54,12 @@ function formatQty(val: number): string {
   });
 }
 
-/**
- * 取得特定批次目前的分配數量字串供輸入框顯示
- */
 function getInputDisplayValue(buyEventId: number): string {
   const val = quantityByLotId.value.get(buyEventId);
   if (val === undefined || val === 0) return '0';
   return String(Number(val.toFixed(8)));
 }
 
-/**
- * 一鍵依先進先出（FIFO）填滿賣出股數
- */
 function handleFillFifo(): void {
   const targetQty = Number.isFinite(props.sellQuantity) ? Math.max(0, props.sellQuantity) : 0;
   const fifoList = computeFifoAllocations(props.lots, targetQty);
@@ -95,9 +67,6 @@ function handleFillFifo(): void {
   emit('update:modelValue', fifoList);
 }
 
-/**
- * 使用者手動修改單一批次的沖銷股數
- */
 function handleLotQtyInput(buyEventId: number, event: Event): void {
   const rawStr = (event.target as HTMLInputElement).value.trim();
   const parsed = rawStr === '' ? 0 : Number(rawStr);

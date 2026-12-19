@@ -1,14 +1,4 @@
 <script setup lang="ts">
-/**
- * @file SymbolSearchInput.vue
- * @description 投資標的「代號或名稱即時檢索（Combobox）」共用元件（取代手動名稱輸入框）。
- *
- * 核心功能：
- * 1. 自動載入 Cloudflare KV 公開「代號-名稱對照表」（GET /api/market/symbols），並融合本機歷史／已追蹤標的作為離線備援。
- * 2. 使用者可輸入標的代號（如 2330、0050、AAPL）或名稱關鍵字（如 台積電、台灣50、Apple）即時檢索並選取。
- * 3. 選取後或精確輸入已知代碼時，自動綁定標準代號、唯讀公開名稱與推斷之資產類型；絕不提供手動名稱輸入欄。
- * 4. 若輸入公開對照表尚未收錄之美股或基金代碼，仍允許直接保留代碼送出，待後端抓取公開報價時自動補名寫回 KV。
- */
 
 import { ref, computed, watch, onMounted, onBeforeUnmount, useId } from 'vue';
 import { getAllTrackedAssetsCache } from '@/db/investmentDb';
@@ -24,25 +14,16 @@ export interface SymbolSearchSelectPayload {
 
 const props = withDefaults(
   defineProps<{
-    /** 雙向綁定之標的代號 */
     modelValue: string;
     /** 雙向綁定之唯讀公開名稱 */
     assetName?: string;
-    /** 關聯 label 的輸入框 DOM id */
     id?: string;
-    /** 輸入框 name 屬性（預設 symbol） */
     inputName?: string;
-    /** 測試定位用 data-testid */
     inputTestId?: string;
-    /** 提示文字 */
     placeholder?: string;
-    /** 是否為必填欄位 */
     required?: boolean;
-    /** 是否停用 */
     disabled?: boolean;
-    /** 快捷常用標的晶片 */
     quickChips?: ReadonlyArray<{ symbol: string; isPreferred?: boolean }>;
-    /** 快捷常用標的區塊 data-testid */
     quickChipsTestId?: string;
     /** 本機已知標的備援清單（例如歷史事件與字典） */
     localSymbols?: ReadonlyArray<{
@@ -90,7 +71,6 @@ const ASSET_TYPE_BADGE_LABELS: Record<string, string> = {
   other: '其他',
 };
 
-/** 合併來自本機、TrackedAssets 與 KV 對照表的完整候選清單（KV 名稱優先） */
 const mergedDirectory = computed<SymbolDirectoryItem[]>(() => {
   const map = new Map<string, SymbolDirectoryItem>();
 
@@ -133,7 +113,6 @@ const mergedDirectory = computed<SymbolDirectoryItem[]>(() => {
   return Array.from(map.values());
 });
 
-/** 快速以大寫代碼反查目錄項目 */
 const directoryByUpperSymbol = computed(() => {
   const map = new Map<string, SymbolDirectoryItem>();
   for (const item of mergedDirectory.value) {
@@ -142,7 +121,6 @@ const directoryByUpperSymbol = computed(() => {
   return map;
 });
 
-/** 目前常用偏好代號集合（供候選排序加權） */
 const preferredSet = computed(() => {
   const set = new Set<string>();
   for (const chip of props.quickChips) {
@@ -153,7 +131,6 @@ const preferredSet = computed(() => {
   return set;
 });
 
-/** 依代號格式推斷預設資產類型 */
 function inferFallbackAssetType(rawSymbol: string): InvestmentAssetType {
   const cleaned = rawSymbol.trim().toUpperCase();
   if (/^00\d{2,}[A-Z]?$/.test(cleaned)) return 'tw_etf';
@@ -161,7 +138,6 @@ function inferFallbackAssetType(rawSymbol: string): InvestmentAssetType {
   return 'us_stock';
 }
 
-/** 即時檢索過濾並排序出最多 20 筆符合之候選標的 */
 const filteredSuggestions = computed<SymbolDirectoryItem[]>(() => {
   const query = props.modelValue.trim();
   const qLower = query.toLowerCase();
@@ -202,7 +178,6 @@ const filteredSuggestions = computed<SymbolDirectoryItem[]>(() => {
   return matches.slice(0, 20);
 });
 
-/** 精確命中目錄之項目 */
 const exactDirectoryMatch = computed<SymbolDirectoryItem | null>(() => {
   const cleanUpper = props.modelValue.trim().toUpperCase();
   if (!cleanUpper) return null;
@@ -217,7 +192,6 @@ const resolvedDisplayName = computed(() => {
   return props.assetName?.trim() || '';
 });
 
-/** 判斷目前輸入是否為「公開對照表尚未收錄的代碼」 */
 const showUnlistedHint = computed(() => {
   const trimmed = props.modelValue.trim();
   if (!trimmed) return false;
@@ -226,7 +200,6 @@ const showUnlistedHint = computed(() => {
   return /^[A-Za-z0-9][A-Za-z0-9.-]{0,14}$/.test(trimmed);
 });
 
-/** 當目錄或外部輸入代號變動時，若精確命中目錄則自動對齊公開名稱（絕不允許手動改名覆蓋公開對照表） */
 watch(
   [() => props.modelValue, directoryByUpperSymbol],
   ([rawSym]) => {
@@ -245,7 +218,6 @@ watch(
   { immediate: true },
 );
 
-/** 處理輸入框文字變動 */
 function handleInput(event: Event): void {
   const nextVal = (event.target as HTMLInputElement).value;
   emit('update:modelValue', nextVal);
@@ -266,7 +238,6 @@ function handleInput(event: Event): void {
   }
 }
 
-/** 選取建議清單項目 */
 function selectItem(item: SymbolDirectoryItem): void {
   emit('update:modelValue', item.symbol);
   emit('update:assetName', item.name);
@@ -280,7 +251,6 @@ function selectItem(item: SymbolDirectoryItem): void {
   activeIndex.value = -1;
 }
 
-/** 點擊快捷常用標的晶片 */
 function handleSelectQuickChip(sym: string): void {
   const matched = directoryByUpperSymbol.value.get(sym.trim().toUpperCase());
   if (matched) {
@@ -297,7 +267,6 @@ function handleSelectQuickChip(sym: string): void {
   isDropdownOpen.value = false;
 }
 
-/** 清除目前輸入與公開名稱 */
 function handleClear(): void {
   emit('update:modelValue', '');
   emit('update:assetName', '');
@@ -305,7 +274,6 @@ function handleClear(): void {
   activeIndex.value = -1;
 }
 
-/** 鍵盤操作支援（上下鍵切換、Enter 確認、Escape 關閉） */
 function handleKeydown(event: KeyboardEvent): void {
   if (!isDropdownOpen.value) {
     if (event.key === 'ArrowDown' && filteredSuggestions.value.length > 0) {
@@ -341,7 +309,6 @@ function handleKeydown(event: KeyboardEvent): void {
   }
 }
 
-/** 點擊元件外部時自動收合下拉清單 */
 function handleDocumentClick(event: MouseEvent): void {
   if (!rootRef.value) return;
   if (!rootRef.value.contains(event.target as Node)) {

@@ -1,15 +1,3 @@
-/**
- * @file worker/market/kvDirectory.ts
- * @description Cloudflare KV 公開標的「代號-名稱對照表」快取與自動累積管理模組。
- *
- * 設計目標：
- * 1. 將公開代號-名稱對照表儲存於 Cloudflare KV 單一鍵值 `symbol_directory:v1`，極小化 KV 讀取與寫入次數。
- * 2. 內容整合：
- *    - 台股全市場掛牌對照表（TWSE + TPEx，由每日台股排程自動刷新）
- *    - 常見美股與美股 ETF 內建種子清單
- *    - 使用者查詢新美股或基金後由後端自動解析寫回的公開名稱
- * 3. 若 KV 尚未初始化，首次讀取時即時由上游抓台股清單併入種子並回寫 KV（無 KV 綁定環境安全降級）。
- */
 
 import { isValidMarketSymbol } from './d1Store';
 import {
@@ -25,7 +13,6 @@ export interface KVNamespaceLike {
   put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
 }
 
-/** 公開代號-名稱對照表單一條目 */
 export interface SymbolDirectoryEntry {
   symbol: string;
   name: string;
@@ -33,17 +20,14 @@ export interface SymbolDirectoryEntry {
   market?: TwMarketExchange;
 }
 
-/** 儲存於 KV 之整體對照表 JSON 結構 */
 export interface KvSymbolDirectoryPayload {
   updatedAt: string;
   items: SymbolDirectoryEntry[];
   /** 當日非必要合併寫入計數所屬之 UTC 日期（YYYY-MM-DD） */
   dailyMergeDate?: string;
-  /** 當日非必要合併寫入累積次數 */
   dailyMergeWrites?: number;
 }
 
-/** KV 儲存鍵名 */
 export const SYMBOL_DIRECTORY_KV_KEY = 'symbol_directory:v1';
 
 /** KV 每日非必要合併寫入預設軟上限（對齊 Cloudflare KV 免費額度每日 UTC 00:00 重置） */
@@ -52,10 +36,8 @@ export const DEFAULT_DAILY_KV_MERGE_WRITE_LIMIT = 200;
 /** UTC 日期格式（YYYY-MM-DD）檢核正規表示式 */
 const UTC_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
-/** 單筆公開名稱最大字元長度 */
 const MAX_SYMBOL_NAME_LENGTH = 80;
 
-/** 常見美股與美股 ETF 內建種子對照表 */
 export const DEFAULT_US_SYMBOL_SEEDS: readonly SymbolDirectoryEntry[] = [
   { symbol: 'AAPL', name: 'Apple Inc.', assetType: 'us_stock' },
   { symbol: 'MSFT', name: 'Microsoft Corporation', assetType: 'us_stock' },
@@ -107,9 +89,6 @@ export const DEFAULT_US_SYMBOL_SEEDS: readonly SymbolDirectoryEntry[] = [
   { symbol: 'KS11', name: '韓國 KOSPI 指數', assetType: 'index' },
 ];
 
-/**
- * 驗證並清洗單筆對照表項目。
- */
 function sanitizeDirectoryEntry(raw: unknown): SymbolDirectoryEntry | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -139,9 +118,6 @@ function sanitizeDirectoryEntry(raw: unknown): SymbolDirectoryEntry | null {
   };
 }
 
-/**
- * 從 KV 讀取原始對照表酬載（JSON 解析失敗時安全回傳 null）。
- */
 async function readRawDirectoryFromKv(
   kv?: KVNamespaceLike
 ): Promise<KvSymbolDirectoryPayload | null> {
@@ -185,9 +161,6 @@ async function readRawDirectoryFromKv(
   }
 }
 
-/**
- * 解析有效的每日 KV 合併寫入軟上限（僅接受正整數，缺省或非法時退回預設值 200）。
- */
 function resolveDailyKvMergeWriteLimit(rawLimit?: number): number {
   if (typeof rawLimit === 'number' && Number.isSafeInteger(rawLimit) && rawLimit > 0) {
     return rawLimit;
@@ -217,9 +190,6 @@ function pickPreservedDailyMergeQuota(
   return {};
 }
 
-/**
- * 合併多組對照表清單（保留順序並以後者覆寫前者相同大寫代碼的條目）。
- */
 function mergeDirectoryEntries(
   baseEntries: readonly SymbolDirectoryEntry[],
   overrideEntries: readonly SymbolDirectoryEntry[]
@@ -259,7 +229,6 @@ export async function getSymbolDirectoryFromKv(
     }
   }
 
-  // KV 尚未初始化或強制更新：即時抓取台股清單並結合既有 KV 非台股項目與美股種子
   const existingKv = await readRawDirectoryFromKv(kv);
   const existingNonTw = (existingKv?.items ?? []).filter(
     (it) => it.assetType !== 'tw_stock' && it.assetType !== 'tw_etf'

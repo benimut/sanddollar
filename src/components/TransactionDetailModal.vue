@@ -1,13 +1,4 @@
 <script setup lang="ts">
-/**
- * @file TransactionDetailModal.vue
- * @description 收支與回饋明細唯讀完整檢視彈窗元件
- *
- * 核心業務職責：
- * 1. 以唯讀模式完整顯示單筆支出、收入或每月回饋的所有欄位資訊，避免檢視時誤入編輯表單。
- * 2. 針對支出記錄呈現全部商品品項（不截斷數量），並支援點擊一般商品品項快速查看該「商店 × 產品」價格變化圖表。
- * 3. 完整顯示海外外幣資訊、電子發票資訊與備註內容。
- */
 
 import { computed, onMounted, onUnmounted } from 'vue';
 import { X, TrendingUp } from 'lucide-vue-next';
@@ -15,20 +6,16 @@ import { isRegularProductItem } from '@/utils/priceHistory';
 import type { ExpenseItem, ExpenseRecord, IncomeRecord, MonthlyReward, TransactionEditTarget } from '@/types';
 
 const props = defineProps<{
-  /** 是否顯示彈窗 */
   isOpen: boolean;
-  /** 欲檢視之目標記錄（支出、收入或回饋） */
   target: TransactionEditTarget | null;
 }>();
 
 const emit = defineEmits<{
   /** 關閉唯讀檢視彈窗 */
   (e: 'close'): void;
-  /** 點擊支出中之一般商品品項，請求查看價格變化圖表 */
   (e: 'view-price-history', payload: { merchant: string; productName: string }): void;
 }>();
 
-/** 視窗標題依記錄類型動態切換 */
 const modalTitle = computed(() => {
   if (!props.target) return '明細內容';
   if (props.target.type === 'expense') return '支出明細';
@@ -36,24 +23,18 @@ const modalTitle = computed(() => {
   return '回饋明細';
 });
 
-/** 強型別取得支出資料 */
 const expenseData = computed<ExpenseRecord | null>(() =>
   props.target?.type === 'expense' ? props.target.data : null
 );
 
-/** 強型別取得收入資料 */
 const incomeData = computed<IncomeRecord | null>(() =>
   props.target?.type === 'income' ? props.target.data : null
 );
 
-/** 強型別取得回饋資料 */
 const rewardData = computed<MonthlyReward | null>(() =>
   props.target?.type === 'reward' ? props.target.data : null
 );
 
-/**
- * 計算品項小計金額（向下相容未填入 subtotal 之舊資料）
- */
 function getItemSubtotal(item: ExpenseItem): number {
   if (Number.isFinite(Number(item.subtotal))) {
     return Number(item.subtotal);
@@ -61,9 +42,6 @@ function getItemSubtotal(item: ExpenseItem): number {
   return (Number(item.quantity) || 1) * (Number(item.unitPrice) || 0);
 }
 
-/**
- * 格式化數字為千分位字串
- */
 function formatAmount(num?: number): string {
   return (Number(num) || 0).toLocaleString();
 }
@@ -75,9 +53,6 @@ function canViewPriceHistory(item: ExpenseItem): boolean {
   return isRegularProductItem(item);
 }
 
-/**
- * 點擊一般商品品項，通知父層開啟同商店同產品價格變化圖表
- */
 function handleProductClick(item: ExpenseItem) {
   if (!expenseData.value || !canViewPriceHistory(item)) return;
   emit('view-price-history', {
@@ -86,9 +61,6 @@ function handleProductClick(item: ExpenseItem) {
   });
 }
 
-/**
- * 支援按下 Escape 鍵快速關閉彈窗
- */
 function handleKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && props.isOpen) {
     emit('close');

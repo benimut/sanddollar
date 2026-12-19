@@ -1,7 +1,3 @@
-/**
- * @file priceHistory.spec.ts
- * @description 同一商店同一產品價格變化運算模組與 PriceHistoryModal 行為測試套件
- */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createApp, nextTick } from 'vue';
@@ -14,7 +10,6 @@ import {
 } from '@/utils/priceHistory';
 import PriceHistoryModal from '@/components/PriceHistoryModal.vue';
 
-// Mock Chart.js 實例追蹤陣列，用於驗證實際傳入圖表的資料集與設定
 const mockChartInstances: Array<{ config: any; destroy: ReturnType<typeof vi.fn> }> = [];
 
 vi.mock('chart.js', async (importOriginal) => {
@@ -38,7 +33,6 @@ vi.mock('chart.js', async (importOriginal) => {
   };
 });
 
-/** 建立測試用消費支出記錄工廠 */
 function makeExpense(
   id: number,
   date: string,
@@ -94,7 +88,6 @@ describe('商品價格變化資料運算模組 (priceHistory.ts)', () => {
       ],
       3000
     ),
-    // 不同商店的同名產品，不應混入全家便利商店的趨勢
     makeExpense(
       4,
       '2026-10-20',
@@ -131,7 +124,6 @@ describe('商品價格變化資料運算模組 (priceHistory.ts)', () => {
       })
     ).toBe(false);
 
-    // 舊資料省略 type 欄位時仍視為一般商品
     expect(
       isRegularProductItem({
         id: '3',
@@ -231,7 +223,6 @@ describe('商品價格變化資料運算模組 (priceHistory.ts)', () => {
     expect(result.summary.totalDiff).toBe(-10);
     expect(result.summary.changePercent).toBe(-10.5);
 
-    // 單筆紀錄邊界
     const single = buildProductPriceHistory(sampleExpenses, '全家便利商店', '茶葉蛋');
     expect(single.summary.purchaseCount).toBe(1);
     expect(single.summary.latestPrice).toBe(13);
@@ -277,17 +268,14 @@ describe('PriceHistoryModal.vue 互動與圖表渲染測試', () => {
       await nextTick();
       await nextTick();
 
-      // 驗證初始商店與產品標籤
       expect(container.querySelector('[data-testid="selected-merchant-label"]')?.textContent?.trim()).toBe('全家便利商店');
       expect(container.querySelector('[data-testid="selected-product-label"]')?.textContent?.trim()).toBe('拿鐵咖啡');
 
-      // 驗證摘要指標
       expect(container.querySelector('[data-testid="summary-latest-price"]')?.textContent).toContain('NT$ 65');
       expect(container.querySelector('[data-testid="summary-min-price"]')?.textContent).toContain('NT$ 55');
       expect(container.querySelector('[data-testid="summary-max-price"]')?.textContent).toContain('NT$ 65');
       expect(container.querySelector('[data-testid="summary-price-change"]')?.textContent?.trim()).toBe('+$10');
 
-      // 驗證歷史購買紀錄依日期降冪呈現（最新 2026-11-01 在最上方）
       const rows = container.querySelectorAll('[data-testid="price-history-row"]');
       expect(rows).toHaveLength(2);
       expect(rows[0].textContent).toContain('2026-11-01');
@@ -295,14 +283,12 @@ describe('PriceHistoryModal.vue 互動與圖表渲染測試', () => {
       expect(rows[1].textContent).toContain('2026-09-01');
       expect(rows[1].textContent).toContain('首次');
 
-      // 驗證 Chart.js 收到正確的折線圖設定
       expect(mockChartInstances.length).toBeGreaterThanOrEqual(1);
       const lastChart = mockChartInstances[mockChartInstances.length - 1];
       expect(lastChart.config.type).toBe('line');
       expect(lastChart.config.data.labels).toEqual(['2026-09-01', '2026-11-01']);
       expect(lastChart.config.data.datasets[0].data).toEqual([55, 65]);
 
-      // 點擊「商店」按鈕切換至星巴克
       const pickMerchantBtn = container.querySelector('[data-testid="btn-pick-merchant"]') as HTMLButtonElement;
       pickMerchantBtn.click();
       await nextTick();
@@ -315,7 +301,6 @@ describe('PriceHistoryModal.vue 互動與圖表渲染測試', () => {
       await nextTick();
       await nextTick();
 
-      // 切換至星巴克後，應自動選取「美式咖啡」並顯示單筆提示
       expect(container.querySelector('[data-testid="selected-merchant-label"]')?.textContent?.trim()).toBe('星巴克');
       expect(container.querySelector('[data-testid="selected-product-label"]')?.textContent?.trim()).toBe('美式咖啡');
       expect(container.querySelector('[data-testid="single-point-notice"]')).toBeTruthy();

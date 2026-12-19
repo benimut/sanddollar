@@ -1,12 +1,3 @@
-/**
- * @file cathaySecTwCsvPlugin.ts
- * @description 國泰證券（台股歷史成交明細 CSV）15 欄匯入外掛
- * 核心職責：
- * 1. 掃描前 10 列自動定位標準 15 欄表頭，並於解析後即刻丟棄表頭前截斷提示列，僅回傳不含原提示文案之非阻斷警告。
- * 2. 依國泰買賣別對應 buy/sell，換算零股成本尾差之有效單價，並驗算淨收付公式（容許 1 元誤差）。
- * 3. 以標準 FIPS 180-4 SHA-256（純 JS 同步）針對 `${date}|${symbol}|${orderNo}` 計算 16 位小寫 hex 去重雜湊（externalRefHash），絕不儲存明文委託書號。
- * 4. 支援正規化股名查找與未對應標的去重彙整（unresolvedSymbols）。
- */
 
 import type {
   InvestmentEventType,
@@ -35,10 +26,8 @@ import {
 
 export { normalizeAssetNameForLookup };
 
-/** 國泰證券台股歷史成交明細 CSV 外掛識別碼 */
 export const CATHAY_SEC_TW_CSV_PLUGIN_ID = 'cathay_sec_tw_csv';
 
-/** 國泰證券 15 欄標準表頭清單 */
 export const CATHAY_SEC_TW_CSV_HEADERS = [
   '股名',
   '日期',
@@ -57,7 +46,6 @@ export const CATHAY_SEC_TW_CSV_HEADERS = [
   '幣別',
 ] as const;
 
-/** 定位表頭所需的必要欄位清單 */
 const REQUIRED_CATHAY_HEADERS = [
   '股名',
   '日期',
@@ -71,26 +59,20 @@ const REQUIRED_CATHAY_HEADERS = [
   '委託書號',
 ] as const;
 
-/** 國泰單次查詢截斷提示正則（偵測總筆數與顯示區間） */
 const CATHAY_TRUNCATION_PATTERN =
   /總計有\s*(\d+)\s*筆.*?(?:當前資料為|顯示)\s*\d+\s*[-~至]\s*(\d+)\s*筆/;
 
-/** 買入買賣別集合 */
 const CATHAY_BUY_SIDES = new Set(['現股買', '零股買', '定股買', '定期定額買', '現買']);
 
-/** 賣出買賣別集合 */
 const CATHAY_SELL_SIDES = new Set(['現股賣', '零股賣', '現賣']);
 
-/** 新台幣別名集合 */
 const TWD_CURRENCY_ALIASES = new Set(['', '新台幣', '台幣', '新臺幣', '臺幣', 'TWD']);
 
-/** FIPS 180-4 SHA-256 初始雜湊值 H0..H7 */
 const SHA256_INIT_H = new Uint32Array([
   0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
   0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ]);
 
-/** FIPS 180-4 SHA-256 64 輪圓常數 K0..K63 */
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -102,28 +84,17 @@ const SHA256_K = new Uint32Array([
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
-/**
- * 32 位元無號右旋運算
- */
 function rotr(x: number, n: number): number {
   return (x >>> n) | (x << (32 - n));
 }
 
-/**
- * 純 JavaScript 同步實作 FIPS 180-4 SHA-256（輸出完整 64 位小寫 hex 字串）
- *
- * @param inputBytes - UTF-8 編碼位元組
- * @returns 64 位小寫十六進位雜湊字串
- */
 function sha256HexSync(inputBytes: Uint8Array): string {
   const msgLen = inputBytes.length;
-  // 填充：至少加上 1 位元組 (0x80) 與 8 位元組長度欄，總長為 64 的倍數
   const totalLen = Math.ceil((msgLen + 9) / 64) * 64;
   const padded = new Uint8Array(totalLen);
   padded.set(inputBytes, 0);
   padded[msgLen] = 0x80;
 
-  // 寫入 64 位元 big-endian 原始位元長度
   const bitLen = msgLen * 8;
   const bitLenHigh = Math.floor(bitLen / 0x100000000);
   const bitLenLow = bitLen >>> 0;
@@ -203,9 +174,6 @@ export function computeExternalRefHash(date: string, symbol: string, orderNo: st
   return sha256HexSync(bytes).slice(0, 16);
 }
 
-/**
- * 將傳入的股名對應查表正規化為統一 Map<正規化股名, SymbolResolutionEntry>
- */
 function normalizeSymbolLookupMap(
   input?: SymbolByNameLookupMap,
 ): Map<string, SymbolResolutionEntry> {
@@ -248,9 +216,6 @@ function normalizeSymbolLookupMap(
   return map;
 }
 
-/**
- * 將國泰買賣別字串對應至系統投資事件類型
- */
 function mapCathayTradeSide(
   tradeSide: string,
 ): { type: InvestmentEventType; tradeKind?: InvestmentTradeKind } | null {
@@ -263,9 +228,6 @@ function mapCathayTradeSide(
   return null;
 }
 
-/**
- * 正規化國泰匯出之幣別字串
- */
 function normalizeCathayCurrency(rawCurrency: string): string {
   const trimmed = rawCurrency.replace(/\s+/g, '');
   if (TWD_CURRENCY_ALIASES.has(trimmed) || TWD_CURRENCY_ALIASES.has(trimmed.toUpperCase())) {
@@ -274,9 +236,6 @@ function normalizeCathayCurrency(rawCurrency: string): string {
   return trimmed.toUpperCase();
 }
 
-/**
- * 國泰證券（台股歷史成交明細 CSV）匯入外掛實作
- */
 export const cathaySecTwCsvPlugin: BrokerImportPlugin = {
   id: CATHAY_SEC_TW_CSV_PLUGIN_ID,
   name: '國泰證券（台股歷史成交明細 CSV）',
@@ -337,7 +296,6 @@ export const cathaySecTwCsvPlugin: BrokerImportPlugin = {
       };
     }
 
-    // 1. 掃描前 10 列尋找包含所有必要表頭欄位的標題列
     const scanLimit = Math.min(allRows.length, 10);
     let headerRowIndex = -1;
     let headerCells: string[] = [];
@@ -361,7 +319,6 @@ export const cathaySecTwCsvPlugin: BrokerImportPlugin = {
       };
     }
 
-    // 2. 僅檢查表頭前提示列是否觸發單次查詢截斷上限，並立即捨棄所有前置提示列（絕不進入 rows/rawRow/errors/warnings）
     const warnings: string[] = [];
     for (let i = 0; i < headerRowIndex; i += 1) {
       const joinedPrompt = allRows[i].join(',');
@@ -377,7 +334,6 @@ export const cathaySecTwCsvPlugin: BrokerImportPlugin = {
       }
     }
 
-    // 建立表頭欄位索引映射
     const headerIndexMap = new Map<string, number>();
     headerCells.forEach((name, index) => {
       if (name && !headerIndexMap.has(name)) {
@@ -394,7 +350,6 @@ export const cathaySecTwCsvPlugin: BrokerImportPlugin = {
     const lookupMap = normalizeSymbolLookupMap(options?.symbolByNameMap);
     const unresolvedMap = new Map<string, UnresolvedSymbolItem>();
 
-    // 即刻切片只取表頭列之後的交易資料列
     const dataRows = allRows.slice(headerRowIndex + 1);
     if (dataRows.length === 0) {
       return {
@@ -423,13 +378,11 @@ export const cathaySecTwCsvPlugin: BrokerImportPlugin = {
       const rawOrderNo = getCell(rawRow, '委託書號');
       const rawCurrency = getCell(rawRow, '幣別');
 
-      // A. 日期驗證
       const isoDate = normalizeRocOrIsoDate(rawDate);
       if (!isoDate) {
         rowErrors.push(`第 ${lineNumber} 列：交易日期格式無效（${rawDate || '空白'}）`);
       }
 
-      // B. 買賣別驗證（絕不回顯整列 CSV 或明文委託書號）
       const sideMapping = mapCathayTradeSide(rawTradeSide);
       if (!sideMapping) {
         rowErrors.push(
@@ -437,7 +390,6 @@ export const cathaySecTwCsvPlugin: BrokerImportPlugin = {
         );
       }
 
-      // C. 數值欄位驗證
       const quantity = parseImportNumber(rawQuantity);
       if (quantity === undefined || Number.isNaN(quantity) || quantity <= 0) {
         rowErrors.push(`第 ${lineNumber} 列：成交股數必須為大於 0 的數字`);
@@ -489,7 +441,6 @@ export const cathaySecTwCsvPlugin: BrokerImportPlugin = {
         }
       }
 
-      // E. 股名查表與未對應標的彙整
       let resolved: SymbolResolutionEntry | undefined;
       if (!rawAssetName) {
         rowErrors.push(`第 ${lineNumber} 列：缺少股名欄位內容`);
@@ -513,7 +464,6 @@ export const cathaySecTwCsvPlugin: BrokerImportPlugin = {
         }
       }
 
-      // F. 組裝候選事件（含零股有效單價、去識別化委託書號短雜湊）
       let event: ParsedCandidateEvent | undefined;
       if (
         rowErrors.length === 0 &&

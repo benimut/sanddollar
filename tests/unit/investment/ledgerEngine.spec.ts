@@ -14,7 +14,6 @@ import type {
   MarketFxSnapshot,
 } from '@/types/investment';
 
-/** 建立測試用投資帳戶輔助函式 */
 function makeAccount(
   id: number,
   initialCapitalTwd: number,
@@ -31,7 +30,6 @@ function makeAccount(
   };
 }
 
-/** 建立測試用投資事件輔助函式（相容 PR 2 擴充欄位 tradeKind / incomeCategory） */
 type TestInvestmentEventInput = Partial<InvestmentEvent> &
   Pick<InvestmentEvent, 'accountId' | 'date' | 'type' | 'currency'> & {
     tradeKind?: 'market' | 'ipo';
@@ -84,7 +82,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
 
       expect(result.valid).toBe(true);
       expect(result.issues).toEqual([]);
-      // 100,000 + 50,000 - 20,000 = 130,000
       expect(result.accountStates[1].cashPools.TWD.balance).toBe(130000);
       expect(result.accountStates[1].netCapitalTwd).toBe(130000);
       expect(result.totalNetCapitalTwd).toBe(130000);
@@ -124,7 +121,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
     it('TWD → USD 兩次不同匯率換匯（含 feeCurrency: TWD 與 feeCurrency: USD）應正確計算加權平均成本', () => {
       const accounts = [makeAccount(1, 100000, '2026-01-01')];
       const events: InvestmentEvent[] = [
-        // 第一次：30,000 TWD + 100 TWD 手續費換得 1,000 USD -> 成本 30,100 TWD，得 1,000 USD，均匯 30.1
         makeEvent(1, {
           accountId: 1,
           date: '2026-01-02',
@@ -137,7 +133,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           fee: 100,
           feeCurrency: 'TWD',
         }),
-        // 第二次：32,000 TWD 換得 1,000 USD，手續費 10 USD 自 USD 池扣除 -> 淨增 990 USD，台幣成本加 32,000
         makeEvent(2, {
           accountId: 1,
           date: '2026-01-03',
@@ -155,12 +150,8 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       const result = replayLedger(accounts, events);
       expect(result.valid).toBe(true);
 
-      // TWD 剩餘：100,000 - 30,100 - 32,000 = 37,900
       expect(result.accountStates[1].cashPools.TWD.balance).toBeCloseTo(37900, 6);
 
-      // USD 餘額：1,000 + (1,000 - 10) = 1,990
-      // USD 台幣總成本：30,100 + 32,000 = 62,100
-      // USD 均匯：62,100 / 1,990 ≈ 31.20603015
       const usdPool = result.accountStates[1].cashPools.USD;
       expect(usdPool.balance).toBeCloseTo(1990, 6);
       expect(usdPool.totalTwdCost).toBeCloseTo(62100, 6);
@@ -171,7 +162,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
     it('USD → JPY 外幣互轉應按 USD 均匯結轉台幣成本給 JPY，且不認列匯兌損益', () => {
       const accounts = [makeAccount(1, 100000, '2026-01-01')];
       const events: InvestmentEvent[] = [
-        // 30,000 TWD 換 1,000 USD（avgRate = 30）
         makeEvent(1, {
           accountId: 1,
           date: '2026-01-02',
@@ -183,7 +173,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           toAmount: 1000,
           fee: 0,
         }),
-        // 400 USD 換 60,000 JPY -> 結轉成本 400 * 30 = 12,000 TWD
         makeEvent(2, {
           accountId: 1,
           date: '2026-01-05',
@@ -215,7 +204,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
     it('外幣買股依均匯扣減成本（均匯不變）；外幣池曾清零後再配息或賣股應沿用 lastKnownAvgRate', () => {
       const accounts = [makeAccount(1, 200000, '2026-01-01')];
       const events: InvestmentEvent[] = [
-        // 1. 換匯 31,000 TWD -> 1,000 USD (avgRate = 31)
         makeEvent(1, {
           accountId: 1,
           date: '2026-01-02',
@@ -227,7 +215,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           toAmount: 1000,
           fee: 0,
         }),
-        // 2. 先買 1 股 VOO（495 + fee 5 = 500 USD），此時池餘額 500 USD、均匯仍為 31
         makeEvent(2, {
           accountId: 1,
           date: '2026-01-03',
@@ -241,7 +228,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           fee: 5,
           feeCurrency: 'USD',
         }),
-        // 3. 再買 1 股 VOO（495 + fee 5 = 500 USD），使 USD 現金池完全清零
         makeEvent(3, {
           accountId: 1,
           date: '2026-01-04',
@@ -257,21 +243,17 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
         }),
       ];
 
-      // 驗證清零瞬間：餘額為 0，但 lastKnownAvgRate 保留 31
       const zeroedState = replayLedger(accounts, events);
       expect(zeroedState.valid).toBe(true);
       expect(zeroedState.accountStates[1].cashPools.USD.balance).toBeCloseTo(0, 6);
       expect(zeroedState.accountStates[1].cashPools.USD.totalTwdCost).toBeCloseTo(0, 6);
       expect(zeroedState.accountStates[1].cashPools.USD.lastKnownAvgRate).toBeCloseTo(31, 6);
 
-      // 驗證未清零前（僅執行至事件 2）：均匯維持 31 不變
       const midState = replayLedger(accounts, events.slice(0, 2));
       expect(midState.accountStates[1].cashPools.USD.balance).toBeCloseTo(500, 6);
       expect(midState.accountStates[1].cashPools.USD.totalTwdCost).toBeCloseTo(15500, 6);
       expect(midState.accountStates[1].cashPools.USD.avgRate).toBeCloseTo(31, 6);
 
-      // 4. 清零後收到配息（總額 50 USD，預扣稅費 15 USD，淨額 35 USD）
-      // 5. 清零後再賣出 1 股 VOO（520 - fee 5 = 515 USD）
       const fullEvents: InvestmentEvent[] = [
         ...events,
         makeEvent(4, {
@@ -303,7 +285,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       const finalResult = replayLedger(accounts, fullEvents);
       expect(finalResult.valid).toBe(true);
 
-      // 驗證配息統計清單（原幣總額 50、扣費 15、淨額 35）
       expect(finalResult.dividendEvents).toHaveLength(1);
       expect(finalResult.dividendEvents[0]).toMatchObject({
         eventId: 4,
@@ -315,13 +296,11 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
         netAmount: 35,
       });
 
-      // 驗證 USD 池沿用 lastKnownAvgRate = 31：總流入 35 + 515 = 550 USD，台幣成本 550 * 31 = 17,050
       const finalUsd = finalResult.accountStates[1].cashPools.USD;
       expect(finalUsd.balance).toBeCloseTo(550, 6);
       expect(finalUsd.totalTwdCost).toBeCloseTo(17050, 6);
       expect(finalUsd.avgRate).toBeCloseTo(31, 6);
 
-      // 驗證賣股損益：淨得 515 - 批 1 成本 500 = +15 USD
       expect(finalResult.realizedTrades).toHaveLength(1);
       expect(finalResult.realizedTrades[0]).toMatchObject({
         sellEventId: 5,
@@ -334,7 +313,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
     it('USD → TWD 換回與外幣出金應正式認列已實現匯兌損益 realizedFxPnl', () => {
       const accounts = [makeAccount(1, 100000, '2026-01-01')];
       const events: InvestmentEvent[] = [
-        // 30,000 TWD -> 1,000 USD (avgRate = 30)
         makeEvent(1, {
           accountId: 1,
           date: '2026-01-02',
@@ -346,7 +324,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           toAmount: 1000,
           fee: 0,
         }),
-        // 換回：400 USD 換 12,800 TWD，手續費 50 TWD -> 實得台幣 12,750，成本 400*30 = 12,000，匯差 +750
         makeEvent(2, {
           accountId: 1,
           date: '2026-01-10',
@@ -359,7 +336,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           fee: 50,
           feeCurrency: 'TWD',
         }),
-        // 外幣出金：200 USD，台幣等值 5,800 TWD -> 成本 200*30 = 6,000，匯差 -200
         makeEvent(3, {
           accountId: 1,
           date: '2026-01-15',
@@ -394,18 +370,15 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
         realizedFxPnl: -200,
       });
 
-      // 剩餘 USD = 400，台幣成本 = 12,000；剩餘 TWD = 100,000 - 30,000 + 12,750 = 82,750
       expect(result.accountStates[1].cashPools.USD.balance).toBeCloseTo(400, 6);
       expect(result.accountStates[1].cashPools.USD.totalTwdCost).toBeCloseTo(12000, 6);
       expect(result.accountStates[1].cashPools.TWD.balance).toBeCloseTo(82750, 6);
-      // 淨投入：起始 100,000 - 出金台幣等值 5,800 = 94,200
       expect(result.totalNetCapitalTwd).toBeCloseTo(94200, 6);
     });
 
     it('總資產與未實現損益應採用最新 priceSnapshots 與 fxSnapshots 重估台幣現值', () => {
       const accounts = [makeAccount(1, 100000, '2026-01-01')];
       const events: InvestmentEvent[] = [
-        // 60,000 TWD -> 2,000 USD (avgRate = 30)
         makeEvent(1, {
           accountId: 1,
           date: '2026-01-02',
@@ -417,7 +390,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           toAmount: 2000,
           fee: 0,
         }),
-        // 買入 AAPL 10 股 * 150 = 1,500 USD（帳面台幣成本 1,500 * 30 = 45,000 TWD）
         makeEvent(2, {
           accountId: 1,
           date: '2026-01-05',
@@ -456,7 +428,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       expect(aapl.marketValue).toBe(1800);
       expect(aapl.unrealizedPnl).toBe(300);
       expect(aapl.unrealizedPnlRate).toBeCloseTo(0.2, 6);
-      // 台幣重估：現值 1,800 * 最新匯率 32 = 57,600；買入台幣成本 1,500 * 30 = 45,000；未實現台幣損益 = 12,600
       expect(aapl.marketValueTwd).toBeCloseTo(57600, 6);
       expect(aapl.totalCostTwd).toBeCloseTo(45000, 6);
       expect(aapl.unrealizedPnlTwd).toBeCloseTo(12600, 6);
@@ -467,7 +438,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
     it('同日「先買後賣」當原現金餘額為 0 時，依固定優先序先買入產生暫時負現金並於賣出後結算回正，不應回報 NEGATIVE_CASH；但無庫存超賣仍應回報 OVERSOLD_LOT', () => {
       const accounts = [makeAccount(1, 50000, '2026-01-01')];
       const events: InvestmentEvent[] = [
-        // 2026-01-02 花光 50,000 買入 0050，現金歸零
         makeEvent(1, {
           accountId: 1,
           date: '2026-01-02',
@@ -480,7 +450,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           fee: 0,
         }),
         // 2026-02-01 陣列故意先放賣出（可得 60,000），再放買入（需 40,000）
-        // 依固定優先序先執行 buy（TWD 暫為 -40,000）再執行 sell（+60,000 -> +20,000），允許負現金過渡
         makeEvent(2, {
           accountId: 1,
           date: '2026-02-01',
@@ -514,7 +483,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       expect(result.holdings).toHaveLength(1);
       expect(result.holdings[0].symbol).toBe('2330');
 
-      // 保護測試：同日先買後賣若沒有任何庫存或賣出超賣，仍應嚴格回報 OVERSOLD_LOT
       const oversellSameDayEvents: InvestmentEvent[] = [
         makeEvent(10, {
           accountId: 1,
@@ -544,7 +512,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       expect(oversellResult.valid).toBe(false);
       expect(oversellResult.issues.some((i) => i.code === 'OVERSOLD_LOT')).toBe(true);
 
-      // 毫無庫存直接賣出 0050 也必須阻擋 OVERSOLD_LOT
       const nakedSellResult = replayLedger(accounts, [
         makeEvent(12, {
           accountId: 1,
@@ -568,7 +535,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
         makeAccount(1, 0, '2026-01-01', '帳戶甲'),
         makeAccount(2, 20000, '2026-01-01', '帳戶乙'),
       ];
-      // 前一日在帳戶甲有 10 股 TSLA 供後續分割測試（由帳戶乙先買再轉？改用獨立帳戶丙或直接先入金買）
       const events: InvestmentEvent[] = [
         // 陣列故意把買入排在最前面，但同日有入金 + 轉入 + 配息 + 換匯提供資金
         makeEvent(1, {
@@ -582,7 +548,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           unitPrice: 100,
           fee: 0,
         }),
-        // 入金 30,000 TWD（先於 buy）
         makeEvent(2, {
           accountId: 1,
           date: '2026-02-01',
@@ -590,7 +555,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           currency: 'TWD',
           amount: 30000,
         }),
-        // 帳戶乙轉入 20,000 TWD 至帳戶甲（轉入先於 buy）
         makeEvent(3, {
           accountId: 2,
           date: '2026-02-01',
@@ -600,7 +564,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           targetAccountId: 1,
           fee: 0,
         }),
-        // 同日再領配息 1,000 TWD、接著換匯出 1,000 TWD 換 30 USD，並用 30 USD 買入美股（均同一天完成）
         makeEvent(4, {
           accountId: 1,
           date: '2026-02-01',
@@ -632,7 +595,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           amount: 1000,
           fee: 0,
         }),
-        // 隔日 2026-02-02：同日對 KO 執行 1 拆 4 公司行動（陣列先把賣 3 股放前面，靠優先序先拆股後賣出成功）
         makeEvent(7, {
           accountId: 1,
           date: '2026-02-02',
@@ -659,9 +621,7 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       const result = replayLedger(accounts, events);
       expect(result.valid).toBe(true);
       expect(result.issues).toEqual([]);
-      // 帳戶甲 TWD：30,000 + 20,000 + 1,000 - 1,000 - 50,000 = 0
       expect(result.accountStates[1].cashPools.TWD.balance).toBeCloseTo(0, 6);
-      // 帳戶甲 KO 剩 4 - 3 = 1 股
       const koHolding = result.holdings.find((h) => h.accountId === 1 && h.symbol === 'KO');
       expect(koHolding?.totalQuantity).toBeCloseTo(1, 6);
     });
@@ -699,7 +659,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
         makeAccount(2, 100000, '2026-01-01', '帳戶二'),
       ];
       const events: InvestmentEvent[] = [
-        // 帳戶一：30,000 TWD -> 1,000 USD (avgRate = 30)
         makeEvent(1, {
           accountId: 1,
           date: '2026-01-02',
@@ -711,7 +670,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           toAmount: 1000,
           fee: 0,
         }),
-        // 帳戶二：34,000 TWD -> 1,000 USD (avgRate = 34)
         makeEvent(2, {
           accountId: 2,
           date: '2026-01-02',
@@ -723,7 +681,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           toAmount: 1000,
           fee: 0,
         }),
-        // 帳戶一轉出 500 USD（外幣手續費 0）至帳戶二 -> 結轉成本 500 * 30 = 15,000 TWD
         makeEvent(3, {
           accountId: 1,
           date: '2026-01-05',
@@ -743,7 +700,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       expect(result.accountStates[1].cashPools.USD.totalTwdCost).toBeCloseTo(15000, 6);
       expect(result.accountStates[1].cashPools.USD.avgRate).toBeCloseTo(30, 6);
 
-      // 帳戶二：1,000 + 500 = 1,500 USD，成本 34,000 + 15,000 = 49,000 TWD
       expect(result.accountStates[2].cashPools.USD.balance).toBeCloseTo(1500, 6);
       expect(result.accountStates[2].cashPools.USD.totalTwdCost).toBeCloseTo(49000, 6);
       expect(result.accountStates[2].cashPools.USD.avgRate).toBeCloseTo(49000 / 1500, 6);
@@ -755,7 +711,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
         makeAccount(2, 100000, '2026-01-01'),
       ];
 
-      // 同帳戶轉帳
       const sameAccountTransfer = makeEvent(1, {
         accountId: 1,
         date: '2026-01-05',
@@ -768,7 +723,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       expect(sameRes.valid).toBe(false);
       expect(sameRes.issues.length).toBeGreaterThan(0);
 
-      // 跨幣別轉帳（例如帶入不同的 toCurrency）
       const crossCurrencyTransfer = makeEvent(2, {
         accountId: 1,
         date: '2026-01-05',
@@ -788,7 +742,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
     it('應支援手動指定多筆買進批次（含部分沖銷）精算已實現損益與剩餘成本', () => {
       const accounts = [makeAccount(1, 500000, '2026-01-01')];
       const events: InvestmentEvent[] = [
-        // 批 101：100 股 * 500 + 71 = 50,071（每股 500.71）
         makeEvent(101, {
           accountId: 1,
           date: '2026-01-02',
@@ -800,7 +753,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           unitPrice: 500,
           fee: 71,
         }),
-        // 批 102：100 股 * 600 + 85 = 60,085（每股 600.85）
         makeEvent(102, {
           accountId: 1,
           date: '2026-01-05',
@@ -812,7 +764,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           unitPrice: 600,
           fee: 85,
         }),
-        // 賣出 120 股，指定先全沖批 102（100股），再沖批 101（20股）
         makeEvent(201, {
           accountId: 1,
           date: '2026-01-10',
@@ -837,9 +788,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       expect(result.realizedTrades).toHaveLength(1);
 
       const trade = result.realizedTrades[0];
-      // gross = 78,000, net = 78,000 - 111 - 234 = 77,655
-      // costBasis = 60,085 + 50,071 * (20 / 100) = 60,085 + 10,014.2 = 70,099.2
-      // realizedPnl = 77,655 - 70,099.2 = 7,555.8
       expect(trade.sellEventId).toBe(201);
       expect(trade.allocationMode).toBe('manual');
       expect(trade.grossProceeds).toBeCloseTo(78000, 6);
@@ -847,7 +795,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       expect(trade.costBasis).toBeCloseTo(70099.2, 6);
       expect(trade.realizedPnl).toBeCloseTo(7555.8, 6);
 
-      // 剩餘持倉應為批 101 的 80 股，總成本 40,056.8
       expect(result.openLots).toHaveLength(1);
       expect(result.openLots[0].buyEventId).toBe(101);
       expect(result.openLots[0].remainingQuantity).toBeCloseTo(80, 6);
@@ -893,7 +840,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
         }),
       ];
 
-      // 查詢 2026-01-10（含）前可用批次，不應包含 2026-01-20 的批 103
       const availableLots = getAvailableLotsForSell(accounts, baseEvents, 1, '0050', '2026-01-10');
       expect(availableLots.map((l) => l.buyEventId)).toEqual([101, 102]);
 
@@ -903,7 +849,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
         { buyEventId: 102, quantity: 20 },
       ]);
 
-      // 未指定 lotAllocations 之賣出自動走 FIFO
       const autoSell = makeEvent(201, {
         accountId: 1,
         date: '2026-01-10',
@@ -921,11 +866,9 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       expect(replay.valid).toBe(true);
       expect(replay.realizedTrades[0].allocationMode).toBe('fifo');
       expect(replay.realizedTrades[0].allocations).toEqual(fifoAlloc);
-      // 成本 = 100*150 + 20*160 = 15,000 + 3,200 = 18,200；淨得 = 21,600；損益 = 3,400
       expect(replay.realizedTrades[0].costBasis).toBeCloseTo(18200, 6);
       expect(replay.realizedTrades[0].realizedPnl).toBeCloseTo(3400, 6);
 
-      // 若編輯該筆賣出並傳入 excludeSellEventId=201，應能看回原本批 101 與 102 的完整可沖銷量
       const lotsForEdit = getAvailableLotsForSell(
         accounts,
         [...baseEvents, autoSell],
@@ -940,7 +883,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
     it('清倉浮點尾差小於 1e-8 時應強制結轉全部剩餘成本並歸零，不留殘餘負數或殘渣', () => {
       const accounts = [makeAccount(1, 200000, '2026-01-01')];
       const events: InvestmentEvent[] = [
-        // 換匯 USD
         makeEvent(1, {
           accountId: 1,
           date: '2026-01-02',
@@ -952,7 +894,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           toAmount: 5000,
           fee: 0,
         }),
-        // 買入 0.3 股（總成本 3,000 USD）
         makeEvent(2, {
           accountId: 1,
           date: '2026-01-03',
@@ -964,7 +905,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           unitPrice: 10000,
           fee: 0,
         }),
-        // 連續三次各賣出 0.1 股（0.3 - 0.1 - 0.1 - 0.1 在浮點運算會產生極小尾差）
         makeEvent(3, {
           accountId: 1,
           date: '2026-01-04',
@@ -1013,7 +953,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       expect(totalCostBasis).toBeCloseTo(3000, 10);
       expect(result.realizedTrades[2].costBasis).toBeGreaterThan(0);
 
-      // 另外驗證買入 1.000000005 股後賣出 1 股（殘留 5e-9 < 1e-8）亦視為完全清倉
       const tinyResidueEvents: InvestmentEvent[] = [
         makeEvent(1, {
           accountId: 1,
@@ -1073,7 +1012,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           toAmount: 10000,
           fee: 0,
         }),
-        // 批 2：10 股 * 400 = 4,000 USD
         makeEvent(2, {
           accountId: 1,
           date: '2026-01-03',
@@ -1085,7 +1023,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           unitPrice: 400,
           fee: 0,
         }),
-        // 批 3：5 股 * 500 = 2,500 USD
         makeEvent(3, {
           accountId: 1,
           date: '2026-01-05',
@@ -1097,7 +1034,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           unitPrice: 500,
           fee: 0,
         }),
-        // 1 拆 4
         makeEvent(4, {
           accountId: 1,
           date: '2026-01-10',
@@ -1117,7 +1053,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       expect(splitResult.holdings[0].avgUnitCost).toBeCloseTo(6500 / 60, 6);
       expect(splitResult.openLots.map((l) => l.remainingQuantity)).toEqual([40, 20]);
 
-      // 分割後依新股數 FIFO 賣出 30 股（全自批 2 扣除，批 2 每股新成本為 4000 / 40 = 100）
       const afterSell = replayLedger(accounts, [
         ...events,
         makeEvent(5, {
@@ -1151,7 +1086,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
         fee: 0,
       });
 
-      // 子情境 A：整除無畸零股退現（40 股 4 合 1 -> 10 股，成本維持 4,000）
       const exactEvents: InvestmentEvent[] = [
         baseFx,
         makeEvent(2, {
@@ -1182,8 +1116,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       expect(exactResult.holdings[0].totalCost).toBeCloseTo(4000, 6);
       expect(exactResult.accountStates[1].cashPools.USD.balance).toBeCloseTo(1000, 6);
 
-      // 子情境 B：10 股 4 合 1（理論 2.5 股），含 amount = 200 USD 畸零股退現
-      // 剩餘 2 股，退現 200 USD 入 USD 現金池，並沖減持倉成本 1,000 - 200 = 800 USD
       const fractionalEvents: InvestmentEvent[] = [
         baseFx,
         makeEvent(2, {
@@ -1213,7 +1145,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       expect(fracResult.valid).toBe(true);
       expect(fracResult.holdings[0].totalQuantity).toBeCloseTo(2, 6);
       expect(fracResult.holdings[0].totalCost).toBeCloseTo(800, 6);
-      // 原本 5,000 - 買股 1,000 + 退現 200 = 4,200 USD
       expect(fracResult.accountStates[1].cashPools.USD.balance).toBeCloseTo(4200, 6);
     });
   });
@@ -1222,7 +1153,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
     it('允許台幣與外幣現金池成為負值，並忠實計入 accountStates、totalCashTwdEquivalent 與 totalAssetsTwd', () => {
       const accounts = [makeAccount(1, 10000, '2026-01-01')];
       const events: InvestmentEvent[] = [
-        // 換匯 3,000 TWD -> 100 USD（均匯 30；剩餘 TWD 7,000）
         makeEvent(1, {
           accountId: 1,
           date: '2026-01-02',
@@ -1234,7 +1164,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           toAmount: 100,
           fee: 0,
         }),
-        // 買入台股 17,000 TWD，使 TWD 成為 -10,000
         makeEvent(2, {
           accountId: 1,
           date: '2026-01-05',
@@ -1246,7 +1175,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           unitPrice: 1000,
           fee: 0,
         }),
-        // 買入美股 300 USD，使 USD 成為 -200
         makeEvent(3, {
           accountId: 1,
           date: '2026-01-06',
@@ -1278,18 +1206,14 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       expect(usdPool.balance).toBe(-200);
       expect(usdPool.lastKnownAvgRate).toBeCloseTo(30, 6);
 
-      // 總現金約當 = -10,000 + (-200 * 32) = -16,400（不可靜默略過或夾為 0）
       expect(result.totalCashTwdEquivalent).toBeCloseTo(-16400, 6);
-      // 總持倉市值 = 17*1000 + 3*100*32 = 17,000 + 9,600 = 26,600
       expect(result.totalMarketValueTwd).toBeCloseTo(26600, 6);
-      // 總資產 = -16,400 + 26,600 = 10,200
       expect(result.totalAssetsTwd).toBeCloseTo(10200, 6);
     });
 
     it('外幣負餘額跨 0 回補均匯：負餘額時保留 lastKnownAvgRate，換匯跨 0 回補為正數時應以本次入池匯率重算均匯', () => {
       const accounts = [makeAccount(1, 300000, '2026-01-01')];
       const events: InvestmentEvent[] = [
-        // 1. 換匯 3,000 TWD -> 100 USD（均匯 30）
         makeEvent(1, {
           accountId: 1,
           date: '2026-01-02',
@@ -1301,7 +1225,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           toAmount: 100,
           fee: 0,
         }),
-        // 2. 買股扣 300 USD -> USD 餘額成為 -200
         makeEvent(2, {
           accountId: 1,
           date: '2026-01-05',
@@ -1322,7 +1245,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       // 負餘額期間 lastKnownAvgRate 維持 30，不可變負數或異常
       expect(usdDuringDebt.lastKnownAvgRate).toBeCloseTo(30, 6);
 
-      // 3. 以匯率 32 換匯補入 250 USD（花費 8,000 TWD），使 USD 餘額跨 0 成為 +50 USD
       const crossZeroEvents: InvestmentEvent[] = [
         ...events,
         makeEvent(3, {
@@ -1342,7 +1264,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       expect(positiveResult.valid).toBe(true);
       const usdAfterRecovery = positiveResult.accountStates[1].cashPools.USD;
       expect(usdAfterRecovery.balance).toBeCloseTo(50, 6);
-      // 跨 0 回補後，新均匯必須等於本次入池匯率 32，totalTwdCost = 50 * 32 = 1600，絕不可因負債殘留而均匯暴衝
       expect(usdAfterRecovery.avgRate).toBeCloseTo(32, 6);
       expect(usdAfterRecovery.lastKnownAvgRate).toBeCloseTo(32, 6);
       expect(usdAfterRecovery.totalTwdCost).toBeCloseTo(1600, 6);
@@ -1525,7 +1446,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
     it('type: "buy", tradeKind: "ipo" 事件應建立 OpenLot 持倉批次並保留 tradeKind，後續賣出可透過 FIFO 與 manual 正確沖銷計算已實現損益', () => {
       const accounts = [makeAccount(1, 200000, '2026-01-01', '測試帳戶')];
       const events: InvestmentEvent[] = [
-        // 1. 2026-01-05 一般市場買入 1000 股 9901（單價 15、無手續費 -> 成本 15,000）
         makeEvent(1, {
           accountId: 1,
           date: '2026-01-05',
@@ -1540,7 +1460,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           fee: 0,
           tax: 0,
         }),
-        // 2. 2026-01-10 IPO 申購 1000 股 9901（單價 20、手續費 70、證交稅 0 -> 總成本 20,070）
         makeEvent(2, {
           accountId: 1,
           date: '2026-01-10',
@@ -1557,7 +1476,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
         }),
       ];
 
-      // 驗證僅買入時 OpenLot 正確建立
       const buyOnlyResult = replayLedger(accounts, events);
       expect(buyOnlyResult.valid).toBe(true);
       expect(buyOnlyResult.openLots).toHaveLength(2);
@@ -1573,10 +1491,8 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
         originalTotalCost: 20070,
         tradeKind: 'ipo',
       });
-      // 現金餘額：200,000 - 15,000 - 20,070 = 164,930
       expect(buyOnlyResult.accountStates[1].cashPools.TWD.balance).toBe(164930);
 
-      // 子情境 A：透過 manual 指定沖銷 IPO 批次（事件 2）500 股 @ 30（無手續費與稅）
       const manualSellEvents: InvestmentEvent[] = [
         ...events,
         makeEvent(3, {
@@ -1598,7 +1514,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       const manualResult = replayLedger(accounts, manualSellEvents);
       expect(manualResult.valid).toBe(true);
       expect(manualResult.realizedTrades).toHaveLength(1);
-      // 賣出淨額 15,000 - 結轉 IPO 成本 (500/1000 * 20,070 = 10,035) = +4,965
       expect(manualResult.realizedTrades[0]).toMatchObject({
         sellEventId: 3,
         allocationMode: 'manual',
@@ -1610,7 +1525,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       const ipoLotAfterManual = manualResult.openLots.find((lot) => lot.buyEventId === 2);
       expect(ipoLotAfterManual?.remainingQuantity).toBe(500);
 
-      // 子情境 B：純 IPO 持倉透過 FIFO 賣出 400 股 @ 25（手續費 20、稅 30 -> 淨額 9,950）
       const fifoSellEvents: InvestmentEvent[] = [
         events[1],
         makeEvent(4, {
@@ -1631,7 +1545,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
       const fifoResult = replayLedger(accounts, fifoSellEvents);
       expect(fifoResult.valid).toBe(true);
       expect(fifoResult.realizedTrades).toHaveLength(1);
-      // 賣出淨額 9,950 - 結轉 IPO 成本 (400/1000 * 20,070 = 8,028) = +1,922
       expect(fifoResult.realizedTrades[0]).toMatchObject({
         sellEventId: 4,
         allocationMode: 'fifo',
@@ -1645,7 +1558,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
     it('processDividend 產生之 DividendRecord 應保留 incomeCategory（缺省為 "dividend"），且所有收益分類皆不膨脹投入本金', () => {
       const accounts = [makeAccount(1, 100000, '2026-01-01', '測試帳戶')];
       const events: InvestmentEvent[] = [
-        // 1. 缺省 incomeCategory -> 應預設為 'dividend'
         makeEvent(1, {
           accountId: 1,
           date: '2026-01-10',
@@ -1656,7 +1568,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           amount: 1000,
           fee: 0,
         }),
-        // 2. 借券費 'securities_lending'
         makeEvent(2, {
           accountId: 1,
           date: '2026-01-15',
@@ -1668,7 +1579,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
           amount: 500,
           fee: 50,
         }),
-        // 3. 存款息 'interest'（免填標的）
         makeEvent(3, {
           accountId: 1,
           date: '2026-01-20',
@@ -1709,7 +1619,6 @@ describe('投資帳務個別辨認損益與資金重放引擎 (ledgerEngine)', (
         incomeCategory: 'interest',
       });
 
-      // 現金池應入帳合計 1000 + 450 + 200 = 1650，但淨投入本金維持 100,000 不膨脹
       expect(result.accountStates[1].cashPools.TWD.balance).toBe(101650);
       expect(result.accountStates[1].netCapitalTwd).toBe(100000);
       expect(result.totalNetCapitalTwd).toBe(100000);

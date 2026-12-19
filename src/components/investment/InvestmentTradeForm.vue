@@ -1,14 +1,4 @@
 <script setup lang="ts">
-/**
- * @file InvestmentTradeForm.vue
- * @description 投資買入／賣出交易表單元件
- *
- * 核心職責：
- * 1. 支援買入／賣出切換，以及台股「張／股」切換（1 張 = 1000 股）與美股高精度小數股數（如 0.125 股）。
- * 2. 買入時即時計算指定日期之帳戶幣別可用餘額與預估餘額；若將產生負餘額（含手續費與交易稅），顯示非阻斷提醒與缺口並提供引導至資金異動（goToCash），同時仍允許直接送出記帳。
- * 3. 賣出時整合 LotAllocationPicker，支援 FIFO 自動填滿與手動個別辨認批次，並即時預覽結轉成本與預估已實現損益。
- * 4. 儲存前執行 validateLedgerMutation 全時間軸防呆檢核，確保絕不破壞庫存完整性（允許負現金餘額）。
- */
 
 import { ref, computed, watch, onMounted, useId } from 'vue';
 import {
@@ -52,15 +42,10 @@ type TradeFormMode = 'buy' | 'sell' | 'ipo';
 
 const props = withDefaults(
   defineProps<{
-    /** 預設選取之投資帳戶 ID */
     initialAccountId?: number;
-    /** 預設買賣方向（'buy' 或 'sell'） */
     initialSide?: 'buy' | 'sell';
-    /** 預設買入交易種類（'market' 或 'ipo'） */
     initialTradeKind?: InvestmentTradeKind;
-    /** 跨頁帶入預填設定 */
     preset?: InvestmentFormPreset;
-    /** 編輯既有事件資料（有值即進入編輯模式） */
     editEvent?: InvestmentEvent | null;
   }>(),
   {},
@@ -75,10 +60,8 @@ const emit = defineEmits<{
 const uid = useId();
 const { preferredSymbols } = useInvestmentPreferences();
 
-/** 是否處於編輯模式 */
 const isEditMode = computed(() => Boolean(props.editEvent?.id));
 
-/** 資料庫中所有投資帳戶、事件與已管理標的字典 */
 const accounts = ref<InvestmentAccount[]>([]);
 const allEvents = ref<InvestmentEvent[]>([]);
 const managedSymbols = ref<InvestmentSymbolRecord[]>([]);
@@ -86,7 +69,6 @@ const isLoading = ref(false);
 const isSubmitting = ref(false);
 const submitError = ref('');
 
-/** 表單欄位狀態 */
 const tradeMode = ref<TradeFormMode>('buy');
 const tradeSide = computed<'buy' | 'sell'>(() => (tradeMode.value === 'sell' ? 'sell' : 'buy'));
 const accountId = ref<number | string>('');
@@ -114,11 +96,9 @@ const fee = ref<string>('0');
 const tax = ref<string>('0');
 const note = ref<string>('');
 
-/** IPO 申購外部資金選項（僅新增 IPO 模式使用） */
 const useExternalFunding = ref<boolean>(false);
 const externalFundingTwd = ref<string>('');
 
-/** 賣出批次配對狀態 */
 const allocationMode = ref<LotAllocationMode>('fifo');
 const lotAllocations = ref<LotAllocationItem[]>([]);
 
@@ -157,9 +137,6 @@ const localSymbolSuggestions = computed<
   return Array.from(map.values());
 });
 
-/**
- * 依標的代號大小寫無關比對本機資料，解析對應標的名稱
- */
 function resolveAssetNameForSymbol(sym: string): string {
   const normalized = sym.trim().toUpperCase();
   if (!normalized) return '';
@@ -169,7 +146,6 @@ function resolveAssetNameForSymbol(sym: string): string {
   return matched?.assetName?.trim() ?? '';
 }
 
-/** 處理自代號／名稱檢索選取項目：同步帶入公開名稱、資產類型與預設幣別 */
 function handleSymbolSelected(payload: SymbolSearchSelectPayload): void {
   if (!isEditMode.value && payload.assetType) {
     assetType.value = payload.assetType;
@@ -186,7 +162,6 @@ function handleSymbolSelected(payload: SymbolSearchSelectPayload): void {
   }
 }
 
-/** 切換交易模式（買入 / 賣出 / IPO 申購）並套用模式預設費用規則 */
 function selectTradeMode(mode: TradeFormMode): void {
   tradeMode.value = mode;
   if (mode !== 'ipo') {
@@ -203,7 +178,6 @@ function selectTradeMode(mode: TradeFormMode): void {
   }
 }
 
-/** 依據既有事件或預設參數初始化表單欄位 */
 function initFromProps(): void {
   isInitializingFromProps.value = true;
   try {
@@ -266,7 +240,6 @@ function initFromProps(): void {
   }
 }
 
-/** 載入投資帳戶、所有投資事件與已管理標的字典 */
 async function loadLedgerData(): Promise<void> {
   isLoading.value = true;
   try {
@@ -305,7 +278,6 @@ watch(
   },
 );
 
-/** 帳戶、標的代號、日期或買賣方向變動時，重設賣出批次配對狀態以即時刷新可用庫存 */
 watch(
   () => [numericAccountId.value, symbol.value.trim().toUpperCase(), date.value, tradeSide.value] as const,
   () => {
@@ -315,7 +287,6 @@ watch(
   },
 );
 
-/** 是否支援「張／股」切換（台股及台幣標的預設顯示） */
 const supportsLotUnit = computed(
   () =>
     assetType.value === 'tw_stock' ||
@@ -323,7 +294,6 @@ const supportsLotUnit = computed(
     currency.value === 'TWD',
 );
 
-/** 切換資產類型時若使用者未手動修改幣別，自動帶入對應常用幣別 */
 function handleAssetTypeChange(event: Event): void {
   const nextType = (event.target as HTMLSelectElement).value as InvestmentAssetType;
   assetType.value = nextType;
@@ -344,7 +314,6 @@ function handleCurrencyChange(event: Event): void {
   currencyManuallyChanged.value = true;
 }
 
-/** 換算後的實際交易股數 */
 const actualQuantity = computed<number>(() => {
   const parsed = Number(rawQuantity.value);
   if (!Number.isFinite(parsed) || parsed <= 0) return 0;
@@ -366,10 +335,8 @@ const numericTax = computed<number>(() => {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
 });
 
-/** 成交總金額（股數 * 單價） */
 const principalAmount = computed(() => actualQuantity.value * numericUnitPrice.value);
 
-/** 買入總扣款（含手續費與交易稅）或賣出實收淨額 */
 const netCashImpact = computed(() => {
   if (tradeSide.value === 'buy') {
     return principalAmount.value + numericFee.value + numericTax.value;
@@ -377,7 +344,6 @@ const netCashImpact = computed(() => {
   return principalAmount.value - numericFee.value - numericTax.value;
 });
 
-/** 可選幣別清單（包含預設常用幣別與該帳戶既有外幣池幣別） */
 const currencyOptions = computed<string[]>(() => {
   const set = new Set<string>(INVESTMENT_CURRENCIES);
   for (const ev of allEvents.value) {
@@ -388,7 +354,6 @@ const currencyOptions = computed<string[]>(() => {
   return Array.from(set);
 });
 
-/** 計算截至選取交易日期（依同日確定性優先序排除晚於該交易類型）的帳戶現金可用餘額 */
 const availableCashAsOfDate = computed<number>(() => {
   if (numericAccountId.value === null || !date.value) return 0;
   const targetPrio = EVENT_TYPE_PRIORITY[tradeSide.value];
@@ -403,12 +368,10 @@ const availableCashAsOfDate = computed<number>(() => {
   return replay.accountStates[numericAccountId.value]?.cashPools[currency.value]?.balance ?? 0;
 });
 
-/** 是否啟用 IPO 申購「來自外部資金」 */
 const isIpoExternalFunding = computed<boolean>(
   () => !isEditMode.value && tradeMode.value === 'ipo' && useExternalFunding.value,
 );
 
-/** IPO 外部資金對應之等值新台幣金額 */
 const externalFundingTwdAmount = computed<number>(() => {
   if (!isIpoExternalFunding.value) return 0;
   if (currency.value === 'TWD') {
@@ -418,12 +381,10 @@ const externalFundingTwdAmount = computed<number>(() => {
   return Number.isFinite(parsed) ? parsed : 0;
 });
 
-/** 買入後預估現金餘額（允許負值） */
 const estimatedBalanceAfterBuy = computed<number>(
   () => availableCashAsOfDate.value - netCashImpact.value,
 );
 
-/** 買入資金不足缺口（大於 0 代表將產生負餘額） */
 const buyCashShortage = computed<number>(() => {
   if (tradeSide.value !== 'buy' || isIpoExternalFunding.value) return 0;
   if (netCashImpact.value <= 0) return 0;
@@ -431,7 +392,6 @@ const buyCashShortage = computed<number>(() => {
   return diff > LEDGER_EPSILON ? diff : 0;
 });
 
-/** 本次買入是否將使現金池處於負餘額 */
 const willBeNegativeCash = computed<boolean>(
   () =>
     tradeSide.value === 'buy' &&
@@ -440,7 +400,6 @@ const willBeNegativeCash = computed<boolean>(
     estimatedBalanceAfterBuy.value < -LEDGER_EPSILON,
 );
 
-/** 賣出可用買進批次清單 */
 const availableLots = computed<OpenLot[]>(() => {
   if (tradeSide.value !== 'sell') return [];
   const cleanSymbol = symbol.value.trim();
@@ -455,7 +414,6 @@ const availableLots = computed<OpenLot[]>(() => {
   );
 });
 
-/** 該帳戶在目標日期的所有可用標的清單（供快速點選帶入） */
 const holdingSymbolsHint = computed<string[]>(() => {
   if (tradeSide.value !== 'sell' || numericAccountId.value === null || !date.value) return [];
   const filtered = allEvents.value.filter(
@@ -471,7 +429,6 @@ const holdingSymbolsHint = computed<string[]>(() => {
   return Array.from(set);
 });
 
-/** 偏好標的與持倉快捷標的合併清單（賣出時與持有標的去重並列，偏好標的標示 ★） */
 const quickSymbolChips = computed<Array<{ symbol: string; isPreferred: boolean }>>(() => {
   const seen = new Set<string>();
   const chips: Array<{ symbol: string; isPreferred: boolean }> = [];
@@ -496,7 +453,6 @@ const quickSymbolChips = computed<Array<{ symbol: string; isPreferred: boolean }
   return chips;
 });
 
-/** 賣出實際生效的沖銷批次（若尚未手動指定且模式為 fifo，使用 FIFO 試算） */
 const effectiveSellAllocations = computed<LotAllocationItem[]>(() => {
   if (tradeSide.value !== 'sell') return [];
   if (allocationMode.value === 'manual' || lotAllocations.value.length > 0) {
@@ -505,7 +461,6 @@ const effectiveSellAllocations = computed<LotAllocationItem[]>(() => {
   return computeFifoAllocations(availableLots.value, actualQuantity.value);
 });
 
-/** 賣出預估結轉原幣成本 */
 const estimatedCostBasis = computed<number>(() => {
   if (tradeSide.value !== 'sell') return 0;
   const lotMap = new Map(availableLots.value.map((l) => [l.buyEventId, l]));
@@ -522,18 +477,15 @@ const estimatedCostBasis = computed<number>(() => {
   return total;
 });
 
-/** 賣出預估原幣已實現損益 */
 const estimatedRealizedPnl = computed<number>(() => {
   if (tradeSide.value !== 'sell') return 0;
   return netCashImpact.value - estimatedCostBasis.value;
 });
 
-/** 賣出總可用庫存 */
 const totalSellableQty = computed<number>(() =>
   availableLots.value.reduce((sum, lot) => sum + lot.remainingQuantity, 0),
 );
 
-/** 賣出分配是否有效 */
 const sellAllocationValidationError = computed<string>(() => {
   if (tradeSide.value !== 'sell') return '';
   if (actualQuantity.value <= 0) return '';
@@ -556,7 +508,6 @@ const sellAllocationValidationError = computed<string>(() => {
   return '';
 });
 
-/** 組合試算用事件物件 */
 function buildCandidateEvent(now: number): InvestmentEvent {
   const cleanSymbol = symbol.value.trim();
   const eventType: 'buy' | 'sell' = tradeSide.value;
@@ -593,7 +544,6 @@ function buildCandidateEvent(now: number): InvestmentEvent {
   return base;
 }
 
-/** 基本輸入格式是否完整且無阻擋性錯誤（允許現金成為負餘額） */
 const canSubmit = computed<boolean>(() => {
   if (isLoading.value || isSubmitting.value) return false;
   if (numericAccountId.value === null) return false;
@@ -611,13 +561,11 @@ const canSubmit = computed<boolean>(() => {
   return true;
 });
 
-/** 格式化金額顯示 */
 function formatMoney(val: number): string {
   if (!Number.isFinite(val)) return '0';
   return val.toLocaleString('zh-TW', { maximumFractionDigits: 4 });
 }
 
-/** 引導前往資金異動頁籤入金 */
 function handleGoToCash(): void {
   emit('goToCash', {
     accountId: numericAccountId.value ?? 0,

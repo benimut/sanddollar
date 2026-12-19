@@ -1,13 +1,4 @@
 <script setup lang="ts">
-/**
- * @file SettingsItemManager.vue
- * @description 通用設定項目管理元件，提供支付方式、收入來源、回饋來源等清單之新增、編輯、刪除與狀態呈現
- *
- * 核心業務職責：
- * 1. 統一管理單一字串名稱項目之 CRUD 操作介面。
- * 2. 依照傳入之 idPrefix 自動產生符合測試契約規範之選擇器（如 #input-payment-method-name, .btn-edit-payment-method 等）。
- * 3. 封裝行內即時編輯與取消狀態，向父元件發送 add, update, delete 事件。
- */
 
 import { ref, computed } from 'vue';
 import { sortByNameNaturally } from '@/utils/sort';
@@ -19,19 +10,12 @@ interface ItemRecord {
 }
 
 interface Props {
-  /** 項目群組標題 (例如: '支付方式管理') */
   title: string;
-  /** 標題左側圖示 (例如: '💳') */
   icon?: string;
-  /** 輸入框提示文字 */
   placeholder?: string;
-  /** 元素選擇器 ID / Class 前綴 (如 'payment-method', 'income-source', 'reward-source') */
   idPrefix: string;
-  /** 當前項目列表資料 */
   items: ItemRecord[];
-  /** 列表無資料時之提示訊息 */
   emptyText?: string;
-  /** 是否允許預設星號多選切換（例如店家常用列表，預設 false 為單選） */
   multiDefault?: boolean;
 }
 
@@ -49,26 +33,18 @@ const emit = defineEmits<{
   (e: 'set-default', id: number): void;
 }>();
 
-/** 依名稱自然文字排序後之項目清單 */
 const sortedItems = computed(() => sortByNameNaturally(props.items));
 
-/** 目前生效的預設項目 ID（若無明確標記則以排序第一項為準） */
 const effectiveDefaultId = computed<number | undefined>(() => {
   const preferred = sortedItems.value.find((item) => item.isPreferred === true);
   if (preferred?.id !== undefined) return preferred.id;
   return sortedItems.value[0]?.id;
 });
 
-/** 新增項目輸入框內容 */
 const newItemName = ref('');
-/** 當前正在行內編輯中的項目 ID (若無則為 null) */
 const editingId = ref<number | null>(null);
-/** 行內編輯中之新名稱內容 */
 const editingName = ref('');
 
-/**
- * 處理新增項目
- */
 function handleAdd() {
   const name = newItemName.value.trim();
   if (!name) return;
@@ -76,11 +52,6 @@ function handleAdd() {
   newItemName.value = '';
 }
 
-/**
- * 開始編輯指定項目
- *
- * @param item - 欲編輯之項目物件
- */
 function startEdit(item: ItemRecord) {
   if (item.id !== undefined) {
     editingId.value = item.id;
@@ -88,18 +59,10 @@ function startEdit(item: ItemRecord) {
   }
 }
 
-/**
- * 取消當前行內編輯
- */
 function cancelEdit() {
   editingId.value = null;
 }
 
-/**
- * 儲存行內編輯內容
- *
- * @param id - 項目 ID
- */
 function handleSave(id: number) {
   const name = editingName.value.trim();
   if (!name) return;
@@ -107,11 +70,6 @@ function handleSave(id: number) {
   editingId.value = null;
 }
 
-/**
- * 處理刪除項目
- *
- * @param id - 項目 ID
- */
 function handleDelete(id: number) {
   emit('delete', id);
   if (editingId.value === id) {
@@ -119,12 +77,6 @@ function handleDelete(id: number) {
   }
 }
 
-/**
- * 判斷指定項目是否處於預設／常用狀態
- *
- * @param item - 項目物件
- * @returns 是否顯示為實心星號
- */
 function isItemDefault(item: ItemRecord): boolean {
   if (props.multiDefault) {
     return item.isPreferred === true;
@@ -132,11 +84,6 @@ function isItemDefault(item: ItemRecord): boolean {
   return effectiveDefaultId.value === item.id;
 }
 
-/**
- * 處理設為預設／切換常用項目
- *
- * @param id - 項目 ID
- */
 function handleSetDefault(id: number) {
   if (!props.multiDefault && effectiveDefaultId.value === id) return;
   emit('set-default', id);

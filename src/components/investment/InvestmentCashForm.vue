@@ -1,15 +1,4 @@
 <script setup lang="ts">
-/**
- * @file InvestmentCashForm.vue
- * @description 投資資金異動表單元件（入金、出金、帳戶內換匯、跨帳戶同幣別轉帳）
- *
- * 核心職責：
- * 1. 入金（deposit）：鎖定僅支援 TWD 新台幣，整合 DailySyncSection 同步建立日常支出。
- * 2. 出金（withdraw）：支援 TWD 與外幣出金，外幣出金強制填寫台幣等值並即時計算預估餘額與預覽匯兌損益，整合 DailySyncSection 同步建立日常收入；餘額不足時僅作友善提醒不阻擋寫入。
- * 3. 換匯（fx_exchange）：支援 TWD↔外幣與外幣A↔外幣B，支援任意手續費幣別（feeCurrency），外幣換回台幣時即時預覽已實現匯兌損益。
- * 4. 跨帳戶轉帳（transfer）：鎖定同幣別且目標帳戶不可為來源帳戶，手續費計入轉出帳戶扣款；餘額不足時僅顯示負餘額提醒不阻擋寫入。
- * 5. 編輯既有已同步入金／出金事件時，連動呼叫 updateSyncedDailyRecord 更新日常帳本紀錄。
- */
 
 import { ref, computed, watch, onMounted, useId } from 'vue';
 import { db } from '@/db';
@@ -42,11 +31,8 @@ type CashMode = 'deposit' | 'withdraw' | 'fx_exchange' | 'transfer';
 
 const props = withDefaults(
   defineProps<{
-    /** 預設選取之投資帳戶 ID */
     initialAccountId?: number;
-    /** 預設資金異動模式 */
     initialMode?: CashMode;
-    /** 編輯既有事件（有值時進入編輯模式） */
     editEvent?: InvestmentEvent | null;
   }>(),
   {},
@@ -66,7 +52,6 @@ const isLoading = ref(false);
 const isSubmitting = ref(false);
 const submitError = ref('');
 
-/** 表單模式與欄位狀態 */
 const mode = ref<CashMode>('deposit');
 const accountId = ref<number | ''>('');
 const targetAccountId = ref<number | ''>('');
@@ -82,7 +67,6 @@ const fee = ref<string>('0');
 const feeCurrency = ref<string>('TWD');
 const note = ref<string>('');
 
-/** 跨帳本同步狀態（預設關閉，分類必為空字串） */
 const dailySyncState = ref<DailySyncFormState>({
   enabled: false,
   targetDailyType: 'income',
@@ -94,12 +78,10 @@ const dailySyncState = ref<DailySyncFormState>({
 const isDailySyncValid = ref(true);
 const syncedRecordMissing = ref(false);
 
-/** 出金模式下目前實際採用之日常同步目標類型（入金固定為支出，出金預設為收入，可切換為日常支出） */
 const effectiveWithdrawSyncType = computed<'income' | 'expense'>(() =>
   dailySyncState.value.targetDailyType === 'expense' ? 'expense' : 'income',
 );
 
-/** 依 props 初始化表單 */
 async function initFromProps(): Promise<void> {
   const ev = props.editEvent;
   if (ev) {
@@ -122,12 +104,10 @@ async function initFromProps(): Promise<void> {
     fromAmount.value = ev.fromAmount !== undefined ? String(ev.fromAmount) : '';
     toAmount.value = ev.toAmount !== undefined ? String(ev.toAmount) : '';
     fee.value = ev.fee !== undefined ? String(ev.fee) : '0';
-    // 出金與跨帳戶轉帳手續費幣別一律對齊交易幣別，僅換匯保留獨立手續費幣別
     feeCurrency.value =
       ev.type === 'fx_exchange' ? (ev.feeCurrency ?? (ev.fromCurrency ?? 'TWD')) : currency.value;
     note.value = ev.note ?? '';
 
-    // 若原本已同步至日常帳本，讀取既有關聯資料供編輯連動更新
     if (ev.syncedDailyType && ev.syncedDailyRecordId) {
       if (ev.syncedDailyType === 'expense') {
         const exp = await db.expenses.get(ev.syncedDailyRecordId);
@@ -217,7 +197,6 @@ async function initFromProps(): Promise<void> {
   syncedRecordMissing.value = false;
 }
 
-/** 載入帳戶與事件資料 */
 async function loadLedgerData(): Promise<void> {
   isLoading.value = true;
   try {
@@ -248,7 +227,6 @@ watch(
   },
 );
 
-/** 切換子模式時重置同步與幣別鎖定狀態 */
 function switchMode(nextMode: CashMode): void {
   if (isEditMode.value) return;
   mode.value = nextMode;
@@ -271,7 +249,6 @@ function switchMode(nextMode: CashMode): void {
   };
 }
 
-/** 切換出金同步至日常帳本之目標類型（日常收入／日常支出），編輯模式下鎖定不可切換 */
 function switchWithdrawDailyType(nextType: 'income' | 'expense'): void {
   if (isEditMode.value || effectiveWithdrawSyncType.value === nextType) return;
   dailySyncState.value = {
@@ -283,7 +260,6 @@ function switchWithdrawDailyType(nextType: 'income' | 'expense'): void {
   };
 }
 
-/** 支援之多幣別選項清單 */
 const availableCurrencies = computed<string[]>(() => {
   const set = new Set<string>(INVESTMENT_CURRENCIES);
   for (const ev of allEvents.value) {
@@ -294,33 +270,28 @@ const availableCurrencies = computed<string[]>(() => {
   return Array.from(set);
 });
 
-/** 跨帳戶轉帳可選目標帳戶（嚴格排除來源帳戶本身） */
 const transferableTargetAccounts = computed<InvestmentAccount[]>(() =>
   accounts.value.filter((acc) => acc.id !== undefined && acc.id !== accountId.value),
 );
 
-/** 切換來源帳戶時若目標帳戶與其衝突則清空 */
 watch(accountId, (newId) => {
   if (targetAccountId.value === newId) {
     targetAccountId.value = '';
   }
 });
 
-/** 切換交易幣別時，於入金、出金與轉帳模式下同步更新手續費幣別與交易幣別相同 */
 watch(currency, (next) => {
   if (mode.value === 'deposit' || mode.value === 'withdraw' || mode.value === 'transfer') {
     feeCurrency.value = next;
   }
 });
 
-/** 切換換匯來源幣別時預設將手續費幣別對齊（使用者仍可手動修改） */
 watch(fromCurrency, (newCur) => {
   if (!isEditMode.value && mode.value === 'fx_exchange') {
     feeCurrency.value = newCur;
   }
 });
 
-/** 計算目標日期下來源帳戶各幣別現金池狀態 */
 const cashPoolsAsOfDate = computed(() => {
   if (typeof accountId.value !== 'number' || !date.value) return {};
   const targetPrio = EVENT_TYPE_PRIORITY[mode.value];
@@ -335,12 +306,10 @@ const cashPoolsAsOfDate = computed(() => {
   return replay.accountStates[accountId.value]?.cashPools ?? {};
 });
 
-/** 取得指定幣別目前可用餘額 */
 function getPoolBalance(cur: string): number {
   return cashPoolsAsOfDate.value[cur]?.balance ?? 0;
 }
 
-/** 取得指定幣別目前有效均匯 */
 function getPoolEffectiveRate(cur: string): number {
   if (cur === 'TWD') return 1;
   const pool = cashPoolsAsOfDate.value[cur];
@@ -373,7 +342,6 @@ const numericFee = computed(() => {
   return Number.isFinite(n) && n >= 0 ? n : 0;
 });
 
-/** 即時預估已實現匯兌損益（外幣換回台幣或外幣出金時顯示） */
 const fxPreviewInfo = computed<{
   show: boolean;
   costBasisTwd: number;
@@ -414,7 +382,6 @@ const fxPreviewInfo = computed<{
   return null;
 });
 
-/** 欄位格式與必要條件檢核錯誤訊息（允許現金池產生負餘額，不因餘額不足阻擋送出） */
 const validationError = computed<string>(() => {
   if (typeof accountId.value !== 'number') return '請選擇投資帳戶';
   if (!date.value) return '請選擇交易日期';
@@ -453,9 +420,6 @@ const validationError = computed<string>(() => {
   return '';
 });
 
-/**
- * 格式化單一幣別負餘額非阻斷提醒訊息
- */
 function formatNegativePoolWarning(
   cur: string,
   actionLabel: string,
@@ -467,7 +431,6 @@ function formatNegativePoolWarning(
   return `提醒：本次${actionLabel}後 ${cur} 預估餘額為 ${formatMoney(estimated)}（負餘額，缺口 ${formatMoney(shortage)}），仍可直接儲存記帳。`;
 }
 
-/** 非阻斷負餘額提醒訊息（僅提示，不鎖定儲存／送出按鈕） */
 const cashNegativeWarning = computed<string>(() => {
   if (typeof accountId.value !== 'number' || !date.value) return '';
 
@@ -528,18 +491,15 @@ const cashNegativeWarning = computed<string>(() => {
   return '';
 });
 
-/** 是否允許點選儲存（僅在載入中、送出中或欄位格式未完整時鎖定，不再因現金負餘額鎖定） */
 const isFormBlocked = computed<boolean>(() => {
   if (isLoading.value || isSubmitting.value) return true;
   return validationError.value !== '';
 });
 
-/** 取得帳戶名稱 */
 function resolveAccountName(id: number): string {
   return accounts.value.find((a) => a.id === id)?.name ?? '投資帳戶';
 }
 
-/** 組合試算與寫入用投資事件 */
 function buildCandidateEvent(now: number): InvestmentEvent {
   const baseCommon = {
     ...(isEditMode.value && props.editEvent?.id !== undefined ? { id: props.editEvent.id } : {}),
@@ -598,7 +558,6 @@ function buildCandidateEvent(now: number): InvestmentEvent {
   };
 }
 
-/** 格式化金額 */
 function formatMoney(val: number): string {
   if (!Number.isFinite(val)) return '0';
   return val.toLocaleString('zh-TW', { maximumFractionDigits: 4 });
@@ -631,7 +590,6 @@ async function handleSubmit(): Promise<void> {
     const accName = resolveAccountName(candidate.accountId);
 
     if (isEditMode.value && props.editEvent?.id !== undefined) {
-      // 編輯模式：先更新投資事件，若原本有同步日常紀錄則一併更新
       const { id, ...changes } = candidate;
       await updateInvestmentEvent(id!, changes);
 
@@ -667,7 +625,6 @@ async function handleSubmit(): Promise<void> {
       return;
     }
 
-    // 新增模式：若有開啟同步日常帳本，先寫入日常帳本取得關聯 ID 再寫入投資事件
     if ((mode.value === 'deposit' || mode.value === 'withdraw') && dailySyncState.value.enabled) {
       const targetDailyType = mode.value === 'withdraw' ? effectiveWithdrawSyncType.value : 'expense';
       const syncRes = await syncInvestmentEventToDaily(candidate, {

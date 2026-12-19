@@ -1,14 +1,3 @@
-/**
- * @file worker/market/d1Store.ts
- * @description Cloudflare D1 公開市場行情與 LRU 500 / FIFO 歷史回補資料存取層。
- *
- * 核心職責：
- * 1. 提供嚴格參數化 SQL 查詢與 `isValidMarketSymbol` 代碼白名單驗證，防禦注入與路徑穿越。
- * 2. 實作追蹤清單（`market_tracked_assets`）LRU 最多 500 檔活躍標的淘汰機制（`is_pinned = 1` 永不淘汰，
- *    軟淘汰僅將 `is_active` 設為 0 並完整保留歷史價格）。
- * 3. 提供每日 FIFO 前 N 檔歷史價格回補佇列查詢、成功標記與失敗退避重排（連敗達上限轉 `'failed'`）。
- * 4. 所有批次寫入與 `IN (...)` 查詢皆自動分塊（每句綁定參數 <= 78 個），嚴格遵守 D1 SQLite 變數上限與 CPU 預算。
- */
 
 /** 與 Cloudflare Workers D1PreparedStatement 相容之最小結構介面 */
 export interface D1PreparedStatementLike {
@@ -24,7 +13,6 @@ export interface D1DatabaseLike {
   batch<T = unknown>(statements: D1PreparedStatementLike[]): Promise<Array<{ results?: T[] }>>;
 }
 
-/** 公開追蹤清單資料表列（對應 D1 market_tracked_assets，已將 SQLite 0/1 轉為 boolean） */
 export interface MarketTrackedAssetRow {
   symbol: string;
   asset_name: string;
@@ -46,7 +34,6 @@ export interface MarketTrackedAssetRow {
   updated_at: string;
 }
 
-/** 每日收盤價／基金淨值資料表列（對應 D1 market_daily_prices） */
 export interface MarketDailyPriceRow {
   symbol: string;
   price_date: string;
@@ -56,7 +43,6 @@ export interface MarketDailyPriceRow {
   updated_at: string;
 }
 
-/** 每日匯率資料表列（對應 D1 market_daily_fx） */
 export interface MarketDailyFxRow {
   base_currency: string;
   quote_currency: string;
@@ -66,7 +52,6 @@ export interface MarketDailyFxRow {
   updated_at: string;
 }
 
-/** D1 操作錯誤 */
 export class D1MarketStoreError extends Error {
   readonly status?: number;
 
@@ -77,22 +62,15 @@ export class D1MarketStoreError extends Error {
   }
 }
 
-/** 公開行情追蹤清單活躍標的預設上限（0050 固定 51 檔 + 使用者持倉共最多 500 檔） */
 export const DEFAULT_LRU_MAX_ACTIVE = 500;
 
 /** 歷史價格回補最大連續失敗次數，達上限後改標記為 failed 避免卡死 FIFO 佇列 */
 export const DEFAULT_BACKFILL_MAX_ATTEMPTS = 3;
 
-/** D1 單句 SQL 允許綁定之參數保守上限（SQLite 限制為 100） */
 const D1_MAX_BIND_PARAMS = 78;
 
-/** 單次 `db.batch()` 最多包含之語句數 */
 const D1_MAX_BATCH_STATEMENTS = 80;
 
-/**
- * 嚴格驗證市場標的代碼白名單（防禦 SSRF、路徑穿越與運算子注入攻擊）：
- * 僅允許英數字、`.` 與 `-`，長度介於 1～15 字元，且拒絕 `..`、首尾點號與任何控制字元。
- */
 export function isValidMarketSymbol(symbol: string): boolean {
   if (typeof symbol !== 'string') return false;
   if (symbol.length < 1 || symbol.length > 15) return false;
@@ -113,9 +91,6 @@ function chunkArray<T>(items: readonly T[], size: number): T[][] {
   return chunks;
 }
 
-/**
- * 將 D1 查詢回傳之原始追蹤資料列正規化為標準型別。
- */
 function normalizeTrackedRow(raw: Record<string, unknown>): MarketTrackedAssetRow {
   const statusRaw = typeof raw.backfill_status === 'string' ? raw.backfill_status : 'pending';
   const backfillStatus: 'pending' | 'done' | 'failed' =
@@ -146,9 +121,6 @@ function normalizeTrackedRow(raw: Record<string, unknown>): MarketTrackedAssetRo
   };
 }
 
-/**
- * 將 D1 查詢回傳之原始每日價格列正規化為標準型別。
- */
 function normalizePriceRow(raw: Record<string, unknown>): MarketDailyPriceRow {
   return {
     symbol: String(raw.symbol ?? ''),
@@ -160,9 +132,6 @@ function normalizePriceRow(raw: Record<string, unknown>): MarketDailyPriceRow {
   };
 }
 
-/**
- * 將 D1 查詢回傳之原始每日匯率列正規化為標準型別。
- */
 function normalizeFxRow(raw: Record<string, unknown>): MarketDailyFxRow {
   return {
     base_currency: String(raw.base_currency ?? ''),
@@ -242,9 +211,6 @@ export function createD1MarketStore(db: D1DatabaseLike) {
   }
 
   return {
-    /**
-     * 查詢追蹤清單（支援指定代碼清單、啟用狀態與固定追蹤篩選）。
-     */
     async getTrackedAssets(params?: {
       symbols?: string[];
       isActive?: boolean;
@@ -339,7 +305,6 @@ export function createD1MarketStore(db: D1DatabaseLike) {
 
       const stmts: D1PreparedStatementLike[] = [];
 
-      // 1. 對尚未存在的標的執行 INSERT OR IGNORE
       for (const asset of validAssets) {
         if (existingMap.has(asset.symbol)) continue;
         stmts.push(
@@ -533,9 +498,6 @@ export function createD1MarketStore(db: D1DatabaseLike) {
       return { pinnedCount: validItems.length, unpinnedCount: toUnpin.length };
     },
 
-    /**
-     * 更新指定追蹤標的欄位，若標的不存在則回傳 null。
-     */
     async patchTrackedAsset(
       symbol: string,
       patch: Partial<
@@ -603,9 +565,6 @@ export function createD1MarketStore(db: D1DatabaseLike) {
       return rows[0] ?? null;
     },
 
-    /**
-     * 批次更新多檔追蹤標的之狀態欄位（供 Cron 使用 `db.batch()` 節省 CPU 與往返時間）。
-     */
     async batchUpdateTrackedStatuses(
       updates: Array<{
         symbol: string;
@@ -662,10 +621,6 @@ export function createD1MarketStore(db: D1DatabaseLike) {
       await executeBatchedStatements(db, stmts);
     },
 
-    /**
-     * 依 FIFO 順序撈取尚未完成 2020 歷史回補之活躍標的（最多 `limit` 檔）。
-     * 排序條件 `backfill_attempts ASC, created_at ASC` 確保失敗標的會自動退排至未失敗新標的之後，絕不卡死隊列。
-     */
     async getNextBackfillBatch(limit = 5): Promise<MarketTrackedAssetRow[]> {
       const safeLimit = Math.max(1, Math.min(20, Math.floor(limit)));
       const res = await db
@@ -682,9 +637,6 @@ export function createD1MarketStore(db: D1DatabaseLike) {
       return (res.results ?? []).map(normalizeTrackedRow);
     },
 
-    /**
-     * 標記單一標的已完成歷史價格回補。
-     */
     async markBackfillSuccess(
       symbol: string,
       fromDate: string,
@@ -706,9 +658,6 @@ export function createD1MarketStore(db: D1DatabaseLike) {
         .run();
     },
 
-    /**
-     * 記錄單一標的歷史回補失敗；遞增 `backfill_attempts`，達上限（預設 3 次）時轉為 `'failed'` 停止自動重試。
-     */
     async markBackfillFailure(
       symbol: string,
       errorMessage: string,
@@ -761,7 +710,6 @@ export function createD1MarketStore(db: D1DatabaseLike) {
 
       for (const chunk of chunkArray(cleanSymbols, D1_MAX_BIND_PARAMS)) {
         const placeholders = chunk.map(() => '?').join(', ');
-        // 使用關聯查詢取出每個 symbol 最新日期的一筆資料（包含今日即為最新），僅回傳每個標的最多 1 列
         const latestRes = await db
           .prepare(
             `SELECT p.* FROM market_daily_prices p
@@ -784,7 +732,6 @@ export function createD1MarketStore(db: D1DatabaseLike) {
         }
       }
 
-      // 若當日日期為補寫但資料庫存在比 today 更新之異常日期時，額外針對尚未在 todayMap 的標的檢查精確 today 列
       const missingToday = cleanSymbols.filter((s) => !todayMap.has(s) && latestMap.has(s));
       if (missingToday.length > 0) {
         for (const chunk of chunkArray(missingToday, D1_MAX_BIND_PARAMS - 1)) {
@@ -806,9 +753,6 @@ export function createD1MarketStore(db: D1DatabaseLike) {
       return { todayMap, latestMap };
     },
 
-    /**
-     * 查詢每日收盤價／淨值快取（支援代碼清單、起訖日期、排序與筆數限制）。
-     */
     async getDailyPrices(params: {
       symbols?: string[];
       startDate?: string;
@@ -895,9 +839,6 @@ export function createD1MarketStore(db: D1DatabaseLike) {
       return (res.results ?? []).map(normalizePriceRow);
     },
 
-    /**
-     * 寫入或忽略每日收盤價／淨值快取（支援 `upsert` 或歷史回補專用 `insert_ignore`）。
-     */
     async upsertDailyPrices(
       rows: Array<Omit<MarketDailyPriceRow, 'updated_at'> & { updated_at?: string }>,
       mode: 'upsert' | 'insert_ignore' = 'upsert'
@@ -913,7 +854,6 @@ export function createD1MarketStore(db: D1DatabaseLike) {
         updated_at: r.updated_at || nowIso,
       }));
 
-      // 每筆 6 個欄位，單句最多 13 筆 = 78 綁定參數
       const perStmtRows = Math.floor(D1_MAX_BIND_PARAMS / 6);
       const stmts: D1PreparedStatementLike[] = [];
 
@@ -945,9 +885,6 @@ export function createD1MarketStore(db: D1DatabaseLike) {
       return normalized;
     },
 
-    /**
-     * 查詢每日匯率快取（對 TWD）。
-     */
     async getDailyFx(params: {
       baseCurrencies?: string[];
       quoteCurrency?: string;
@@ -1040,9 +977,6 @@ export function createD1MarketStore(db: D1DatabaseLike) {
       return (res.results ?? []).map(normalizeFxRow);
     },
 
-    /**
-     * 寫入或忽略每日匯率快取。
-     */
     async upsertDailyFx(
       rows: Array<Omit<MarketDailyFxRow, 'updated_at'> & { updated_at?: string }>,
       mode: 'upsert' | 'insert_ignore' = 'upsert'
@@ -1095,9 +1029,6 @@ export function createD1MarketStore(db: D1DatabaseLike) {
       return normalized;
     },
 
-    /**
-     * 查詢指定外幣最早的匯率日期，用於判斷是否尚未補齊 2020 年起歷史匯率。
-     */
     async getEarliestFxDate(baseCurrency: string, quoteCurrency = 'TWD'): Promise<string | null> {
       const row = await db
         .prepare(
@@ -1110,13 +1041,9 @@ export function createD1MarketStore(db: D1DatabaseLike) {
       return typeof row?.min_date === 'string' ? row.min_date : null;
     },
 
-    /**
-     * 查詢指定資料表之全域最新 updated_at 與總筆數（僅 1 次精簡聚合查詢）。
-     */
     async getTableSyncMeta(
       table: 'market_tracked_assets' | 'market_daily_prices' | 'market_daily_fx'
     ): Promise<{ updatedAt: string | null; count: number }> {
-      // 白名單保護資料表名稱，防止任何動態識別字風險
       const allowedTables = new Set([
         'market_tracked_assets',
         'market_daily_prices',
@@ -1140,9 +1067,6 @@ export function createD1MarketStore(db: D1DatabaseLike) {
       };
     },
 
-    /**
-     * 依 optional sinceUpdatedAt 撈取追蹤清單。
-     */
     async getAllTrackedAssetsSince(sinceUpdatedAt?: string): Promise<MarketTrackedAssetRow[]> {
       if (sinceUpdatedAt) {
         const res = await db
@@ -1273,9 +1197,6 @@ export function createD1MarketStore(db: D1DatabaseLike) {
       return (res.results ?? []).map(normalizePriceRow);
     },
 
-    /**
-     * 依指定外幣清單與 optional sinceUpdatedAt 撈取每日匯率。
-     */
     async getDailyFxForBackup(params?: {
       baseCurrencies?: string[];
       sinceUpdatedAt?: string;
@@ -1339,5 +1260,4 @@ export function createD1MarketStore(db: D1DatabaseLike) {
   };
 }
 
-/** D1 市場行情 Store 實例型別 */
 export type D1MarketStore = ReturnType<typeof createD1MarketStore>;

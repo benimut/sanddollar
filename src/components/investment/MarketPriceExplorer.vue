@@ -1,14 +1,4 @@
 <script setup lang="ts">
-/**
- * @file MarketPriceExplorer.vue
- * @description 本地快取與雲端隨選行情之圖表與價格明細表檢視元件
- *
- * 核心業務職責：
- * 1. 優先讀取本機 IndexedDB（SandDollarInvestmentDB）行情快照，並支援非持倉標的之隨選歷史日線查詢。
- * 2. 支援「當日（1D）」開盤按需盤中分時波動圖（Edge Cache 60 秒快取，1m / 5m 粒度與手動刷新）。
- * 3. 提供「單一標的走勢」與「多標的比較」明確切換按鈕；兩模式預設皆不預選任何標的（僅由持倉頁跳轉帶入時自動選取）。
- * 4. 單一標的走勢圖疊加本地買入／賣出時間點標記，Tooltip 顯示買賣方向、股數、單價與實際交易金額。
- */
 
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import {
@@ -73,31 +63,25 @@ Chart.register(
 );
 
 const props = defineProps<{
-  /** 由持倉總覽頁點擊「走勢」跳轉帶入之標的代碼 */
   initialSymbol?: string;
 }>();
 
 const { preferredSymbols } = useInvestmentPreferences();
 
-/** 視圖模式：單一標的走勢 | 多標的比較 */
 type ExplorerMode = 'single' | 'multi';
 const activeMode = ref<ExplorerMode>('single');
 
-/** 區間快選類型 */
 type QuickRange = '1d' | '1m' | '3m' | '6m' | 'ytd' | '1y' | 'all' | 'custom';
 const quickRange = ref<QuickRange>('all');
 const startDate = ref<string>('');
 const endDate = ref<string>('');
 
-/** 選取狀態（預設皆不預選任何標的） */
 const singleSelectedKey = ref<string>('');
 const multiSelectedKeys = ref<string[]>([]);
 
-/** 單一標的與多標的即時檢索關鍵字 */
 const singleSearchQuery = ref<string>('');
 const multiSearchQuery = ref<string>('');
 
-/** 本機資料庫載入狀態 */
 const isLoading = ref(true);
 const trackedAssets = ref<TrackedAssetCacheRecord[]>([]);
 const priceSnapshots = ref<MarketPriceSnapshot[]>([]);
@@ -105,27 +89,22 @@ const fxSnapshots = ref<MarketFxSnapshot[]>([]);
 const investmentEvents = ref<InvestmentEvent[]>([]);
 const syncMeta = ref<MarketSyncMetadata | null>(null);
 
-/** 當日（1D）盤中分時即時報價狀態 */
 const intradayInterval = ref<'1m' | '5m'>('5m');
 const intradayData = ref<MarketIntradayResponseDto | null>(null);
 const isLoadingIntraday = ref(false);
 const intradayError = ref('');
 
-/** 非持倉標的隨選歷史日線載入狀態 */
 const isLoadingHistory = ref(false);
 const historyNotice = ref('');
 const onDemandFetchedSymbols = new Set<string>();
 
-/** 是否處於單一標的「當日（1D）」盤中分時模式 */
 const isIntradayMode = computed(
   () => activeMode.value === 'single' && quickRange.value === '1d',
 );
 
-/** Chart.js Canvas 與實例 */
 const chartCanvasRef = ref<HTMLCanvasElement | null>(null);
 let chartInstance: Chart | null = null;
 
-/** 多線圖色盤 */
 const MULTI_COLORS = [
   '#0f766e',
   '#0284c7',
@@ -137,7 +116,6 @@ const MULTI_COLORS = [
   '#4f46e5',
 ];
 
-/** 可選市場標的清單（常用標的置頂） */
 const selectableTargets = computed<SelectableMarketTarget[]>(() => {
   return buildSelectableMarketTargets(
     trackedAssets.value,
@@ -165,7 +143,6 @@ const trackedTypeMap = computed(() => {
   return map;
 });
 
-/** 傳入 SymbolSearchInput 之本機候選清單（含本機追蹤標的與匯率） */
 const searchLocalSymbols = computed<
   Array<{ symbol: string; assetName?: string; assetType?: InvestmentAssetType }>
 >(() => {
@@ -179,12 +156,10 @@ const searchLocalSymbols = computed<
   }));
 });
 
-/** 傳入 SymbolSearchInput 之快捷常用標的晶片 */
 const quickChipTargets = computed(() =>
   preferredSymbols.value.map((sym) => ({ symbol: sym, isPreferred: true })),
 );
 
-/** 多標的標籤列：僅顯示目前已選入比較之標的（含尚未收錄於本機者，點標籤即移除） */
 const visibleMultiChipTargets = computed<SelectableMarketTarget[]>(() => {
   return multiSelectedKeys.value.map((key) => {
     const existing = targetMap.value.get(key);
@@ -203,7 +178,6 @@ const visibleMultiChipTargets = computed<SelectableMarketTarget[]>(() => {
   });
 });
 
-/** 計算套用至引擎的有效起訖日 */
 const effectiveDateRange = computed<{ start?: string; end?: string }>(() => {
   if (quickRange.value === 'all') {
     return {};
@@ -236,7 +210,6 @@ const effectiveDateRange = computed<{ start?: string; end?: string }>(() => {
   return { start: todayStr, end: todayStr };
 });
 
-/** 單一標的運算結果 */
 const singleResult = computed(() => {
   if (activeMode.value !== 'single' || !singleSelectedKey.value) {
     return null;
@@ -250,7 +223,6 @@ const singleResult = computed(() => {
   );
 });
 
-/** 單一標的買入／賣出標記點 */
 const singleTradeMarkers = computed(() => {
   if (activeMode.value !== 'single' || !singleSelectedKey.value || !singleResult.value) {
     return { buyMarkers: [] as ChartTradeMarkerPoint[], sellMarkers: [] as ChartTradeMarkerPoint[] };
@@ -264,7 +236,6 @@ const singleTradeMarkers = computed(() => {
   );
 });
 
-/** 單日交易標記查詢索引（供明細表顯示交易徽章） */
 const tradeBadgeByDate = computed(() => {
   const map = new Map<string, { buys: ChartTradeMarkerPoint[]; sells: ChartTradeMarkerPoint[] }>();
   for (const m of singleTradeMarkers.value.buyMarkers) {
@@ -280,13 +251,11 @@ const tradeBadgeByDate = computed(() => {
   return map;
 });
 
-/** 單一標的明細表列（最新日期在前） */
 const singleTableRows = computed(() => {
   if (!singleResult.value) return [];
   return [...singleResult.value.points].reverse();
 });
 
-/** 多標的比較運算結果 */
 const multiResult = computed(() => {
   if (activeMode.value !== 'multi' || multiSelectedKeys.value.length === 0) {
     return null;
@@ -300,7 +269,6 @@ const multiResult = computed(() => {
   );
 });
 
-/** 格式化數字 */
 function formatPrice(val: number | null, decimals = 2): string {
   if (val === null || !Number.isFinite(val)) return '—';
   return val.toLocaleString('zh-TW', {
@@ -309,14 +277,12 @@ function formatPrice(val: number | null, decimals = 2): string {
   });
 }
 
-/** 格式化百分比 */
 function formatPercent(val: number | null): string {
   if (val === null || !Number.isFinite(val)) return '—';
   const sign = val > 0 ? '+' : '';
   return `${sign}${val.toFixed(2)}%`;
 }
 
-/** 格式化同步時間 */
 const formattedSyncTime = computed(() => {
   const ts = syncMeta.value?.lastSyncedAt;
   if (!ts) return '尚未完成雲端備份同步';
@@ -329,7 +295,6 @@ const formattedSyncTime = computed(() => {
   });
 });
 
-/** 切換單一標的／多標的模式 */
 function switchExplorerMode(mode: ExplorerMode) {
   if (mode === 'multi' && quickRange.value === '1d') {
     quickRange.value = '1m';
@@ -337,14 +302,12 @@ function switchExplorerMode(mode: ExplorerMode) {
   activeMode.value = mode;
 }
 
-/** 處理單一標的搜尋選取 */
 function handleSingleSymbolSelect(payload: SymbolSearchSelectPayload) {
   const cleaned = payload.symbol.trim();
   if (!cleaned) return;
   singleSelectedKey.value = cleaned;
 }
 
-/** 處理多標的搜尋加入比較（加入後清空搜尋框以便繼續搜尋下一個） */
 function handleMultiSymbolSelect(payload: SymbolSearchSelectPayload) {
   const key = payload.symbol.trim();
   if (!key) return;
@@ -356,7 +319,6 @@ function handleMultiSymbolSelect(payload: SymbolSearchSelectPayload) {
   });
 }
 
-/** 切換多標的複選 */
 function toggleMultiTarget(key: string) {
   if (multiSelectedKeys.value.includes(key)) {
     multiSelectedKeys.value = multiSelectedKeys.value.filter((k) => k !== key);
@@ -365,12 +327,10 @@ function toggleMultiTarget(key: string) {
   }
 }
 
-/** 清除多標的選取 */
 function clearMultiSelection() {
   multiSelectedKeys.value = [];
 }
 
-/** 銷毀既有 Chart 實例 */
 function destroyChart() {
   if (chartInstance) {
     chartInstance.destroy();
@@ -378,7 +338,6 @@ function destroyChart() {
   }
 }
 
-/** 繪製或更新 Chart.js 折線圖 */
 function renderChart() {
   destroyChart();
   const canvas = chartCanvasRef.value;
@@ -465,7 +424,6 @@ function renderChart() {
       return;
     }
 
-    // 合併價格日期與交易日期，確保若交易日無快照也能在圖上標記
     const dateSet = new Set<string>(res.points.map((p) => p.date));
     for (const m of singleTradeMarkers.value.buyMarkers) dateSet.add(m.date);
     for (const m of singleTradeMarkers.value.sellMarkers) dateSet.add(m.date);
@@ -588,7 +546,6 @@ function renderChart() {
     return;
   }
 
-  // 多標的比較模式
   const mRes = multiResult.value;
   if (!mRes || mRes.dates.length === 0 || mRes.series.length === 0) {
     return;
@@ -696,7 +653,6 @@ async function ensureOnDemandHistory(rawKey: string) {
   ).length;
   onDemandFetchedSymbols.add(upper);
 
-  // 若本機已有 >= 2 筆日線快照，直接沿用本機資料（保護離線檢視效能與測試隔離）
   if (localCount > 1) return;
 
   isLoadingHistory.value = true;
@@ -717,7 +673,6 @@ async function ensureOnDemandHistory(rawKey: string) {
   }
 }
 
-/** 按需取得單一標的當日（1D）盤中分時波動報價 */
 async function loadIntradayData() {
   const cleaned = singleSelectedKey.value.trim();
   if (!cleaned || !isIntradayMode.value) {

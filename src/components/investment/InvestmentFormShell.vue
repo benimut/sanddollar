@@ -1,14 +1,4 @@
 <script setup lang="ts">
-/**
- * @file InvestmentFormShell.vue
- * @description 投資記帳統一表單殼層元件
- *
- * 核心職責：
- * 1. 提供「買賣交易」、「資金異動」、「現金配息」、「公司行動」四段頁籤切換。
- * 2. 支援從持倉頁或其他畫面透過 preset 預填帶入目標頁籤、帳戶、標的與交易方向。
- * 3. 支援傳入 editEvent 進入編輯既有事件模式，自動定位到對應子表單並於儲存時同步更新日常紀錄。
- * 4. 接收子表單之 goToCash 引導事件，一鍵切換至「資金異動」頁籤補齊入金／換匯。
- */
 
 import { ref, computed, watch } from 'vue';
 import type {
@@ -23,9 +13,7 @@ import InvestmentCorporateActionForm from './InvestmentCorporateActionForm.vue';
 
 const props = withDefaults(
   defineProps<{
-    /** 跨頁帶入預填設定 */
     preset?: InvestmentFormPreset;
-    /** 編輯既有投資事件 */
     editEvent?: InvestmentEvent | null;
   }>(),
   {},
@@ -38,7 +26,6 @@ const emit = defineEmits<{
 
 const isEditMode = computed(() => Boolean(props.editEvent?.id));
 
-/** 依據編輯事件或預填設定決定對應頁籤 */
 function resolveInitialTab(): InvestmentFormTab {
   const ev = props.editEvent;
   if (ev) {
@@ -79,7 +66,6 @@ const tabs: ReadonlyArray<{ key: InvestmentFormTab; label: string }> = [
   { key: 'corporate_action', label: '股票分割' },
 ];
 
-/** 當買入資金不足時，引導切換至資金異動頁籤並帶入帳戶 */
 function handleGoToCash(payload: { accountId: number; currency: string; shortage: number }): void {
   cashRedirectAccountId.value = payload.accountId;
   cashRedirectMode.value = payload.currency === 'TWD' ? 'deposit' : 'fx_exchange';

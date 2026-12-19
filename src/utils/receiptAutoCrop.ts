@@ -1,17 +1,4 @@
-/**
- * @file receiptAutoCrop.ts
- * @description 純前端紙本發票自動邊界框選工具模組（無外部依賴）
- *
- * 核心演算法設計：
- * 1. 特徵 1（白紙連通區塊）：利用 Otsu 自適應亮度閾值與低彩度條件偵測桌面上的白色／米白色發票紙張，
- *    經 3×3 多數決降噪與 4-連通元件分析取出主體外接正矩形。
- * 2. 特徵 2（文字梯度投影）：當遇上「白發票放白桌」或「強陰影」導致 Feature 1 失效時，
- *    改計算灰階空間梯度並以水平／垂直 5-tap 平滑能量投影框住文字與條碼集中區域。
- * 3. QR 錨點融合與安全防呆：若傳入已偵測的 QR Code 座標框，確保自動框選結果必涵蓋之；
- *    若結果過小、滿版或信心度不足，安全回傳 null 退回預設裁切框。
- */
 
-/** 歸一化正矩形裁切框座標（各欄位數值介於 0～1） */
 export interface NormalizedRect {
   x: number;
   y: number;
@@ -19,29 +6,18 @@ export interface NormalizedRect {
   height: number;
 }
 
-/** 自動初框偵測結果 */
 export interface AutoCropResult {
-  /** 建議初始正矩形裁切範圍 */
   rect: NormalizedRect;
-  /** 命中的偵測特徵路徑 */
   method: 'paper' | 'text-gradient';
-  /** 估計信心分數（0～1） */
   confidence: number;
 }
 
-/** 縮圖分析之長邊像素上限（220px 可於 5~15ms 內完成運算） */
 const ANALYSIS_MAX_DIMENSION = 220;
 
-/**
- * 將數值夾限於指定區間
- */
 function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
 
-/**
- * 正規化選填的 QR 錨點座標，無效時回傳 null
- */
 function normalizeAnchorRect(anchor?: NormalizedRect | null): NormalizedRect | null {
   if (!anchor) return null;
   if (
@@ -64,9 +40,6 @@ function normalizeAnchorRect(anchor?: NormalizedRect | null): NormalizedRect | n
   return { x: x1, y: y1, width: w, height: h };
 }
 
-/**
- * 計算兩個歸一化正矩形之聯集外接框
- */
 function unionNormalizedRects(a: NormalizedRect, b: NormalizedRect): NormalizedRect {
   const minX = Math.min(a.x, b.x);
   const minY = Math.min(a.y, b.y);
@@ -80,9 +53,6 @@ function unionNormalizedRects(a: NormalizedRect, b: NormalizedRect): NormalizedR
   };
 }
 
-/**
- * 判斷兩歸一化矩形是否重疊
- */
 function rectsOverlap(a: NormalizedRect, b: NormalizedRect): boolean {
   return (
     a.x < b.x + b.width &&
@@ -92,9 +62,6 @@ function rectsOverlap(a: NormalizedRect, b: NormalizedRect): boolean {
   );
 }
 
-/**
- * 將歸一化矩形座標夾限於 [0, 1] 並四捨五入至小數點後四位（不額外外擴邊距）
- */
 function clampNormalizedRect(rect: NormalizedRect): NormalizedRect {
   const left = clamp(rect.x, 0, 1);
   const top = clamp(rect.y, 0, 1);
@@ -108,9 +75,6 @@ function clampNormalizedRect(rect: NormalizedRect): NormalizedRect {
   };
 }
 
-/**
- * 由 256 階灰階直方圖計算 Otsu 雙峰最佳二值化閾值，並限制在合理區間
- */
 function computeOtsuThreshold(histogram: Int32Array, totalPixels: number): number {
   let totalSum = 0;
   for (let i = 0; i < 256; i++) {
@@ -144,9 +108,6 @@ function computeOtsuThreshold(histogram: Int32Array, totalPixels: number): numbe
   return clamp(bestThreshold, 105, 225);
 }
 
-/**
- * 特徵 1：利用白紙高亮度、低飽和度與 4-連通區塊偵測發票主體外接正矩形
- */
 function detectPaperComponentRect(
   lum: Uint8Array,
   chroma: Uint8Array,
@@ -168,13 +129,11 @@ function detectPaperComponentRect(
     }
   }
 
-  // 紙張像素太少或幾乎整張畫面都為白色，交由特徵 2 處理
   const rawRatio = rawPaperCount / totalPixels;
   if (rawRatio < 0.08 || rawRatio > 0.92) {
     return null;
   }
 
-  // 3×3 多數決降噪，濾除零星高光或桌面反光噪點
   const denoised = new Uint8Array(totalPixels);
   for (let y = 1; y < height - 1; y++) {
     const rowOffset = y * width;
@@ -196,7 +155,6 @@ function detectPaperComponentRect(
     }
   }
 
-  // 4-連通 BFS Flood Fill 找出主體連通區塊
   const visited = new Uint8Array(totalPixels);
   const queue = new Int32Array(totalPixels);
 
@@ -290,7 +248,6 @@ function detectPaperComponentRect(
       continue;
     }
 
-    // 若有 QR 錨點，優先挑選包含／重疊 QR 錨點且規模足夠的元件
     if (anchorRect) {
       if (overlapsAnchor && !bestComponent.overlapsAnchor) {
         bestComponent = { pixelCount: count, rect: compRect, overlapsAnchor };
@@ -326,9 +283,6 @@ function detectPaperComponentRect(
   };
 }
 
-/**
- * 對 1D 密度陣列執行 5-tap 移動平均平滑，抑制孤立噪點突波
- */
 function smoothDensity5Tap(src: Float32Array): Float32Array {
   const len = src.length;
   const out = new Float32Array(len);
@@ -346,9 +300,6 @@ function smoothDensity5Tap(src: Float32Array): Float32Array {
   return out;
 }
 
-/**
- * 特徵 2：利用灰階水平與垂直梯度投影偵測文字與條碼集中區域（補救白桌背景或強陰影）
- */
 function detectTextGradientRect(
   lum: Uint8Array,
   width: number,
@@ -513,7 +464,6 @@ export function detectReceiptBoundsFromImageData(
   const otsuThreshold = computeOtsuThreshold(histogram, totalPixels);
   const normalizedAnchor = normalizeAnchorRect(anchorRect);
 
-  // 優先嘗試特徵 1（桌面上的白紙連通區）
   const paperResult = detectPaperComponentRect(
     lum,
     chroma,
@@ -527,18 +477,9 @@ export function detectReceiptBoundsFromImageData(
     return paperResult;
   }
 
-  // 退回特徵 2（文字與線條梯度能量投影）
   return detectTextGradientRect(lum, width, height, normalizedAnchor);
 }
 
-/**
- * 將瀏覽器已載入的 HTMLImageElement 縮小至離屏畫布並自動偵測發票初框
- * 任何畫布環境不支援或跨網域存取異常皆安全回傳 null，不影響使用者手動框選。
- *
- * @param imgEl - 已載入完成之圖片元素
- * @param anchorRect - 選填之 QR Code 歸一化錨點座標
- * @returns 自動偵測結果或 null
- */
 export function detectReceiptBoundsFromImage(
   imgEl: HTMLImageElement,
   anchorRect?: NormalizedRect | null

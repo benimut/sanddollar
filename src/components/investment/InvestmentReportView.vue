@@ -1,16 +1,4 @@
 <script setup lang="ts">
-/**
- * @file InvestmentReportView.vue
- * @description Sanddollar 投資模組綜合績效報表與視覺化圖表檢視元件
- *
- * 核心業務職責：
- * 1. 帳戶與日期篩選：支援全部／單一投資帳戶切換、區間快選（本月／近 3 月／近 6 月／近 1 年／YTD／全部）與自訂起訖日期。
- * 2. 區間績效總覽卡片：呈現期末總資產、累積淨投入、各幣別現金餘額、已實現／未實現損益、配息、匯差、費用、總報酬率與 XIRR。
- * 3. 日線走勢與最大回撤圖表：整合 Chart.js LineController 繪製總資產與累積淨投入對比折線，並標示 Max Drawdown。
- * 4. 4 維度資產配置圖表：整合 Chart.js DoughnutController，支援「標的 / 類別 / 帳戶 / 幣別」即時切換。
- * 5. 週期損益長條圖：整合 Chart.js BarController，支援「月 / 季 / 年」分桶切換呈現價差、匯差與配息。
- * 6. 標的績效排行表：支援多欄位排序與單列點擊展開未沖銷買進批次（openLots）明細。
- */
 
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import {
@@ -57,7 +45,6 @@ import type {
   MarketPriceSnapshot,
 } from '@/types/investment';
 
-// 註冊 Chart.js 所需繪圖控制器與元素
 Chart.register(
   LineController,
   LineElement,
@@ -73,14 +60,11 @@ Chart.register(
   Filler,
 );
 
-/** 損益漲跌配色方案型別：'green_up' / 'intl' 為綠賺紅賠，'red_up' / 'tw' 為紅賺綠賠 */
 type PnlScheme = 'green_up' | 'red_up' | 'intl' | 'tw';
 
 const props = withDefaults(
   defineProps<{
-    /** 損益漲跌配色慣例：預設 'green_up'（綠賺紅賠），同時支援 'intl'、'red_up' 與 'tw' */
     pnlScheme?: PnlScheme;
-    /** 由持倉頁跳轉帶入之子頁籤與預設標的參數 */
     preset?: InvestmentReportPreset;
   }>(),
   {
@@ -89,7 +73,6 @@ const props = withDefaults(
   },
 );
 
-/** 報表頂部子頁籤：績效報表 | 市場行情與價格表 */
 const activeSubTab = ref<'performance' | 'market'>(
   props.preset?.subTab === 'market' ? 'market' : 'performance',
 );
@@ -109,20 +92,14 @@ watch(
   { deep: true },
 );
 
-// ============================================================================
-// 原始資料庫狀態與篩選控制狀態
-// ============================================================================
-
 const isLoading = ref(true);
 const accounts = ref<InvestmentAccount[]>([]);
 const events = ref<InvestmentEvent[]>([]);
 const priceSnapshots = ref<MarketPriceSnapshot[]>([]);
 const fxSnapshots = ref<MarketFxSnapshot[]>([]);
 
-/** 篩選帳戶 ID 字串：'all' 代表全部帳戶，其餘為帳戶 ID 字串 */
 const selectedAccountId = ref<string>('all');
 
-/** 報表起訖日期與快選狀態 */
 const todayStr = () => getTodayDateString();
 const startDate = ref<string>(`${todayStr().slice(0, 4)}-01-01`);
 const endDate = ref<string>(todayStr());
@@ -137,12 +114,10 @@ const QUICK_RANGE_OPTIONS: ReadonlyArray<{ key: QuickRangeKey; label: string }> 
 ];
 const activeQuickRange = ref<QuickRangeKey | 'custom'>('all');
 
-/** 圓餅圖配置維度與長條圖分桶粒度 */
 type AllocationDimension = 'symbol' | 'assetClass' | 'account' | 'currency';
 const pieDimension = ref<AllocationDimension>('symbol');
 const periodBucket = ref<ReportPeriodBucket>('month');
 
-/** 標的排行排序與展開列狀態 */
 type RankingSortKey =
   | 'totalReturnTwd'
   | 'realizedPnlTwd'
@@ -154,12 +129,7 @@ const rankingSortKey = ref<RankingSortKey>('totalReturnTwd');
 const rankingSortDesc = ref<boolean>(true);
 const expandedSymbols = ref<Set<string>>(new Set());
 
-/** 報表計算結果 */
 const report = ref<InvestmentReportResult | null>(null);
-
-// ============================================================================
-// Chart.js Canvas 與實例管理
-// ============================================================================
 
 const lineCanvasRef = ref<HTMLCanvasElement | null>(null);
 const pieCanvasRef = ref<HTMLCanvasElement | null>(null);
@@ -185,13 +155,6 @@ function destroyChart(instance: Chart | null): null {
   return null;
 }
 
-// ============================================================================
-// 日期範圍計算與重算報表邏輯
-// ============================================================================
-
-/**
- * 取得資料庫中所有帳戶、事件與快照的最早與最晚日期邊界
- */
 function resolveAllTimeBounds(): { minDate: string; maxDate: string } {
   const today = todayStr();
   const candidates: string[] = [];
@@ -215,9 +178,6 @@ function resolveAllTimeBounds(): { minDate: string; maxDate: string } {
   return { minDate, maxDate };
 }
 
-/**
- * 套用區間快選（近 1 月 / 近 3 月 / 近 6 月 / 近 1 年 / 今年 / 全部，皆對齊 TradingView 定義）
- */
 function applyQuickRange(range: QuickRangeKey): void {
   activeQuickRange.value = range;
   const today = todayStr();
@@ -243,22 +203,15 @@ function applyQuickRange(range: QuickRangeKey): void {
     endDate.value = bounds.maxDate;
   }
 
-  // 若非初次載入且使用者手動點擊快選，立即重算報表確保數值同步更新
   if (!isLoading.value) {
     recomputeReport();
   }
 }
 
-/**
- * 處理自訂日期手動輸入變更
- */
 function handleCustomDateChange(): void {
   activeQuickRange.value = 'custom';
 }
 
-/**
- * 根據當前篩選條件重新計算完整投資報表
- */
 function recomputeReport(): void {
   if (!startDate.value || !endDate.value || startDate.value > endDate.value) {
     return;
@@ -278,13 +231,6 @@ function recomputeReport(): void {
   });
 }
 
-// ============================================================================
-// Chart.js 圖表渲染函式
-// ============================================================================
-
-/**
- * 渲染或更新「總資產 vs 累積淨投入」日線走勢圖
- */
 function renderLineChart(): void {
   if (!lineCanvasRef.value || !report.value) return;
   lineChartInstance = destroyChart(lineChartInstance);
@@ -370,9 +316,6 @@ function renderLineChart(): void {
   });
 }
 
-/**
- * 取得當前選定維度之資產配置資料
- */
 const activeAllocationSlices = computed<AllocationSlice[]>(() => {
   if (!report.value) return [];
   const { allocations } = report.value;
@@ -388,9 +331,6 @@ const activeAllocationSlices = computed<AllocationSlice[]>(() => {
   }
 });
 
-/**
- * 渲染或更新 4 維度資產配置甜甜圈圖
- */
 function renderPieChart(): void {
   if (!pieCanvasRef.value || !report.value) return;
   pieChartInstance = destroyChart(pieChartInstance);
@@ -443,9 +383,6 @@ function renderPieChart(): void {
   });
 }
 
-/**
- * 渲染或更新「月／季／年已實現損益與配息」堆疊長條圖
- */
 function renderBarChart(): void {
   if (!barCanvasRef.value || !report.value) return;
   barChartInstance = destroyChart(barChartInstance);
@@ -520,10 +457,6 @@ function renderAllCharts(): void {
   renderBarChart();
 }
 
-// ============================================================================
-// 標的排行排序與批次明細展開互動
-// ============================================================================
-
 function toggleSort(key: RankingSortKey): void {
   if (rankingSortKey.value === key) {
     rankingSortDesc.value = !rankingSortDesc.value;
@@ -557,13 +490,6 @@ const sortedRankings = computed<SymbolRankingRow[]>(() => {
   });
 });
 
-// ============================================================================
-// 顯示格式化與損益配色工具
-// ============================================================================
-
-/**
- * 依據損益數值正負與當前配色方案回傳對應文字色階類別
- */
 function getPnlColorClass(value: number): string {
   if (Math.abs(value) <= 1e-8) return 'text-slate-500';
   const isPositive = value > 0;
@@ -598,17 +524,10 @@ function formatPercent(rate: number | null, withSign = true): string {
   return `${pct}%`;
 }
 
-// ============================================================================
-// 資料載入、歷史行情補抓與響應式監聽
-// ============================================================================
-
 let isComponentUnmounted = false;
 let historySyncSeq = 0;
 const syncedRangeKeys = new Set<string>();
 
-/**
- * 自所有投資事件提取歷史補抓所需的標的代號與非 TWD 外幣清單
- */
 function extractReportMarketTargets(): { symbols: string[]; currencies: string[] } {
   const symbolSet = new Set<string>();
   const currencySet = new Set<string>();

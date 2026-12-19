@@ -1,14 +1,4 @@
 <script setup lang="ts" generic="T = unknown">
-/**
- * @file SelectModal.vue
- * @description 手機友善之全螢幕挑選視窗元件
- *
- * 核心業務職責：
- * 1. 滿版全螢幕彈窗 (Full-screen Modal)，方便行動裝置單手觸控操作。
- * 2. 清單資料依名稱（繁體中文 localeCompare）自然排序。
- * 3. 支援即時關鍵字檢索過濾。
- * 4. 點選後即時回傳選中項目並關閉視窗。
- */
 
 import { ref, computed } from 'vue';
 import { naturalCompare } from '@/utils/sort';
@@ -38,12 +28,10 @@ const emit = defineEmits<{
 
 const searchQuery = ref('');
 
-// 依名稱排序並依搜尋條件過濾
 const sortedFilteredItems = computed(() => {
   const query = searchQuery.value.trim().toLowerCase();
   const list = [...props.items];
 
-  // 繁體中文自然文字排序
   list.sort((a, b) => naturalCompare(a.name || '', b.name || ''));
 
   if (!query) return list;

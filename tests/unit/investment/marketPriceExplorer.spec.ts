@@ -1,7 +1,3 @@
-/**
- * @file marketPriceExplorer.spec.ts
- * @description 市場行情與價格表 (MarketPriceExplorer)、持倉走勢跳轉與 Prefer 複選設定之元件行為驗證測試
- */
 
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -88,7 +84,6 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     window.localStorage.clear();
     await clearAllInvestmentData(investmentDb);
 
-    // 植入本機完整備份資料與一筆帳戶/買賣事件
     await applyMarketFullBackup(
       {
         trackedAssets: [
@@ -188,7 +183,6 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     expect(calledUrls.every((u) => u.includes('/api/market/symbols'))).toBe(true);
     expect(container.querySelector('[data-testid="single-empty-prompt"]')).not.toBeNull();
 
-    // 切換至多標的比較模式也應維持不預選
     const multiBtn = container.querySelector('[data-testid="market-mode-multi"]') as HTMLButtonElement;
     multiBtn.click();
     await flushUi();
@@ -240,10 +234,8 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     const tableText = container.querySelector('[data-testid="single-price-table"]')?.textContent || '';
     expect(tableText).toContain('2026-11-10');
     expect(tableText).toContain('198');
-    // 買入實際金額 180255
     expect(tableText).toContain('180,255');
 
-    // 驗證 Chart.js dataset order：收盤價 (1) < 賣出時間點 (2) < 買入時間點 (3)
     const latestChart = mockChartInstances[mockChartInstances.length - 1];
     expect(latestChart).toBeDefined();
     const datasets = latestChart.config.data?.datasets ?? [];
@@ -296,7 +288,6 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
 
     expect(btn0050).not.toBeNull();
     expect(btnVoo).not.toBeNull();
-    // 驗證星號樣式對齊日常設定：純星號、不含 Prefer 英文字
     expect(btn0050.textContent?.trim()).toBe('☆');
     expect(settingsContainer.textContent).not.toContain('Prefer');
 
@@ -312,7 +303,6 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     expect(useInvestmentPreferences().preferredSymbols.value).toEqual(['0050', 'VOO']);
     cleanupSettings();
 
-    // 開啟 MarketPriceExplorer 驗證單標的檢索與多標的共用 SymbolSearchInput
     const { container: explorerContainer, cleanup: cleanupExplorer } =
       mountComponent(MarketPriceExplorer);
     await flushUi();
@@ -320,7 +310,6 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     expect(explorerContainer.textContent).not.toContain('Prefer');
     expect(explorerContainer.textContent).toContain('行情報表');
 
-    // 單一標的改用共用 SymbolSearchInput：focus 空框即可展開全部候選清單
     const singleSearch = explorerContainer.querySelector(
       '[data-testid="input-single-market-search"]',
     ) as HTMLInputElement;
@@ -334,7 +323,6 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     expect(singleDropdown?.textContent).toContain('0050');
     expect(singleDropdown?.textContent).toContain('VOO');
 
-    // 輸入「0050」即時過濾並選取
     singleSearch.value = '0050';
     singleSearch.dispatchEvent(new Event('input', { bubbles: true }));
     await flushUi();
@@ -344,7 +332,6 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     expect(singleOption0050).not.toBeNull();
     expect(explorerContainer.querySelector('[data-testid="symbol-option-VOO"]')).toBeNull();
 
-    // 切換至多標的比較：常用標的改由上方 quick-chips 提供，下方標籤列僅顯示已選項目且不存在「套用常用」按鈕
     (explorerContainer.querySelector('[data-testid="market-mode-multi"]') as HTMLButtonElement).click();
     await flushUi();
 
@@ -356,7 +343,6 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     expect(multiQuickChips?.textContent).toContain('★ 0050');
     expect(multiQuickChips?.textContent).toContain('★ VOO');
 
-    // 點擊上方 quick-chips 的 0050 與 VOO 加入多標的比較，下方隨即出現已選標籤
     const quickButtons = Array.from(multiQuickChips?.querySelectorAll('button') ?? []);
     quickButtons.find((b) => b.textContent?.includes('0050'))?.click();
     quickButtons.find((b) => b.textContent?.includes('VOO'))?.click();
@@ -366,7 +352,6 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     expect(explorerContainer.querySelector('[data-testid="multi-target-chip-VOO"]')).not.toBeNull();
     expect(explorerContainer.querySelector('[data-testid="multi-target-chip-FX:USD/TWD"]')).toBeNull();
 
-    // 透過搜尋框 focus 展開全部並搜尋「USD」加入比較
     const multiSearch = explorerContainer.querySelector(
       '[data-testid="input-multi-market-search"]',
     ) as HTMLInputElement;
@@ -385,7 +370,6 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     await flushUi();
     expect(explorerContainer.querySelector('[data-testid="multi-target-chip-FX:USD/TWD"]')).not.toBeNull();
 
-    // 選取尚未收錄於本機的標的 2317 加入比較，下方列表應顯示「（未收錄）」，且點下方標籤可移除
     await useInvestmentPreferences().togglePreferredSymbol('2317');
     await flushUi();
     const chipBtn2317 = Array.from(
@@ -460,7 +444,6 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     ].join('/');
     const expectedLocalLabel = `${expectedDatePart} ${String(expectedDate.getHours()).padStart(2, '0')}:${String(expectedDate.getMinutes()).padStart(2, '0')}`;
 
-    // 按鈕外應顯示本地化最新資料時間，按鈕內不含該本地日期與時間文字
     const syncBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('同步最新報價'),
     ) as HTMLButtonElement;
@@ -472,7 +455,6 @@ describe('市場行情圖表、持倉跳轉與 Prefer 複選設定', () => {
     syncBtn.click();
     await flushUi(5);
 
-    // 確認僅呼叫 sync-status，未呼叫 /api/market/quotes 或 /api/market/backup
     const calledUrls = fetchSpy.mock.calls.map((c) => String(c[0]));
     expect(calledUrls.some((u) => u.includes('/api/market/sync-status'))).toBe(true);
     expect(calledUrls.some((u) => u.includes('/api/market/quotes'))).toBe(false);

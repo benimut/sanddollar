@@ -1,14 +1,4 @@
 <script setup lang="ts">
-/**
- * @file InvoiceScannerModal.vue
- * @description 發票整合相機掃描與 AI 辨識彈窗元件（方案 B+ 單一畫面整合）
- *
- * 核心業務職責：
- * 1. 純離線優先掃描：開啟即啟動雙引擎 QR Code 掃描（原生 BarcodeDetector 與 jsQR+Big5 備援），嚴格不觸發任何網路或認證請求。
- * 2. 所見即所掃且整合 AI 快門：單一相機預覽視窗保留「✨📷 AI 辨識／補充」按鈕，點擊當下才檢查 Cloudflare Access 授權並定格畫面。
- * 3. QR + AI 混合互補與自動初框：拍照瞬間先於本機嘗試讀取電子發票 QR 位置與內容，進裁切頁自動預框並把 QR 權威資料送交後端融合補店名與分類。
- * 4. 無阻擋一鍵帶入表單：掃描端不選擇也不阻擋分類，解析後直接預覽並帶入支出表單。
- */
 
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { SwitchCamera, RotateCcw, Crop, ShieldCheck } from 'lucide-vue-next';
@@ -50,29 +40,24 @@ interface BarcodeDetectorConstructor {
   getSupportedFormats?: () => Promise<string[]>;
 }
 
-/** 擴充 MediaTrackCapabilities（涵蓋行動瀏覽器對焦能力屬性） */
 interface ExtendedTrackCapabilities extends MediaTrackCapabilities {
   focusMode?: string[];
 }
 
-/** 擴充 MediaTrackConstraintSet（涵蓋行動瀏覽器對焦約束屬性） */
 interface ExtendedTrackConstraintSet extends MediaTrackConstraintSet {
   focusMode?: string;
 }
 
-/** 可供切換之相機裝置項目 */
 interface CameraDeviceOption {
   deviceId: string;
   label: string;
 }
 
-/** 僅於成功掃出有效電子發票時寫入之偏好鏡頭 deviceId 鍵名 */
 const VERIFIED_CAMERA_STORAGE_KEY = 'sanddollar_invoice_scanner_verified_camera_id';
 
 /** jsQR 離屏解碼畫布最大邊長上限 */
 const MAX_JSQR_DIMENSION = 1280;
 
-/** 每幀掃描間隔（毫秒） */
 const SCAN_INTERVAL_MS = 120;
 
 /** 開啟或切換鏡頭後等待畫面穩定的延遲（毫秒），避免晃動首幀誤掃 */
@@ -84,24 +69,18 @@ const NATIVE_DETECTOR_MAX_FAILURES = 5;
 /** 有原生 BarcodeDetector 時，每隔幾幀才以 jsQR 補救一次（避免主執行緒卡頓） */
 const JSQR_ASSIST_INTERVAL_TICKS = 5;
 
-/** 尚未掃出左碼時，每隔多久背景溫和重觸發一次自動對焦（毫秒） */
 const BACKGROUND_REFOCUS_INTERVAL_MS = 4500;
 
-/** 單次對焦收斂等待時間（毫秒） */
 const SINGLE_SHOT_SETTLE_MS = 750;
 
-/** 無自動對焦鏡頭時，最多自動靜默嘗試幾顆其他後置鏡頭 */
 const MAX_AUTO_FALLBACK_CAMERAS = 2;
 
-/** 台灣電子發票左側主體碼格式（至少 77 碼且前 10 碼為 2 碼大寫英文 + 8 碼數字） */
 const TAIWAN_INVOICE_LEFT_PREFIX = /^[A-Z]{2}\d{8}/;
 
-/** 發票掃描與 AI 辨識流程階段 */
 type ScannerStep = 'camera' | 'crop' | 'result';
 
 const props = withDefaults(
   defineProps<{
-    /** 使用者現有支出分類清單（僅於觸發 AI 辨識時傳給後端做品項分類對應） */
     categories?: string[];
   }>(),
   {
@@ -114,22 +93,17 @@ const emit = defineEmits<{
   (e: 'parsed', result: ParsedInvoiceResult): void;
 }>();
 
-/** 當前掃描與 AI 辨識流程階段 */
 const scannerStep = ref<ScannerStep>('camera');
 
-/** 由電子發票 QR Code 離線解析出之權威結構骨架（作為 QR+AI 混合補強依據） */
 const qrParsedResult = ref<ParsedInvoiceResult | null>(null);
 
-/** 定格照片上偵測到的電子發票 QR 歸一化錨點座標（供自動初框參考） */
 const capturedQrAnchorRect = ref<NormalizedRect | null>(null);
 
 /** 紙本發票拍照之暫存影像 URL（Object URL 或降級 Data URL，供正矩形框選裁切） */
 const capturedImageUrl = ref('');
 
-/** 由 URL.createObjectURL 建立之 Object URL 參照（供安全回收記憶體） */
 let capturedObjectUrl = '';
 
-/** AI 辨識實測效能摘要結構 */
 interface PaperParseMetrics {
   model: AiInvoiceModelId | string;
   thinkingLevel: AiThinkingLevel | string;
@@ -142,21 +116,17 @@ interface PaperParseMetrics {
   thoughtTokens?: number;
 }
 
-/** 最近一次 AI 發票辨識之實測效能與 Token 統計 */
 const paperParseMetrics = ref<PaperParseMetrics | null>(null);
 
 /** 是否正在呼叫後端 Gemini API 辨識發票 */
 const isAnalyzingPaper = ref(false);
 
-/** 是否正在擷取靜態影像或檢查 AI 授權中 */
 const isPreparingAiCapture = ref(false);
 
-/** 單一整合相機頁面的 AI 快門按鈕文案 */
 const aiButtonLabel = computed(() =>
   qrParsedResult.value ? '✨📷 AI 辨識補充' : '✨📷 AI 辨識'
 );
 
-/** 裁切畫面頂部顯示的電子發票 QR 融合提示 */
 const cropperQrHintText = computed(() => {
   const qr = qrParsedResult.value;
   if (!qr) return '';
@@ -169,7 +139,6 @@ const cropperQrHintText = computed(() => {
     : '已結合電子發票 QR，請確保框選包含發票上方店家名稱';
 });
 
-/** AI 發票辨識結果預覽區之單行實測效能與成本摘要文字 */
 const formattedPaperMetrics = computed(() => {
   const m = paperParseMetrics.value;
   if (!m) return '';
@@ -190,73 +159,52 @@ const formattedPaperMetrics = computed(() => {
   return `${m.model} · ${m.thinkingLevel} · ${m.mediaResolution} ｜ ${timePart} · ${m.imageKB} KB${costSuffix}`;
 });
 
-/** AI 認證狀態：unknown 未檢查 / checking 檢查中 / authenticated 已通過 / required 需認證 */
 type AiAuthState = 'unknown' | 'checking' | 'authenticated' | 'required';
 
-/** AI 辨識授權狀態（預設未檢查，開啟彈窗絕不自動發送認證檢查） */
 const aiAuthState = ref<AiAuthState>('unknown');
 
 /** 是否因 Cloudflare Access 登入過期導致 API 驗證失敗 */
 const isAuthExpired = ref(false);
 
-/** 相機即時預覽 video 元素參考 */
 const videoRef = ref<HTMLVideoElement | null>(null);
 
-/** 左側 QR Code 字串（含金額、發票號碼等 77 碼以上資訊） */
 const leftCode = ref('');
 
-/** 右側 QR Code 字串（延伸品項明細） */
 const rightCode = ref('');
 
-/** 發票解析錯誤提示訊息 */
 const errorMessage = ref('');
 
-/** 相機啟動與存取錯誤提示訊息 */
 const cameraError = ref('');
 
-/** 掃描到非發票 QR Code 時的即時提醒訊息 */
 const cameraWarning = ref('');
 
-/** 相機掃描狀態導引提示 */
 const cameraStatus = ref('');
 
-/** 相機是否已成功啟動並開始播放畫面 */
 const isCameraActive = ref(false);
 
-/** 是否因左、右雙碼皆讀取完成而暫停掃描 */
 const isScanPaused = ref(false);
 
-/** 解析後之發票結構資料 */
 const parsedResult = ref<ParsedInvoiceResult | null>(null);
 
-/** 可切換的後置相機裝置清單 */
 const availableCameras = ref<CameraDeviceOption[]>([]);
 
-/** 目前使用中的鏡頭 deviceId */
 const currentDeviceId = ref('');
 
-/** 目前啟用中的相機 MediaStream */
 let mediaStream: MediaStream | null = null;
 
-/** 掃描排程計時器 */
 let scanTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** 背景溫和重對焦排程計時器 */
 let backgroundRefocusTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** 單次對焦後恢復連續對焦的計時器 */
 let refocusRestoreTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** 是否處於掃描迴圈運行狀態 */
 let isScanning = false;
 
 /** 元件是否已卸載或關閉（避免非同步相機請求回傳後資源洩漏） */
 let isDisposed = false;
 
-/** 防止快速連點切換鏡頭造成並行開啟衝突 */
 let isSwitchingCamera = false;
 
-/** 複用之離屏解碼畫布與 2D 繪圖環境 */
 let offscreenCanvas: HTMLCanvasElement | null = null;
 let offscreenCtx: CanvasRenderingContext2D | null = null;
 
@@ -266,15 +214,11 @@ let barcodeDetector: BarcodeDetectorInstance | null = null;
 /** 原生 BarcodeDetector 連續錯誤次數 */
 let nativeDetectorFailCount = 0;
 
-/** 掃描影格計數 */
 let scanTickCount = 0;
 
 /** 記錄已由自動選鏡嘗試過的無對焦鏡頭，避免重複循環 */
 const triedNonAfDeviceIds = new Set<string>();
 
-/**
- * 安全讀取曾成功掃出發票的記憶鏡頭 deviceId
- */
 function readVerifiedCameraId(): string {
   try {
     return window.localStorage.getItem(VERIFIED_CAMERA_STORAGE_KEY) || '';
@@ -283,9 +227,6 @@ function readVerifiedCameraId(): string {
   }
 }
 
-/**
- * 僅在成功辨識出有效電子發票時記憶目前鏡頭 deviceId
- */
 function saveVerifiedCameraId(deviceId: string) {
   if (!deviceId) return;
   try {
@@ -319,10 +260,6 @@ async function initBarcodeDetector(): Promise<BarcodeDetectorInstance | null> {
   }
 }
 
-/**
- * 列舉可用相機清單並優先過濾出後置鏡頭
- * 須於取得相機串流授權後呼叫，瀏覽器才會揭露完整裝置標籤與 deviceId。
- */
 async function refreshAvailableCameras(activeDeviceId?: string) {
   if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') {
     return;
@@ -363,9 +300,6 @@ async function refreshAvailableCameras(activeDeviceId?: string) {
   }
 }
 
-/**
- * 讀取目前相機軌道的支援對焦模式清單
- */
 function getTrackFocusModes(stream: MediaStream | null): string[] {
   const videoTrack = stream?.getVideoTracks()[0];
   if (!videoTrack || typeof videoTrack.getCapabilities !== 'function') {
@@ -379,9 +313,6 @@ function getTrackFocusModes(stream: MediaStream | null): string[] {
   }
 }
 
-/**
- * 獨立套用單項鏡頭對焦約束
- */
 async function applyFocusConstraint(focusMode: string): Promise<boolean> {
   const videoTrack = mediaStream?.getVideoTracks()[0];
   if (!videoTrack || typeof videoTrack.applyConstraints !== 'function') {
@@ -397,9 +328,6 @@ async function applyFocusConstraint(focusMode: string): Promise<boolean> {
   }
 }
 
-/**
- * 清除背景重對焦相關計時器
- */
 function clearRefocusTimers() {
   if (backgroundRefocusTimer !== null) {
     clearTimeout(backgroundRefocusTimer);
@@ -468,15 +396,11 @@ function extractJsQrText(code: ReturnType<typeof jsQR>): string {
   return '';
 }
 
-/** 單筆 QR 解碼文字與歸一化座標位置 */
 interface DecodedQrHit {
   text: string;
   rect: NormalizedRect | null;
 }
 
-/**
- * 判斷解碼字串是否符合台灣電子發票左碼或右碼格式
- */
 function isTaiwanInvoiceQrText(text: string): boolean {
   return text.startsWith('**') || (text.length >= 77 && TAIWAN_INVOICE_LEFT_PREFIX.test(text));
 }
@@ -565,9 +489,6 @@ function computeBarcodeNormalizedRect(
   return { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
 }
 
-/**
- * 合併多個非空歸一化矩形為單一外接聯集矩形
- */
 function mergeNormalizedRects(rects: Array<NormalizedRect | null | undefined>): NormalizedRect | null {
   const valid = rects.filter((r): r is NormalizedRect => Boolean(r && r.width > 0 && r.height > 0));
   if (valid.length === 0) return null;
@@ -684,18 +605,11 @@ function pauseScanningLoop() {
   }
 }
 
-/**
- * 處理單筆掃描解碼出之 QR Code 字串
- * 支援左碼（主體資訊）與右碼（** 開頭延伸明細）雙碼連續辨識與去重
- *
- * @param decodedText - 掃描解碼出之字串內容
- */
 function onScanSuccess(decodedText: string) {
   const text = decodedText ? decodedText.trim() : '';
   if (!text) return;
 
   if (text.startsWith('**')) {
-    // 右碼延伸品項明細
     cameraWarning.value = '';
     if (rightCode.value.trim() === text) {
       return;
@@ -719,7 +633,6 @@ function onScanSuccess(decodedText: string) {
   }
 
   if (text.length >= 77 && TAIWAN_INVOICE_LEFT_PREFIX.test(text)) {
-    // 左側發票主體碼
     cameraWarning.value = '';
     if (leftCode.value.trim() === text) {
       return;
@@ -743,13 +656,9 @@ function onScanSuccess(decodedText: string) {
     return;
   }
 
-  // 掃描到非台灣電子發票格式之 QR Code，提供即時提醒且不覆蓋已掃描資料
   cameraWarning.value = '偵測到非電子發票 QR Code，請對準發票上的左右方塊 QR Code';
 }
 
-/**
- * 執行單一相機影格的高解析度雙引擎解碼
- */
 async function scanSingleFrame() {
   if (!isScanning || isDisposed) return;
 
@@ -797,7 +706,6 @@ async function scanSingleFrame() {
     }
   }
 
-  // 處理所有解碼結果（先左碼再右碼，確保同時掃出雙碼時一次完成合併）
   if (decodedTexts.length > 0 && isScanning && !isDisposed) {
     const sortedTexts = [...decodedTexts].sort((a, b) => {
       const aIsRight = a.startsWith('**') ? 1 : 0;
@@ -827,11 +735,6 @@ function scheduleNextScan(delayMs = SCAN_INTERVAL_MS) {
   }, delayMs);
 }
 
-/**
- * 階梯式請求最佳可用的相機串流（1080p -> 720p -> 無解析度約束）
- *
- * @param deviceId - 指定之鏡頭 deviceId（選填）
- */
 async function requestCameraStream(deviceId?: string): Promise<MediaStream> {
   if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
     throw new Error('瀏覽器不支援相機存取');
@@ -883,11 +786,6 @@ async function requestCameraStream(deviceId?: string): Promise<MediaStream> {
   throw lastError instanceof Error ? lastError : new Error('無法取得相機串流');
 }
 
-/**
- * 啟動相機掃描器
- *
- * @param options - 啟動參數（指定鏡頭 ID 與是否為使用者手動切換）
- */
 async function startScanner(options?: {
   deviceId?: string;
   isManualSwitch?: boolean;
@@ -906,7 +804,6 @@ async function startScanner(options?: {
     try {
       stream = await requestCameraStream(targetDeviceId || undefined);
     } catch (err: unknown) {
-      // 若記憶之鏡頭 ID 已失效，改以預設後置鏡頭重試一次
       if (targetDeviceId && !requestedDeviceId) {
         stream = await requestCameraStream(undefined);
       } else {
@@ -944,7 +841,6 @@ async function startScanner(options?: {
 
     await refreshAvailableCameras(resolvedDeviceId || undefined);
 
-    // 智慧自動選鏡：若預設開啟的鏡頭完全不支援自動對焦，靜默切換其他候選後置鏡頭（最多嘗試 2 顆）
     const focusModes = getTrackFocusModes(stream);
     const hasAutoFocus =
       focusModes.includes('continuous') || focusModes.includes('single-shot');
@@ -967,7 +863,6 @@ async function startScanner(options?: {
       }
     }
 
-    // 畫面開始播放後套用連續自動對焦
     if (focusModes.includes('continuous')) {
       await applyFocusConstraint('continuous');
     }
@@ -990,9 +885,6 @@ async function startScanner(options?: {
   }
 }
 
-/**
- * 切換至下一顆後置鏡頭（逃生口；切換當下不寫入偏好，待成功掃出發票才記憶）
- */
 async function handleSwitchCamera() {
   if (isSwitchingCamera || availableCameras.value.length < 2) return;
   isSwitchingCamera = true;
@@ -1012,9 +904,6 @@ async function handleSwitchCamera() {
   }
 }
 
-/**
- * 清空已讀取資料並重新啟動即時掃描
- */
 function handleRescan() {
   leftCode.value = '';
   rightCode.value = '';
@@ -1036,9 +925,6 @@ function handleRescan() {
   }
 }
 
-/**
- * 安全停止並清理相機與掃描迴圈資源
- */
 async function stopScanner() {
   isScanning = false;
   isCameraActive.value = false;
@@ -1098,7 +984,6 @@ async function checkAiAuth(): Promise<boolean> {
       return false;
     }
 
-    // 429 免費額度上限或 5xx 異常應直接顯示原因，不誤切至認證畫面
     aiAuthState.value = 'unknown';
     errorMessage.value = classified.message;
     return false;
@@ -1108,7 +993,6 @@ async function checkAiAuth(): Promise<boolean> {
       errorMessage.value = CLOUDFLARE_NETWORK_ERROR_MESSAGE;
       return false;
     }
-    // 跨網域 Access 登入重導向在部分瀏覽器會以 TypeError 呈現，視為尚未完成認證
     aiAuthState.value = 'required';
     return false;
   }
@@ -1122,9 +1006,6 @@ function handleStartPaperAuth() {
   window.location.assign(`/api/auth?returnTo=${encodeURIComponent(returnTo)}`);
 }
 
-/**
- * 釋放並清空目前拍攝之發票暫存影像 URL（確保 Object URL 記憶體妥善回收）
- */
 function releaseCapturedImageUrl() {
   if (capturedObjectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
     try {
@@ -1137,11 +1018,6 @@ function releaseCapturedImageUrl() {
   capturedImageUrl.value = '';
 }
 
-/**
- * 對已定格之高解析度靜態快照離線執行雙引擎 QR 探測：
- * 1. 若尚無 QR 骨架且拍照當下命中電子發票 QR，自動解析補齊 qrParsedResult。
- * 2. 回傳偵測到之發票 QR 歸一化位置矩形，作為 ReceiptCropper 自動初框的必含錨點。
- */
 async function detectQrFromSnapshotCanvas(
   snapshotCanvas: HTMLCanvasElement
 ): Promise<NormalizedRect | null> {
@@ -1207,12 +1083,6 @@ async function detectQrFromSnapshotCanvas(
   return mergeNormalizedRects(invoiceHits.map((h) => h.rect));
 }
 
-/**
- * 點擊「✨📷 AI 辨識／補充」快門按鈕：
- * 1. 先立即定格高解析度畫面防止認證等待期間手震模糊。
- * 2. 若尚未確認授權，於進裁切前呼叫 GET /api/auth?check=1 檢核。
- * 3. 授權通過後於本機對快照跑一次離線 QR 探測，再帶著錨點與 QR 骨架進入正矩形裁切。
- */
 async function handleAiCaptureClick() {
   if (isPreparingAiCapture.value || isAnalyzingPaper.value) return;
   errorMessage.value = '';
@@ -1257,7 +1127,6 @@ async function handleAiCaptureClick() {
       }
     }
 
-    // 暫停背景 QR 掃描迴圈，保留既有 qrParsedResult 作為混合辨識骨架
     pauseScanningLoop();
 
     const detectedAnchor = await detectQrFromSnapshotCanvas(snapshotCanvas);
@@ -1310,9 +1179,6 @@ async function handleAiCaptureClick() {
   }
 }
 
-/**
- * 捨棄目前拍攝畫面並回到相機畫面重拍；若已有離線 QR 結果則一併保留以便重拍或直接帶入
- */
 function handlePaperRetake() {
   if (isAnalyzingPaper.value) return;
   releaseCapturedImageUrl();
@@ -1339,9 +1205,6 @@ function handlePaperRetake() {
   }
 }
 
-/**
- * 保留已拍攝照片並返回正矩形裁切步驟微調範圍
- */
 function handlePaperRecrop() {
   if (isAnalyzingPaper.value || !capturedImageUrl.value) return;
   paperParseMetrics.value = null;
@@ -1350,9 +1213,6 @@ function handlePaperRecrop() {
   scannerStep.value = 'crop';
 }
 
-/**
- * 將正矩形裁切並壓縮後之二進位影像（及選填 QR 骨架）以 FormData 送往同源 Worker API 進行 AI 辨識
- */
 async function handlePaperCropConfirm(payload: CroppedImagePayload) {
   if (isAnalyzingPaper.value) return;
   errorMessage.value = '';
@@ -1459,9 +1319,6 @@ async function handlePaperCropConfirm(payload: CroppedImagePayload) {
   }
 }
 
-/**
- * 依目前已掃描之左／右 QR Code 內容解析發票資訊，同時寫入權威 qrParsedResult 骨架
- */
 function parseCurrentCodes(options?: { quiet?: boolean }) {
   if (!options?.quiet) {
     errorMessage.value = '';
@@ -1493,9 +1350,6 @@ function parseCurrentCodes(options?: { quiet?: boolean }) {
   }
 }
 
-/**
- * 關閉彈窗並安全釋放相機與暫存影像資源
- */
 async function handleClose() {
   isDisposed = true;
   releaseCapturedImageUrl();
@@ -1503,9 +1357,6 @@ async function handleClose() {
   emit('close');
 }
 
-/**
- * 確認並直接套用解析結果至支出記帳表單（不於掃描階段阻擋分類）
- */
 async function handleApply() {
   if (!parsedResult.value) return;
 

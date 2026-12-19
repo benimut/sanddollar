@@ -1,14 +1,4 @@
 <script setup lang="ts">
-/**
- * @file InvestmentAccountModal.vue
- * @description 投資帳戶新增與編輯原生對話框元件
- *
- * 核心職責：
- * 1. 支援新增投資帳戶與編輯既有帳戶（僅支援新台幣 TWD 起始資金）。
- * 2. 送出前呼叫帳務引擎 `validateLedgerMutation` 執行全時間序防呆檢核，
- *    若起始資金調降導致歷史負現金或起始日期晚於既有事件，立即阻擋並顯示具體衝突訊息。
- * 3. 採用原生 `<dialog>` 搭配 happy-dom 相容開啟／關閉退回機制與背景捲動隔離樣式。
- */
 
 import { ref, computed, watch, onMounted } from 'vue';
 import type { InvestmentAccount, InvestmentEvent } from '@/types/investment';
@@ -18,13 +8,9 @@ import { getTodayDateString } from '@/utils/date';
 
 const props = withDefaults(
   defineProps<{
-    /** 是否顯示對話框 */
     isOpen: boolean;
-    /** 欲編輯之既有帳戶（null 表示新增模式） */
     editingAccount?: InvestmentAccount | null;
-    /** 現有全部投資帳戶清單（供全時間序模擬檢核使用） */
     existingAccounts?: InvestmentAccount[];
-    /** 現有全部投資事件清單（供全時間序模擬檢核使用） */
     existingEvents?: InvestmentEvent[];
   }>(),
   {
@@ -39,25 +25,18 @@ const emit = defineEmits<{
   (e: 'cancel'): void;
 }>();
 
-/** 原生 <dialog> DOM 參照 */
 const dialogRef = ref<HTMLDialogElement | null>(null);
 
-/** 表單輸入狀態（v-model 於 type="number" 時可能為 number 或 string） */
 const accountName = ref('');
 const initialCapitalInput = ref<string | number>('');
 const initialCapitalDate = ref(getTodayDateString());
 const noteInput = ref('');
 
-/** 驗證與寫入狀態 */
 const errorMessage = ref('');
 const isSaving = ref(false);
 
-/** 是否處於編輯既有帳戶模式 */
 const isEditing = computed(() => Boolean(props.editingAccount?.id));
 
-/**
- * 依目前 props 重置表單預設值與錯誤狀態
- */
 function resetFormFromProps(): void {
   errorMessage.value = '';
   isSaving.value = false;
@@ -74,9 +53,6 @@ function resetFormFromProps(): void {
   }
 }
 
-/**
- * 開啟原生 <dialog>（相容測試環境無 showModal 時退回 open 屬性）
- */
 function openNativeDialog(): void {
   const el = dialogRef.value;
   if (!el) return;
@@ -89,11 +65,6 @@ function openNativeDialog(): void {
   }
 }
 
-/**
- * 關閉原生 <dialog> 元素，並依是否會觸發 native close 事件決定是否由呼叫端補發 cancel
- *
- * @returns 若已透過 native `el.close()` 關閉（會由 `@close` 觸發 emit）則回傳 `true`
- */
 function closeNativeDialogElement(): boolean {
   const el = dialogRef.value;
   if (!el) return false;
@@ -108,9 +79,6 @@ function closeNativeDialogElement(): boolean {
   return false;
 }
 
-/**
- * 處理使用者點擊取消或關閉按鈕
- */
 function handleRequestCancel(): void {
   if (isSaving.value) return;
   const closedByNative = closeNativeDialogElement();
@@ -119,9 +87,6 @@ function handleRequestCancel(): void {
   }
 }
 
-/**
- * 處理原生 <dialog> 的 close 事件（例如 Esc 關閉）
- */
 function handleDialogClose(): void {
   const el = dialogRef.value;
   if (el) {
@@ -178,7 +143,6 @@ async function handleSubmit(): Promise<void> {
     updatedAt: now,
   };
 
-  // 建立模擬檢核用帳戶物件（新增模式給定暫時 ID -1 以參與時間序模擬）
   const candidateAccount: InvestmentAccount = {
     ...basePayload,
     id: props.editingAccount?.id ?? -1,

@@ -1,27 +1,12 @@
-/**
- * @file report.ts
- * @description Sanddollar 財務報表與視覺化圖表資料轉換核心模組
- * 提供財務摘要統計 (calculateFinancialSummary)、分類圓餅圖資料轉換 (generateCategoryPieData)
- * 以及並排雙柱堆疊長條圖資料集產生 (generateStackedBarData)，嚴格保證型別安全與防禦性邊界處理。
- */
 
 import type { ExpenseRecord, IncomeRecord, MonthlyReward, FinancialSummary } from '@/types';
 
-/**
- * 財務摘要百分比統計結果（以當期總進帳為 100% 基準）
- */
 export interface FinancialSummaryPercentages {
-  /** 總支出佔總進帳百分比（無進帳時為 null） */
   expenseRate: number | null;
-  /** 總進帳基準百分比（有進帳時為 100，無進帳時為 null） */
   incomeRate: number | null;
-  /** 當期結餘佔總進帳百分比（無進帳時為 null；超支時為負值） */
   balanceRate: number | null;
 }
 
-/**
- * 分類圓餅圖回傳資料結構
- */
 export interface CategoryPieChartData {
   labels: string[];
   datasets: Array<{
@@ -30,49 +15,29 @@ export interface CategoryPieChartData {
   }>;
 }
 
-/**
- * 細項圓餅圖產生選項
- */
 export interface DetailPieOptions {
-  /** 目標篩選月份（選填，格式 YYYY-MM） */
   targetMonth?: string;
-  /** 保留前幾大項目（預設為 5），其餘加總為「其他」 */
   topN?: number;
 }
 
-/**
- * 堆疊長條圖資料集結構
- */
 export interface StackedBarDataset {
   label: string;
   data: number[];
   backgroundColor: string;
   stack: string;
-  /** 資料類型標記，供前端圖例分組渲染使用 */
   categoryType?: 'income' | 'reward' | 'expense';
 }
 
-/**
- * 堆疊長條圖回傳資料結構
- */
 export interface StackedBarChartData {
   labels: string[];
   datasets: StackedBarDataset[];
 }
 
-/**
- * 擷取月份設定選項
- */
 export interface ExtractMonthsOptions {
-  /** 排序方向：'asc' 升冪（舊至新）或 'desc' 降冪（新至舊），預設為 'desc' */
   order?: 'asc' | 'desc';
-  /** 強制納入之額外月份清單（如當前月份或已選取月份） */
   extraMonths?: (string | null | undefined)[];
 }
 
-/**
- * 合法月份正規表達式：符合 YYYY-MM (01-12) 格式，允許後面銜接日期 (-DD) 或時間戳記
- */
 const VALID_MONTH_REGEX = /^(\d{4}-(?:0[1-9]|1[0-2]))(?:$|[-T\s])/;
 
 /**
@@ -110,7 +75,6 @@ export function extractAvailableMonths(
 ): string[] {
   const monthSet = new Set<string>();
 
-  // 1. 萃取消費記錄之月份
   if (Array.isArray(expenses)) {
     for (const exp of expenses) {
       if (exp && exp.date) {
@@ -122,7 +86,6 @@ export function extractAvailableMonths(
     }
   }
 
-  // 2. 萃取收入記錄之月份
   if (Array.isArray(incomes)) {
     for (const inc of incomes) {
       if (inc && inc.date) {
@@ -134,7 +97,6 @@ export function extractAvailableMonths(
     }
   }
 
-  // 3. 萃取每月回饋記錄之月份
   if (Array.isArray(rewards)) {
     for (const rew of rewards) {
       if (rew && rew.yearMonth) {
@@ -146,7 +108,6 @@ export function extractAvailableMonths(
     }
   }
 
-  // 4. 處理額外指定之月份清單 (extraMonths)
   if (Array.isArray(options?.extraMonths)) {
     for (const m of options.extraMonths) {
       const ym = parseValidYearMonth(m);
@@ -156,7 +117,6 @@ export function extractAvailableMonths(
     }
   }
 
-  // 5. 排序處理：預設為降冪 (desc)，若指定 'asc' 則為升冪
   const order = options?.order ?? 'desc';
   const result = Array.from(monthSet);
   result.sort((a, b) => (order === 'asc' ? a.localeCompare(b) : b.localeCompare(a)));
@@ -164,15 +124,8 @@ export function extractAvailableMonths(
   return result;
 }
 
-
-/**
- * 「其他」彙總切片專用中性灰色，與前 N 大重點項目形成視覺區隔
- */
 const OTHER_SLICE_COLOR = '#94A3B8';
 
-/**
- * 預設調色盤（提供充足色彩以供圖表輪替使用）
- */
 const DEFAULT_PALETTE: string[] = [
   '#4E79A7', '#F28E2B', '#E15759', '#76B7B2', '#59A14F',
   '#EDC948', '#B07AA1', '#FF9DA7', '#9C755F', '#BAB0AC',
@@ -180,62 +133,33 @@ const DEFAULT_PALETTE: string[] = [
   '#00796B', '#512DA8', '#689F38', '#E64A19', '#455A64'
 ];
 
-/**
- * 收入與回饋冷色系調色盤（藍、綠、青、靛青）
- */
 const INCOME_PALETTE: string[] = [
   '#0F766E', '#0284C7', '#16A34A', '#0D9488',
   '#2563EB', '#059669', '#0891B2', '#4F46E5',
 ];
 
-/**
- * 支出高對比暖陽大地系調色盤（正紅、金琥珀、亮紫、珊瑚粉、焦糖棕、活力橘、深酒紅、檸檬黃）
- * 與左柱收入冷色系保持視覺區隔，並拉開相鄰支出分類的色相與明度差距
- */
 const EXPENSE_PALETTE: string[] = [
   '#DC2626', '#F59E0B', '#9333EA', '#FB7185',
   '#B45309', '#F97316', '#881337', '#FACC15',
 ];
 
-/**
- * 取得指定索引的顏色（支援超過調色盤長度時輪替）
- * @param index 索引值
- * @param palette 指定調色盤（預設為 DEFAULT_PALETTE）
- * @returns 顏色 Hex 字串
- */
 function getColor(index: number, palette: string[] = DEFAULT_PALETTE): string {
   return palette[index % palette.length];
 }
 
-/**
- * 計算財務核心摘要（總收入、總支出、結餘）
- * 
- * 支援依指定月份 (targetMonth) 精準篩選當月數據：
- * - 當傳入 targetMonth 時，僅統計該月份之支出、收入與回饋記錄
- * - 當未傳入 targetMonth 或傳入空字串時，維持全量加總以 100% 向下相容
- * 
- * @param expenses 消費支出記錄列表
- * @param incomes 收入記錄列表
- * @param rewards 每月回饋記錄列表
- * @param targetMonth 目標篩選月份 (選填，格式 YYYY-MM，如 '2024-11')
- * @returns 財務摘要物件 (totalIncome, totalExpense, balance)
- */
 export function calculateFinancialSummary(
   expenses: ExpenseRecord[],
   incomes: IncomeRecord[],
   rewards: MonthlyReward[],
   targetMonth?: string
 ): FinancialSummary {
-  // 正規化 targetMonth 參數（去除前後空白）
   const monthFilter = targetMonth?.trim();
   const hasMonthFilter = Boolean(monthFilter && monthFilter.length > 0);
 
-  // 1. 篩選消費支出記錄 (ExpenseRecord.date 為 YYYY-MM-DD 格式)
   const targetExpenses = hasMonthFilter
     ? (expenses || []).filter((exp) => typeof exp?.date === 'string' && exp.date.startsWith(monthFilter!))
     : (expenses || []);
 
-  // 2. 篩選收入記錄 (IncomeRecord.date 為 YYYY-MM-DD 格式)
   const targetIncomes = hasMonthFilter
     ? (incomes || []).filter((inc) => typeof inc?.date === 'string' && inc.date.startsWith(monthFilter!))
     : (incomes || []);
@@ -245,15 +169,12 @@ export function calculateFinancialSummary(
     ? (rewards || []).filter((rew) => typeof rew?.yearMonth === 'string' && rew.yearMonth.startsWith(monthFilter!))
     : (rewards || []);
 
-  // 計算總支出：加總目標消費記錄的 totalAmount (防禦性處理 null/undefined/NaN)
   const totalExpense = targetExpenses.reduce((sum, exp) => sum + (Number(exp?.totalAmount) || 0), 0);
 
-  // 計算總進帳：加總目標收入記錄的 amount 與回饋記錄的 amount
   const incomeSum = targetIncomes.reduce((sum, inc) => sum + (Number(inc?.amount) || 0), 0);
   const rewardSum = targetRewards.reduce((sum, rew) => sum + (Number(rew?.amount) || 0), 0);
   const totalIncome = incomeSum + rewardSum;
 
-  // 計算結餘：總進帳 - 總支出
   const balance = totalIncome - totalExpense;
 
   return {
@@ -310,12 +231,6 @@ export function formatSummaryPercentage(rate: number | null): string {
   return `${normalized.toFixed(1)}%`;
 }
 
-/**
- * 自 YYYY-MM-DD 日期字串解析出 MM/DD 短日期格式
- *
- * @param dateStr 日期字串（例如 "2026-11-02"）
- * @returns 短日期字串（例如 "11/02"），格式不符則回傳空字串
- */
 function formatShortMonthDay(dateStr?: string): string {
   if (typeof dateStr !== 'string') {
     return '';
@@ -324,14 +239,6 @@ function formatShortMonthDay(dateStr?: string): string {
   return match ? `${match[1]}/${match[2]}` : '';
 }
 
-/**
- * 組裝支出細項切片標籤：格式為「名稱 (商家 日期)」，缺漏欄位自動省略
- *
- * @param itemName 商品品項名稱
- * @param merchant 消費商家名稱
- * @param dateStr 消費日期字串 (YYYY-MM-DD)
- * @returns 格式化後之切片標籤
- */
 function formatExpenseDetailLabel(itemName?: string, merchant?: string, dateStr?: string): string {
   const name = itemName?.trim() || '未命名品項';
   const merchantText = merchant?.trim() || '';
@@ -340,30 +247,12 @@ function formatExpenseDetailLabel(itemName?: string, merchant?: string, dateStr?
   return meta ? `${name} (${meta})` : name;
 }
 
-/**
- * 組裝收入細項切片標籤：格式為「來源 (日期)」，無有效日期時僅顯示來源名稱
- *
- * @param sourceName 收入來源名稱
- * @param dateStr 收入日期字串 (YYYY-MM-DD)
- * @returns 格式化後之切片標籤
- */
 function formatIncomeDetailLabel(sourceName?: string, dateStr?: string): string {
   const source = sourceName?.trim() || '未命名收入';
   const shortDate = formatShortMonthDay(dateStr);
   return shortDate ? `${source} (${shortDate})` : source;
 }
 
-/**
- * 產生收支分類圓餅圖資料
- *
- * 支援選填 targetMonth 依指定月份篩選；未傳入時維持全量統計以向下相容。
- *
- * @param expenses 消費支出記錄列表
- * @param incomes 收入記錄列表
- * @param mode 圖表模式：'expense' (支出) 或 'income' (收入)
- * @param targetMonth 目標篩選月份（選填，格式 YYYY-MM）
- * @returns 圓餅圖所需 labels 與 datasets 結構
- */
 export function generateCategoryPieData(
   expenses: ExpenseRecord[],
   incomes: IncomeRecord[],
@@ -379,7 +268,6 @@ export function generateCategoryPieData(
       ? (expenses || []).filter((exp) => typeof exp?.date === 'string' && exp.date.startsWith(monthFilter!))
       : (expenses || []);
 
-    // 統計支出品項分類加總
     for (const exp of targetExpenses) {
       if (!exp.items || exp.items.length === 0) {
         continue;
@@ -395,7 +283,6 @@ export function generateCategoryPieData(
       ? (incomes || []).filter((inc) => typeof inc?.date === 'string' && inc.date.startsWith(monthFilter!))
       : (incomes || []);
 
-    // 統計收入分類加總
     for (const inc of targetIncomes) {
       const cat = inc.category?.trim() || '其他';
       const currentAmount = categoryMap.get(cat) || 0;
@@ -426,20 +313,6 @@ export function generateCategoryPieData(
   };
 }
 
-/**
- * 產生收支細項圓餅圖資料（僅保留前 N 大，其餘加總為「其他」）
- *
- * - 支出模式：拆解每筆消費記錄中的正向商品明細品項（subtotal > 0），標籤為「名稱 (商家 日期)」。
- * - 收入模式：以每筆正向收入記錄（amount > 0）作圖，標籤為「來源 (日期)」。
- * - 排序與彙總：依金額由大到小排序，保留前 topN（預設 5）大項目；若總數超過 topN，
- *   將第 topN + 1 筆以後全部加總為單一「其他」切片（中性灰色）。
- *
- * @param expenses 消費支出記錄列表
- * @param incomes 收入記錄列表
- * @param mode 圖表模式：'expense' (支出) 或 'income' (收入)
- * @param options 選項設定（targetMonth 月份篩選、topN 前幾大上限）
- * @returns 圓餅圖所需 labels 與 datasets 結構
- */
 export function generateDetailPieData(
   expenses: ExpenseRecord[],
   incomes: IncomeRecord[],
@@ -493,7 +366,6 @@ export function generateDetailPieData(
     }
   }
 
-  // 依金額降冪排序（金額相同維持原始順序）
   entries.sort((a, b) => b.amount - a.amount);
 
   const labels: string[] = [];
@@ -534,17 +406,6 @@ export function generateDetailPieData(
   };
 }
 
-/**
- * 產生並排雙柱堆疊長條圖資料 (每月收支堆疊長條圖)
- * - 左柱 (stack: 'income')：收入分類 (label: '收入 - <分類>') 與每月回饋 (label: '每月回饋')，皆為正數 (>= 0)，採用冷色系
- * - 右柱 (stack: 'expense')：支出分類 (label: '支出 - <分類>')，皆為正數 (>= 0)，採用暖色系
- *
- * @param expenses 消費支出記錄列表
- * @param incomes 收入記錄列表
- * @param rewards 每月回饋記錄列表
- * @param months 指定月份清單 (選填，格式 YYYY-MM)
- * @returns 堆疊長條圖所需 labels 與 datasets 結構
- */
 export function generateStackedBarData(
   expenses: ExpenseRecord[],
   incomes: IncomeRecord[],
@@ -556,7 +417,6 @@ export function generateStackedBarData(
     ? [...months]
     : extractAvailableMonths(expenses, incomes, rewards, { order: 'asc' });
 
-  // 若無任何月份，回傳安全空結構
   if (targetMonths.length === 0) {
     return {
       labels: [],
@@ -568,7 +428,6 @@ export function generateStackedBarData(
   let incomeColorIndex = 0;
   let expenseColorIndex = 0;
 
-  // 1. 收集並統計所有收入分類 (左柱 stack: 'income'，數值 >= 0，冷色系)
   const incomeCategories = new Set<string>();
   for (const inc of incomes) {
     const cat = inc.category?.trim() || '其他';
@@ -593,7 +452,6 @@ export function generateStackedBarData(
     });
   }
 
-  // 2. 處理每月回饋 (若有回饋記錄，獨立加到左柱 stack: 'income'，數值 >= 0，冷色系)
   if (rewards && rewards.length > 0) {
     const rewardMonthData = targetMonths.map((m) => {
       const matchingRewards = rewards.filter((r) => r.yearMonth?.startsWith(m));
@@ -610,7 +468,6 @@ export function generateStackedBarData(
     });
   }
 
-  // 3. 收集並統計所有支出分類 (右柱 stack: 'expense'，數值 >= 0，暖色系)
   const expenseCategories = new Set<string>();
   for (const exp of expenses) {
     if (exp.items) {
@@ -652,14 +509,6 @@ export function generateStackedBarData(
   };
 }
 
-/**
- * 依自訂起訖月份區間篩選月份陣列
- *
- * @param months 月份字串陣列 (格式 YYYY-MM)
- * @param startMonth 起始月份 (可選，格式 YYYY-MM)
- * @param endMonth 結束月份 (可選，格式 YYYY-MM)
- * @returns 篩選後之月份陣列
- */
 export function filterMonthsByCustomRange(
   months: string[],
   startMonth?: string,
@@ -672,12 +521,10 @@ export function filterMonthsByCustomRange(
   let start = (startMonth ?? '').trim();
   let end = (endMonth ?? '').trim();
 
-  // 若兩者皆未指定或為空字串，回傳原陣列
   if (!start && !end) {
     return [...months];
   }
 
-  // 起訖顛倒自動安全調換
   if (start && end && start > end) {
     const temp = start;
     start = end;
@@ -691,14 +538,6 @@ export function filterMonthsByCustomRange(
   });
 }
 
-/**
- * 依起訖月份展開連續月份陣列 (格式 YYYY-MM)
- * 若起訖顛倒會自動對調；若格式無效則回傳空陣列
- *
- * @param startMonth 起始月份 (YYYY-MM)
- * @param endMonth 結束月份 (YYYY-MM)
- * @returns 升冪排列之連續月份字串陣列
- */
 export function expandMonthRange(startMonth: string, endMonth: string): string[] {
   let start = parseValidYearMonth(startMonth);
   let end = parseValidYearMonth(endMonth);
@@ -718,7 +557,7 @@ export function expandMonthRange(startMonth: string, endMonth: string): string[]
   const result: string[] = [];
   let y = startYear;
   let m = startMon;
-  const maxMonths = 1200; // 安全上限：100 年
+  const maxMonths = 1200;
 
   while ((y < endYear || (y === endYear && m <= endMon)) && result.length < maxMonths) {
     result.push(`${y}-${String(m).padStart(2, '0')}`);

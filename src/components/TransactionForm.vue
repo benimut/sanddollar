@@ -1,13 +1,4 @@
 <script setup lang="ts">
-/**
- * @file TransactionForm.vue
- * @description 記帳主表單外層 Shell 容器元件
- *
- * 核心架構職責：
- * 1. 模式切換管理：提供「支出 (Expense)」、「收入 (Income)」與「回饋 (Reward)」頂層頁籤切換 (#tab-expense, #tab-income, #tab-reward)。
- * 2. 模組化容器解耦：依據當前選取模式，動態切換渲染 ExpenseForm.vue、IncomeForm.vue 或 RewardForm.vue 子表單。
- * 3. 跨表單通知中心：監聽子表單觸發之 saved 事件，管理成功提示訊息 (globalSuccessMessage) 與自動計時淡出。
- */
 
 import { ref, onUnmounted, watch } from 'vue';
 import ExpenseForm from './ExpenseForm.vue';
@@ -24,7 +15,6 @@ const emit = defineEmits<{
   (e: 'cancel'): void;
 }>();
 
-/** 當前表單模式：'expense' 支出、'income' 收入、'reward' 回饋 */
 const mode = ref<'expense' | 'income' | 'reward'>('expense');
 
 watch(
@@ -37,17 +27,10 @@ watch(
   { immediate: true }
 );
 
-/** 頂層全域成功通知提示字串（留空表示無通知） */
 const globalSuccessMessage = ref('');
 
-/** 定時器句柄，用於防抖重置與生命週期清理 */
 let successTimer: ReturnType<typeof setTimeout> | null = null;
 
-/**
- * 統籌顯示成功通知訊息，3 秒後自動隱藏；若連續觸發則重置計時
- *
- * @param msg - 欲呈現之成功提示字串
- */
 function showSuccessNotice(msg: string): void {
   globalSuccessMessage.value = msg;
   if (successTimer) {
@@ -59,9 +42,6 @@ function showSuccessNotice(msg: string): void {
   }, 3000);
 }
 
-/**
- * 統一處理各類型交易儲存完成事件 (handleSaved)
- */
 function handleSaved(type: 'expense', record: ExpenseRecord): void;
 function handleSaved(type: 'income', record: IncomeRecord): void;
 function handleSaved(type: 'reward', record: MonthlyReward): void;
@@ -74,7 +54,6 @@ function handleSaved(
   emit('saved', { type, data: record } as TransactionEditTarget);
 }
 
-// 元件卸載時清除未完成之定時器，杜絕記憶體洩漏
 onUnmounted(() => {
   if (successTimer) {
     clearTimeout(successTimer);

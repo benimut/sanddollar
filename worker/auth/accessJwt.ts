@@ -1,13 +1,3 @@
-/**
- * @file worker/auth/accessJwt.ts
- * @description Cloudflare Access JWT 縱深防禦驗證模組
- *
- * 職責：
- * 1. 於 Worker `/api/*` 入口執行應用程式層級之 Cloudflare Access JWT（`Cf-Access-Jwt-Assertion`）Fail-Closed 驗證。
- * 2. 提供 `normalizeTeamDomain` 與 `resolveConfiguredTeamDomain` 嚴格檢核與正規化 `https://<team>.cloudflareaccess.com` 網域格式。
- * 3. 要求完整設定 `CF_ACCESS_AUD`（支援逗號分隔多組 AUD）與 `CF_ACCESS_TEAM_DOMAIN` 後，執行完整 RS256 JWKS 驗簽、`iss`、`aud`、`exp`／`nbf` 驗證。
- * 4. 維護記憶體內 JWKS 公鑰快取，遇未知 `kid` 時自動刷新一次並支援測試清除快取。
- */
 
 /** Cloudflare Access JWT 驗證所需環境設定 */
 export interface AccessJwtEnv {
@@ -15,15 +5,11 @@ export interface AccessJwtEnv {
   CF_ACCESS_AUD?: string;
   /** Cloudflare Access Team Domain（雲端環境必填；強制要求 JWT `iss` 與之一致） */
   CF_ACCESS_TEAM_DOMAIN?: string;
-  /** 是否於本機開發 Host（localhost / 127.0.0.1 / [::1]）強制啟用 JWT 驗證 */
   ENFORCE_ACCESS_JWT?: string;
 }
 
-/** 外部依賴注入介面（主要用於單元測試模擬 fetch 與目前時間） */
 export interface AccessJwtDeps {
-  /** 自訂 fetch 實作（預設使用全域 fetch） */
   fetcher?: typeof fetch;
-  /** 取得目前 Unix 時間戳記（秒）的函式 */
   nowSeconds?: () => number;
 }
 
@@ -32,7 +18,6 @@ export type AccessVerifyResult =
   | { ok: true; teamDomain?: string }
   | { ok: false; status: 401 | 503; error: string };
 
-/** 解析後之 JWT Header 與 Payload 結構 */
 interface DecodedJwt {
   header: Record<string, unknown>;
   payload: Record<string, unknown>;
@@ -53,19 +38,15 @@ interface JwksCacheEntry {
   fetchedAtSeconds: number;
 }
 
-/** 本機開發允許略過 Access JWT 之 Hostname 集合 */
 const LOCAL_DEV_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
 /** 合法 Cloudflare Access Team Domain 正規表示式 */
 const TEAM_DOMAIN_REGEX = /^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/;
 
-/** 不含協定前綴之 Team Domain 格式正規表示式（供 env.CF_ACCESS_TEAM_DOMAIN 前處理） */
 const BARE_TEAM_DOMAIN_REGEX = /^[a-z0-9-]+\.cloudflareaccess\.com$/i;
 
-/** Base64URL 合法字元正規表示式 */
 const BASE64URL_REGEX = /^[A-Za-z0-9_-]+$/;
 
-/** `nbf` 允許之時鐘偏移容忍秒數 */
 const CLOCK_SKEW_SECONDS = 60;
 
 /** JWKS 記憶體快取有效期間（秒） */
@@ -113,10 +94,6 @@ export function resolveConfiguredTeamDomain(env: AccessJwtEnv): string | null {
   return normalizeConfiguredTeamDomain(env.CF_ACCESS_TEAM_DOMAIN);
 }
 
-/**
- * 解析逗號分隔的 `CF_ACCESS_AUD` 設定，逐項去除空白並過濾空字串
- * 支援同時設定正式環境與 Preview 環境多組 Application AUD。
- */
 function parseConfiguredAudList(rawAud: unknown): string[] {
   if (typeof rawAud !== 'string') {
     return [];
@@ -127,9 +104,6 @@ function parseConfiguredAudList(rawAud: unknown): string[] {
     .filter((entry) => entry.length > 0);
 }
 
-/**
- * 判斷請求目標 Hostname 是否屬於本機開發環境
- */
 function isLocalDevelopmentRequest(request: Request): boolean {
   try {
     const hostname = new URL(request.url).hostname.toLowerCase();
@@ -139,9 +113,6 @@ function isLocalDevelopmentRequest(request: Request): boolean {
   }
 }
 
-/**
- * 將無填充 Base64URL 字串解碼為位元組陣列，格式錯誤時回傳 `null`
- */
 function decodeBase64UrlToBytes(segment: string): Uint8Array<ArrayBuffer> | null {
   if (!segment || !BASE64URL_REGEX.test(segment) || segment.length % 4 === 1) {
     return null;
@@ -162,9 +133,6 @@ function decodeBase64UrlToBytes(segment: string): Uint8Array<ArrayBuffer> | null
   }
 }
 
-/**
- * 將 Base64URL 區段解碼為 UTF-8 JSON 物件，若非純物件或解析失敗則回傳 `null`
- */
 function decodeBase64UrlJsonObject(segment: string): Record<string, unknown> | null {
   const bytes = decodeBase64UrlToBytes(segment);
   if (!bytes) return null;
@@ -181,9 +149,6 @@ function decodeBase64UrlJsonObject(segment: string): Record<string, unknown> | n
   }
 }
 
-/**
- * 解析三段式 JWT 字串並驗證各區段格式
- */
 function parseJwtToken(rawToken: string): DecodedJwt | null {
   const segments = rawToken.split('.');
   if (segments.length !== 3) return null;
@@ -207,10 +172,6 @@ function parseJwtToken(rawToken: string): DecodedJwt | null {
   };
 }
 
-/**
- * 自 HTTP 請求之 `Cf-Access-Jwt-Assertion` 標頭安全萃取並驗證正規化後之 Team Domain
- * 僅於登出導向等情境使用，不依賴未驗簽聲明作為授權依據。
- */
 export function extractAccessTeamDomainFromRequest(request: Request): string | null {
   const rawToken = request.headers.get('cf-access-jwt-assertion')?.trim() ?? '';
   if (!rawToken) return null;
@@ -222,9 +183,6 @@ export function extractAccessTeamDomainFromRequest(request: Request): string | n
   return typeof iss === 'string' ? normalizeTeamDomain(iss) : null;
 }
 
-/**
- * 檢查 JWT `aud` 宣告是否包含任一預期之 Access Application AUD
- */
 function hasMatchingAudience(audClaim: unknown, expectedAudList: readonly string[]): boolean {
   if (typeof audClaim === 'string') {
     return expectedAudList.includes(audClaim);
@@ -235,9 +193,6 @@ function hasMatchingAudience(audClaim: unknown, expectedAudList: readonly string
   return false;
 }
 
-/**
- * 判斷 JWK 是否為可用於 RS256 簽章驗證之 RSA 公鑰
- */
 function isUsableRsaVerifyJwk(jwk: unknown): jwk is AccessJwk {
   if (!jwk || typeof jwk !== 'object' || Array.isArray(jwk)) return false;
   const candidate = jwk as Partial<AccessJwk> & { kty?: unknown };
@@ -287,9 +242,6 @@ async function fetchAndCacheJwks(
   return keys;
 }
 
-/**
- * 依 `kid` 篩選候選 RSA 公鑰列表
- */
 function selectCandidateJwks(keys: AccessJwk[], kid: string | undefined): AccessJwk[] {
   if (kid) {
     return keys.filter((key) => key.kid === kid);
@@ -297,9 +249,6 @@ function selectCandidateJwks(keys: AccessJwk[], kid: string | undefined): Access
   return keys;
 }
 
-/**
- * 使用指定 JWK 清單驗證 RS256 JWT 簽章
- */
 async function verifySignatureWithKeys(
   keys: AccessJwk[],
   signingInputBytes: Uint8Array<ArrayBuffer>,
@@ -360,7 +309,6 @@ async function verifyRs256JwtSignature(
 
   let candidates = selectCandidateJwks(keys, kid);
 
-  // 若使用快取卻查無對應 kid，強制向 certs 端點刷新一次以支援金鑰輪替
   if (candidates.length === 0 && !fetchedInThisCall) {
     const refreshedKeys = await fetchAndCacheJwks(teamDomain, fetcher, nowSeconds);
     fetchedInThisCall = true;
@@ -377,7 +325,6 @@ async function verifyRs256JwtSignature(
     if (verified) return true;
   }
 
-  // 若無 kid 標記且快取公鑰皆未通過，亦允許刷新快取重試一次
   if (!kid && !fetchedInThisCall) {
     const refreshedKeys = await fetchAndCacheJwks(teamDomain, fetcher, nowSeconds);
     if (!refreshedKeys) return false;
@@ -390,16 +337,10 @@ async function verifyRs256JwtSignature(
   return false;
 }
 
-/**
- * 建構標準 401 驗證失敗結果
- */
 function unauthorized(error: string): AccessVerifyResult {
   return { ok: false, status: 401, error };
 }
 
-/**
- * 建構標準 503 伺服器設定不完整結果（Fail-Closed）
- */
 function serviceUnavailable(error: string): AccessVerifyResult {
   return { ok: false, status: 503, error };
 }

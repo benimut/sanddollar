@@ -1,17 +1,5 @@
 <script setup lang="ts">
 /// <reference types="vite/client" />
-/**
- * @file BugReportModal.vue
- * @description 設定頁錯誤回報彈出表單元件（基於原生 <dialog> 實作）
- *
- * 核心業務職責：
- * 1. 採用瀏覽器原生 <dialog>（showModal）提供頂層顯示、背景 inert、焦點管理與 Esc 關閉。
- * 2. 提供純文字問題回報表單（問題類型、問題標題、詳細說明與重現步驟）。
- * 3. 採用互動後驗證策略（blur 與 submit 檢核、input 即時清錯）並同步維護 ARIA 無障礙狀態。
- * 4. 預設勾選（可取消）收集非隱私環境診斷資訊（含版本、UA、螢幕尺寸、PWA 模式與 AI 設定，不含記帳資料）。
- * 5. 若送出當下遭遇 Cloudflare Access 過期，將草稿暫存至 sessionStorage 並提供一鍵認證導回與還原。
- * 6. 回報成功後僅顯示成功訊息與追蹤編號（如 #12），不顯示外部 GitHub 連結。
- */
 
 import { ref, computed, watch, onMounted, nextTick } from 'vue';
 import { loadAiInvoiceSettings } from '@/utils/aiInvoiceSettings';
@@ -21,10 +9,8 @@ import {
   CLOUDFLARE_NETWORK_ERROR_MESSAGE,
 } from '@/utils/cloudflareApi';
 
-/** 支援之錯誤回報問題類型 */
 export type BugReportCategory = 'bug' | 'ui' | 'ai-invoice' | 'enhancement' | 'other';
 
-/** 診斷資訊資料結構（嚴格限制不含任何記帳資料） */
 interface BugDiagnosticsPayload {
   appVersion: string;
   reportedAt: string;
@@ -36,7 +22,6 @@ interface BugDiagnosticsPayload {
   aiSettings: string;
 }
 
-/** 暫存於 sessionStorage 的表單草稿結構 */
 interface BugReportDraft {
   category: BugReportCategory;
   title: string;
@@ -48,7 +33,6 @@ const BUG_REPORT_DRAFT_STORAGE_KEY = 'sanddollar_bug_report_draft';
 const MAX_TITLE_LENGTH = 120;
 const MAX_DESCRIPTION_LENGTH = 4000;
 
-/** 問題類型選項定義 */
 const CATEGORY_OPTIONS: ReadonlyArray<{
   value: BugReportCategory;
   label: string;
@@ -74,7 +58,6 @@ const dialogRef = ref<HTMLDialogElement | null>(null);
 const titleInputRef = ref<HTMLInputElement | null>(null);
 const descriptionInputRef = ref<HTMLTextAreaElement | null>(null);
 
-// 表單欄位狀態
 const category = ref<BugReportCategory>('bug');
 const title = ref('');
 const description = ref('');
@@ -86,13 +69,11 @@ const titleShowError = ref(false);
 const descriptionEdited = ref(false);
 const descriptionShowError = ref(false);
 
-// 送出與結果狀態
 const isSubmitting = ref(false);
 const submitErrorMessage = ref('');
 const isAuthExpired = ref(false);
 const submittedIssueNumber = ref<number | null>(null);
 
-/** 標題欄位錯誤訊息 */
 const titleErrorMessage = computed(() => {
   if (!titleShowError.value) return '';
   if (!title.value.trim()) {
@@ -101,7 +82,6 @@ const titleErrorMessage = computed(() => {
   return '';
 });
 
-/** 詳細說明欄位錯誤訊息 */
 const descriptionErrorMessage = computed(() => {
   if (!descriptionShowError.value) return '';
   if (!description.value.trim()) {
@@ -110,14 +90,12 @@ const descriptionErrorMessage = computed(() => {
   return '';
 });
 
-/** 動態計算標題之 aria-describedby（僅在顯示錯誤時才串接錯誤訊息 ID） */
 const titleDescribedBy = computed(() =>
   titleErrorMessage.value
     ? 'bug-report-title-hint bug-report-title-error'
     : 'bug-report-title-hint'
 );
 
-/** 動態計算詳細說明之 aria-describedby */
 const descriptionDescribedBy = computed(() =>
   descriptionErrorMessage.value
     ? 'bug-report-description-hint bug-report-description-error'
@@ -150,9 +128,6 @@ function formatLocalTimestamp(date: Date): string {
   return `${y}-${m}-${d} ${hh}:${mm}:${ss} (${tzLabel})`;
 }
 
-/**
- * 將瀏覽器原始 User-Agent 與 userAgentData 解析為精簡可讀摘要（例如：Android (Mobile) · Chrome 157）
- */
 function buildBrowserSummary(ua: string): string {
   if (!ua || ua === 'unknown') return '未知裝置與瀏覽器';
 
@@ -168,7 +143,6 @@ function buildBrowserSummary(ua: string): string {
         ).userAgentData
       : undefined;
 
-  // 1. 辨識作業系統與裝置形態
   const platformRaw = typeof uaData?.platform === 'string' ? uaData.platform.trim() : '';
   let os = '';
   if (/android/i.test(platformRaw) || /Android/i.test(ua)) {
@@ -217,9 +191,6 @@ function buildBrowserSummary(ua: string): string {
   return `${os} (${formFactor}) · ${browserLabel}`;
 }
 
-/**
- * 產生當下最新之環境診斷資訊（送出時呼叫以確保時間與設定皆為最新狀態，絕不存取記帳資料）
- */
 function buildDiagnosticsPayload(): BugDiagnosticsPayload {
   const ai = loadAiInvoiceSettings();
   const appVersion =
@@ -263,16 +234,12 @@ function buildDiagnosticsPayload(): BugDiagnosticsPayload {
   };
 }
 
-/** 供表單預覽區顯示的診斷資訊快照（隨彈窗開啟時刷新） */
 const diagnosticsPreviewTick = ref(0);
 const diagnosticsSnapshot = computed<BugDiagnosticsPayload>(() => {
   void diagnosticsPreviewTick.value;
   return buildDiagnosticsPayload();
 });
 
-/**
- * 讀取並套用暫存於 sessionStorage 的回報草稿（若存在）
- */
 function restoreDraftFromStorage() {
   if (typeof window === 'undefined' || !window.sessionStorage) return;
   try {
@@ -303,9 +270,6 @@ function restoreDraftFromStorage() {
   }
 }
 
-/**
- * 將目前未送出的表單草稿暫存至 sessionStorage（用於認證過期跳轉返回後還原）
- */
 function saveDraftToStorage() {
   if (typeof window === 'undefined' || !window.sessionStorage) return;
   const draft: BugReportDraft = {
@@ -321,9 +285,6 @@ function saveDraftToStorage() {
   }
 }
 
-/**
- * 清除暫存草稿
- */
 function clearDraftStorage() {
   if (typeof window === 'undefined' || !window.sessionStorage) return;
   try {
@@ -333,9 +294,6 @@ function clearDraftStorage() {
   }
 }
 
-/**
- * 重設表單與錯誤狀態，並嘗試還原認證跳轉前暫存的草稿
- */
 function resetModalStateForOpen() {
   category.value = 'bug';
   title.value = '';
@@ -354,9 +312,6 @@ function resetModalStateForOpen() {
   restoreDraftFromStorage();
 }
 
-/**
- * 開啟原生 <dialog> 視窗（兼容測試環境無 showModal 的情況）
- */
 function openNativeDialog() {
   const el = dialogRef.value;
   if (!el) return;
@@ -376,9 +331,6 @@ function openNativeDialog() {
   });
 }
 
-/**
- * 關閉原生 <dialog> 視窗
- */
 function closeNativeDialog() {
   const el = dialogRef.value;
   if (!el) {
@@ -397,9 +349,6 @@ function closeNativeDialog() {
   emit('close');
 }
 
-/**
- * 監聽原生 dialog close 事件，清除 returnValue 並同步通知父層關閉狀態
- */
 function handleDialogClose() {
   const el = dialogRef.value;
   if (el) {
@@ -408,24 +357,17 @@ function handleDialogClose() {
   emit('close');
 }
 
-/**
- * 攔截 Esc 關閉請求：送出進行中不允許關閉以免遺失狀態
- */
 function handleDialogCancel(event: Event) {
   if (isSubmitting.value) {
     event.preventDefault();
   }
 }
 
-/**
- * 處理點擊關閉或取消按鈕
- */
 function handleRequestClose() {
   if (isSubmitting.value) return;
   closeNativeDialog();
 }
 
-/** 標題輸入事件：標記已編輯，若已有合法值即即時清除錯誤 */
 function handleTitleInput() {
   titleEdited.value = true;
   titleInputRef.value?.setCustomValidity('');
@@ -434,7 +376,6 @@ function handleTitleInput() {
   }
 }
 
-/** 標題離開焦點事件：僅在使用者實際編輯後才檢核 */
 function handleTitleBlur() {
   if (!titleEdited.value) return;
   const isValid = title.value.trim().length > 0;
@@ -442,7 +383,6 @@ function handleTitleBlur() {
   titleInputRef.value?.setCustomValidity(isValid ? '' : '請輸入問題標題');
 }
 
-/** 詳細說明輸入事件：標記已編輯，若已有合法值即即時清除錯誤 */
 function handleDescriptionInput() {
   descriptionEdited.value = true;
   descriptionInputRef.value?.setCustomValidity('');
@@ -451,7 +391,6 @@ function handleDescriptionInput() {
   }
 }
 
-/** 詳細說明離開焦點事件：僅在使用者實際編輯後才檢核 */
 function handleDescriptionBlur() {
   if (!descriptionEdited.value) return;
   const isValid = description.value.trim().length > 0;
@@ -471,9 +410,6 @@ function handleReauthenticate() {
   window.location.assign(`/api/auth?returnTo=${encodeURIComponent(returnTo)}`);
 }
 
-/**
- * 驗證表單並送出至後端 POST /api/report-bug
- */
 async function handleSubmit() {
   if (isSubmitting.value) return;
 
@@ -511,7 +447,6 @@ async function handleSubmit() {
       category: category.value,
       title: title.value.trim(),
       description: description.value.trim(),
-      // 於送出當下即時組裝診斷資訊，確保回報時間精準對應點擊送出的本地時刻
       diagnostics: includeDiagnostics.value ? buildDiagnosticsPayload() : null,
     };
 
