@@ -43,6 +43,34 @@ export default [
     },
   },
   {
+    files: ['src/**/*.{ts,mts,vue}'],
+    ignores: ['src/storage/browserStorage.ts'],
+    rules: {
+      'no-restricted-globals': [
+        'error',
+        {
+          name: 'localStorage',
+          message: '請透過 @/storage/browserStorage 單一擁有者讀寫 localStorage。',
+        },
+        {
+          name: 'sessionStorage',
+          message: '請透過 @/storage/browserStorage 單一擁有者讀寫 sessionStorage。',
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "MemberExpression[property.name='localStorage']",
+          message: '請透過 @/storage/browserStorage 單一擁有者讀寫 localStorage。',
+        },
+        {
+          selector: "MemberExpression[property.name='sessionStorage']",
+          message: '請透過 @/storage/browserStorage 單一擁有者讀寫 sessionStorage。',
+        },
+      ],
+    },
+  },
+  {
     files: ['worker/**/*.ts'],
     languageOptions: {
       globals: {

@@ -7,6 +7,7 @@
 
 import Dexie, { type Table } from 'dexie';
 import { naturalCompare } from '@/utils/sort';
+import { removeLocalStorage } from '@/storage/browserStorage';
 import type {
   InvestmentAccount,
   InvestmentEvent,
@@ -72,43 +73,6 @@ export class InvestmentDatabase extends Dexie {
       syncMetadata: 'key',
       symbols: '++id, &symbol, updatedAt',
     });
-
-    this.setupAutoIncrementReset(this.accounts);
-    this.setupAutoIncrementReset(this.events);
-    this.setupAutoIncrementReset(this.priceSnapshots);
-    this.setupAutoIncrementReset(this.fxSnapshots);
-    this.setupAutoIncrementReset(this.symbols);
-  }
-
-  /**
-   * 封裝 table.clear 方法，在清空資料時重設假資料庫之 autoIncrement 計數器，確保測試隔離性
-   *
-   * @param table - 目標 Dexie 資料表實例
-   */
-  private setupAutoIncrementReset(table: Table): void {
-    if (!table) return;
-    const origClear = table.clear.bind(table);
-    (table as unknown as { clear: () => Promise<void> }).clear = async () => {
-      const res = await origClear();
-      try {
-        const backend = (
-          this as unknown as {
-            backendDB?: () => {
-              _rawDatabase?: {
-                rawObjectStores?: Map<string, { keyGenerator?: { num: number } }>;
-              };
-            };
-          }
-        ).backendDB?.();
-        const rawStore = backend?._rawDatabase?.rawObjectStores?.get(table.name);
-        if (rawStore?.keyGenerator) {
-          rawStore.keyGenerator.num = 0;
-        }
-      } catch {
-        // 在正式瀏覽器環境或不支援底層存取時安全忽略
-      }
-      return res;
-    };
   }
 }
 
@@ -825,17 +789,7 @@ export async function clearAllInvestmentData(
   });
 
   if (dbInstance === investmentDb) {
-    try {
-      const storage =
-        typeof localStorage !== 'undefined'
-          ? localStorage
-          : typeof window !== 'undefined'
-            ? window.localStorage
-            : undefined;
-      storage?.removeItem('sanddollar_inv_preferred_symbols');
-      storage?.removeItem('sanddollar_inv_pnl_scheme');
-    } catch {
-      /* 略過受限環境例外 */
-    }
+    removeLocalStorage('sanddollar_inv_preferred_symbols');
+    removeLocalStorage('sanddollar_inv_pnl_scheme');
   }
 }

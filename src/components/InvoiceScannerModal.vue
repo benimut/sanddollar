@@ -26,6 +26,7 @@ import {
   isBrowserOffline,
   CLOUDFLARE_NETWORK_ERROR_MESSAGE,
 } from '@/utils/cloudflareApi';
+import { readLocalStorage, writeLocalStorage } from '@/storage/browserStorage';
 import ReceiptCropper, { type CroppedImagePayload } from './ReceiptCropper.vue';
 
 /** 擴充 MediaTrackCapabilities（涵蓋行動瀏覽器對焦能力屬性） */
@@ -254,11 +255,7 @@ const triedNonAfDeviceIds = new Set<string>();
  * 安全讀取曾成功掃出發票的記憶鏡頭 deviceId
  */
 function readVerifiedCameraId(): string {
-  try {
-    return window.localStorage.getItem(VERIFIED_CAMERA_STORAGE_KEY) || '';
-  } catch {
-    return '';
-  }
+  return readLocalStorage(VERIFIED_CAMERA_STORAGE_KEY) || '';
 }
 
 /**
@@ -266,11 +263,7 @@ function readVerifiedCameraId(): string {
  */
 function saveVerifiedCameraId(deviceId: string) {
   if (!deviceId) return;
-  try {
-    window.localStorage.setItem(VERIFIED_CAMERA_STORAGE_KEY, deviceId);
-  } catch {
-    // 無痕模式或儲存受限時安全略過
-  }
+  writeLocalStorage(VERIFIED_CAMERA_STORAGE_KEY, deviceId);
 }
 
 /**

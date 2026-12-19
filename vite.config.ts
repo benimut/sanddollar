@@ -109,6 +109,7 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'happy-dom',
+    setupFiles: ['tests/unit/helpers/resetDb.ts'],
     include: ['tests/unit/**/*.{test,spec}.ts'],
     fileParallelism: false,
   }

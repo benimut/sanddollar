@@ -20,6 +20,11 @@ import {
   isBrowserOffline,
   CLOUDFLARE_NETWORK_ERROR_MESSAGE,
 } from '@/utils/cloudflareApi';
+import {
+  readSessionStorage,
+  writeSessionStorage,
+  removeSessionStorage,
+} from '@/storage/browserStorage';
 
 /** 支援之錯誤回報問題類型 */
 export type BugReportCategory = 'bug' | 'ui' | 'ai-invoice' | 'enhancement' | 'other';
@@ -264,9 +269,8 @@ const diagnosticsSnapshot = computed<BugDiagnosticsPayload>(() => {
  * 讀取並套用暫存於 sessionStorage 的回報草稿（若存在）
  */
 function restoreDraftFromStorage() {
-  if (typeof window === 'undefined' || !window.sessionStorage) return;
   try {
-    const raw = window.sessionStorage.getItem(BUG_REPORT_DRAFT_STORAGE_KEY);
+    const raw = readSessionStorage(BUG_REPORT_DRAFT_STORAGE_KEY);
     if (!raw) return;
     const parsed = JSON.parse(raw) as Partial<BugReportDraft>;
     const validCategories = new Set<BugReportCategory>([
@@ -297,30 +301,20 @@ function restoreDraftFromStorage() {
  * 將目前未送出的表單草稿暫存至 sessionStorage（用於認證過期跳轉返回後還原）
  */
 function saveDraftToStorage() {
-  if (typeof window === 'undefined' || !window.sessionStorage) return;
   const draft: BugReportDraft = {
     category: category.value,
     title: title.value,
     description: description.value,
     includeDiagnostics: includeDiagnostics.value,
   };
-  try {
-    window.sessionStorage.setItem(BUG_REPORT_DRAFT_STORAGE_KEY, JSON.stringify(draft));
-  } catch {
-    // 無痕模式或儲存受限時安全略過
-  }
+  writeSessionStorage(BUG_REPORT_DRAFT_STORAGE_KEY, JSON.stringify(draft));
 }
 
 /**
  * 清除暫存草稿
  */
 function clearDraftStorage() {
-  if (typeof window === 'undefined' || !window.sessionStorage) return;
-  try {
-    window.sessionStorage.removeItem(BUG_REPORT_DRAFT_STORAGE_KEY);
-  } catch {
-    // 安全略過
-  }
+  removeSessionStorage(BUG_REPORT_DRAFT_STORAGE_KEY);
 }
 
 /**
