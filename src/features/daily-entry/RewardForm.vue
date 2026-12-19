@@ -7,7 +7,7 @@ import {
   addRewardSource,
   getDistinctRewardSources,
   getPreferredRewardSource,
-} from '@/db';
+} from './owner';
 import { getCurrentMonthString } from '@/utils/date';
 import type { MonthlyReward } from '@/types';
 

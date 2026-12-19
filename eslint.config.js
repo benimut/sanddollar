@@ -68,6 +68,43 @@ export default [
           message: '請透過 @/storage/browserStorage 單一擁有者讀寫 sessionStorage。',
         },
       ],
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@/features/*/*', '@/features/*/**'],
+              message: '跨功能聚落僅允許透過公開契約 @/features/<capability>（index.ts）匯入。',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['src/features/**/*.vue'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: '@/db',
+              message: 'Vue 元件禁止直接匯入 @/db，請改經由同聚落 ./owner.ts 存取。',
+            },
+            {
+              name: '@/db/investmentDb',
+              message: 'Vue 元件禁止直接匯入 @/db/investmentDb，請改經由同聚落 ./owner.ts 存取。',
+            },
+          ],
+          patterns: [
+            {
+              group: ['@/features/*/*', '@/features/*/**'],
+              message: '跨功能聚落僅允許透過公開契約 @/features/<capability>（index.ts）匯入。',
+            },
+          ],
+        },
+      ],
     },
   },
   {

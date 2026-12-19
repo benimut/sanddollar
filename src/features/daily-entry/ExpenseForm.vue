@@ -13,15 +13,15 @@ import {
   getPreferredMerchants,
   addMerchant,
   DEFAULT_PAYMENT_METHODS,
-} from '@/db';
+} from './owner';
 import { useCategories } from '@/composables/useCategories';
 import { getTodayDateString } from '@/utils/date';
 import { calculateForeignExpenseWithCustomFee } from '@/utils/currency';
 import { sortStringsNaturally } from '@/utils/sort';
 import type { ExpenseItem, ExpenseRecord } from '@/types';
 import type { ParsedInvoiceResult } from '@/utils/invoiceParser';
-import InvoiceScannerModal from './InvoiceScannerModal.vue';
-import SelectModal, { type SelectItem } from './SelectModal.vue';
+import { InvoiceScannerModal } from '@/features/invoice-scanner';
+import SelectModal, { type SelectItem } from '@/shared/ui/SelectModal.vue';
 
 const props = defineProps<{
   editData?: ExpenseRecord | null;
@@ -143,7 +143,6 @@ function errorBorderClass(field: string): string {
 }
 
 const foreignExpenseCurrency = ref('USD');
-const foreignExpenseAmount = ref<number | ''>('');
 const netTwdAmount = ref<number | ''>('');
 const feeAmountInput = ref<number | ''>('');
 
@@ -284,12 +283,11 @@ const discountsTotal = computed(() => {
   return discounts.value.reduce((sum, disc) => sum + (Number(disc.amount) || 0), 0);
 });
 
-// 海外支出模式下外幣金額唯讀，無條件自動同步為商品明細扣除折扣後的金額
-watch([isForeignExpense, itemsSubtotal, discountsTotal], () => {
-  if (isForeignExpense.value) {
-    const calc = itemsSubtotal.value - discountsTotal.value;
-    foreignExpenseAmount.value = calc >= 0 ? calc : 0;
-  }
+// 海外支出模式下外幣金額唯讀，自動推導為商品明細扣除折扣後的金額
+const foreignExpenseAmount = computed<number>(() => {
+  if (!isForeignExpense.value) return 0;
+  const calc = itemsSubtotal.value - discountsTotal.value;
+  return calc >= 0 ? calc : 0;
 });
 
 const isListsLoaded = ref(false);
@@ -334,7 +332,6 @@ watch(
       expenseNote.value = data.note || '';
       isForeignExpense.value = !!data.isForeign;
       foreignExpenseCurrency.value = data.currency || 'USD';
-      foreignExpenseAmount.value = data.foreignAmount ?? '';
       netTwdAmount.value = data.netTwdAmount ?? (data.totalAmount ? data.totalAmount - (data.fee || 0) : '');
       feeAmountInput.value = data.fee ?? '';
 
@@ -739,7 +736,6 @@ function resetForm() {
   discounts.value = [];
   isForeignExpense.value = false;
   foreignExpenseCurrency.value = 'USD';
-  foreignExpenseAmount.value = '';
   netTwdAmount.value = '';
   feeAmountInput.value = '';
   invoiceNumber.value = '';
@@ -1378,7 +1374,7 @@ async function handleSaveExpense() {
           <label for="foreign-expense-amount" class="block text-xs font-medium text-slate-600 mb-1">外幣金額</label>
           <input
             id="foreign-expense-amount"
-            v-model.number="foreignExpenseAmount"
+            :value="foreignExpenseAmount"
             type="number"
             step="any"
             readonly

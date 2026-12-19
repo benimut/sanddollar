@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createApp } from 'vue';
-import ReportView from '@/components/ReportView.vue';
+import { ReportView } from '@/features/daily-report';
 import {
   calculateFinancialSummary,
   calculateSummaryPercentages,

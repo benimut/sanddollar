@@ -12,7 +12,7 @@ import {
   Filler,
 } from 'chart.js';
 import { ChevronDown, Store, Package } from 'lucide-vue-next';
-import SelectModal, { type SelectItem } from './SelectModal.vue';
+import SelectModal, { type SelectItem } from '@/shared/ui/SelectModal.vue';
 import {
   extractMerchantsWithProducts,
   extractProductsByMerchant,

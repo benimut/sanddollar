@@ -1,10 +1,7 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createApp, nextTick } from 'vue';
-import TransactionForm from '@/components/TransactionForm.vue';
-import ExpenseForm from '@/components/ExpenseForm.vue';
-import IncomeForm from '@/components/IncomeForm.vue';
-import RewardForm from '@/components/RewardForm.vue';
+import { TransactionForm, ExpenseForm, IncomeForm, RewardForm } from '@/features/daily-entry';
 import * as dbModule from '@/db';
 
 vi.mock('@/db', async (importOriginal) => {
@@ -35,9 +32,9 @@ vi.mock('@/db', async (importOriginal) => {
 });
 
 // Mock 發票掃描彈窗，避免測試環境觸發相機與 DOM 複雜連動
-vi.mock('@/components/InvoiceScannerModal.vue', () => {
+vi.mock('@/features/invoice-scanner', () => {
   return {
-    default: {
+    InvoiceScannerModal: {
       name: 'InvoiceScannerModal',
       template: '<div id="mock-scanner-modal"><button id="mock-close-scanner" @click="$emit(\'close\')">關閉</button></div>',
       emits: ['close', 'parsed'],

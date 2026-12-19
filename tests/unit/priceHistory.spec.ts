@@ -8,7 +8,7 @@ import {
   buildProductPriceHistory,
   isRegularProductItem,
 } from '@/utils/priceHistory';
-import PriceHistoryModal from '@/components/PriceHistoryModal.vue';
+import { PriceHistoryModal } from '@/features/daily-ledger';
 
 const mockChartInstances: Array<{ config: any; destroy: ReturnType<typeof vi.fn> }> = [];
 

@@ -11,7 +11,7 @@ import {
   deleteExpense,
   deleteIncome,
   deleteReward,
-} from '@/db';
+} from './owner';
 import { shiftMonth, getCurrentMonthString } from '@/utils/date';
 import { sortStringsNaturally, compareByDateAndCreatedDesc } from '@/utils/sort';
 import type { ExpenseRecord, IncomeRecord, MonthlyReward, TransactionEditTarget } from '@/types';

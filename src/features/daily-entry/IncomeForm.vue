@@ -7,7 +7,7 @@ import {
   getDistinctIncomeSources,
   getPreferredIncomeSource,
   addIncomeSource,
-} from '@/db';
+} from './owner';
 import { useCategories } from '@/composables/useCategories';
 import { getTodayDateString } from '@/utils/date';
 import { calculateForeignIncome } from '@/utils/currency';

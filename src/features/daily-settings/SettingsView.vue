@@ -40,7 +40,7 @@ import {
   deleteMerchant,
   togglePreferredMerchant,
   clearAllDatabaseData,
-} from '@/db';
+} from './owner';
 import { exportBackupData, previewBackupImport, importBackupData } from '@/utils/backup';
 import { getTodayDateString } from '@/utils/date';
 import { sortByNameNaturally } from '@/utils/sort';
