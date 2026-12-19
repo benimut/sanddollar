@@ -156,17 +156,7 @@ function formatLocalTimestamp(date: Date): string {
 function buildBrowserSummary(ua: string): string {
   if (!ua || ua === 'unknown') return '未知裝置與瀏覽器';
 
-  const uaData =
-    typeof navigator !== 'undefined'
-      ? (
-          navigator as unknown as {
-            userAgentData?: {
-              platform?: string;
-              mobile?: boolean;
-            };
-          }
-        ).userAgentData
-      : undefined;
+  const uaData = typeof navigator !== 'undefined' ? navigator.userAgentData : undefined;
 
   // 1. 辨識作業系統與裝置形態
   const platformRaw = typeof uaData?.platform === 'string' ? uaData.platform.trim() : '';
@@ -242,7 +232,7 @@ function buildDiagnosticsPayload(): BugDiagnosticsPayload {
 
   let displayMode = 'browser';
   if (typeof window !== 'undefined') {
-    const navStandalone = (navigator as unknown as { standalone?: boolean }).standalone === true;
+    const navStandalone = navigator.standalone === true;
     const mediaStandalone =
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(display-mode: standalone)').matches;

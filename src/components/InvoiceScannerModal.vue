@@ -28,28 +28,6 @@ import {
 } from '@/utils/cloudflareApi';
 import ReceiptCropper, { type CroppedImagePayload } from './ReceiptCropper.vue';
 
-/** 瀏覽器原生 BarcodeDetector 單筆偵測結果介面 */
-interface DetectedBarcode {
-  rawValue?: string;
-  boundingBox?: {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-  };
-}
-
-/** 瀏覽器原生 BarcodeDetector 實例介面 */
-interface BarcodeDetectorInstance {
-  detect(source: ImageBitmapSource): Promise<DetectedBarcode[]>;
-}
-
-/** 瀏覽器原生 BarcodeDetector 建構子介面 */
-interface BarcodeDetectorConstructor {
-  new (options?: { formats?: string[] }): BarcodeDetectorInstance;
-  getSupportedFormats?: () => Promise<string[]>;
-}
-
 /** 擴充 MediaTrackCapabilities（涵蓋行動瀏覽器對焦能力屬性） */
 interface ExtendedTrackCapabilities extends MediaTrackCapabilities {
   focusMode?: string[];
@@ -299,9 +277,7 @@ function saveVerifiedCameraId(deviceId: string) {
  * 嘗試初始化瀏覽器原生 BarcodeDetector（僅偵測 qr_code 格式以提升速度與精準度）
  */
 async function initBarcodeDetector(): Promise<BarcodeDetectorInstance | null> {
-  const DetectorCtor = (
-    window as unknown as { BarcodeDetector?: BarcodeDetectorConstructor }
-  ).BarcodeDetector;
+  const DetectorCtor = window.BarcodeDetector;
   if (!DetectorCtor) {
     return null;
   }

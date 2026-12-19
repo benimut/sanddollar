@@ -8,7 +8,8 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "vue-tsc --noEmit && vite build",
+    "typecheck:worker": "tsc --noEmit -p tsconfig.worker.json",
+    "build": "vue-tsc --noEmit && npm run typecheck:worker && vite build",
     "lint": "eslint src worker tests",
     "preview": "vite preview",
     "test:unit": "vitest run",
