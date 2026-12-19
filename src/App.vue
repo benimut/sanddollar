@@ -1,17 +1,34 @@
 <script setup lang="ts">
 
-import { ref, onMounted } from 'vue';
-import { TransactionList } from '@/features/daily-ledger';
+import { ref, onMounted, defineAsyncComponent } from 'vue';
 import { TransactionForm } from '@/features/daily-entry';
-import { ReportView } from '@/features/daily-report';
-import { SettingsView } from '@/features/daily-settings';
-import { InvestmentHoldingsView } from '@/features/investment-holdings';
-import { InvestmentTransactionList } from '@/features/investment-ledger';
-import { InvestmentFormShell } from '@/features/investment-entry';
-import { InvestmentReportView } from '@/features/investment-report';
-import { InvestmentSettingsView } from '@/features/investment-settings';
 import { useInvestmentPreferences } from './investment/composables/useInvestmentPreferences';
 import { checkAndSyncMarketBackup } from './investment/utils/marketApi';
+
+const TransactionList = defineAsyncComponent(() =>
+  import('@/features/daily-ledger').then((m) => m.TransactionList)
+);
+const ReportView = defineAsyncComponent(() =>
+  import('@/features/daily-report').then((m) => m.ReportView)
+);
+const SettingsView = defineAsyncComponent(() =>
+  import('@/features/daily-settings').then((m) => m.SettingsView)
+);
+const InvestmentHoldingsView = defineAsyncComponent(() =>
+  import('@/features/investment-holdings').then((m) => m.InvestmentHoldingsView)
+);
+const InvestmentTransactionList = defineAsyncComponent(() =>
+  import('@/features/investment-ledger').then((m) => m.InvestmentTransactionList)
+);
+const InvestmentFormShell = defineAsyncComponent(() =>
+  import('@/features/investment-entry').then((m) => m.InvestmentFormShell)
+);
+const InvestmentReportView = defineAsyncComponent(() =>
+  import('@/features/investment-report').then((m) => m.InvestmentReportView)
+);
+const InvestmentSettingsView = defineAsyncComponent(() =>
+  import('@/features/investment-settings').then((m) => m.InvestmentSettingsView)
+);
 import type { TransactionEditTarget } from './types';
 import type {
   InvestmentEvent,
