@@ -1,9 +1,3 @@
-/**
- * @file sandDollarCsvPlugin.ts
- * @description Sand Dollar 標準投資 CSV 匯入外掛實作
- * 支援完整 22 欄位與精簡欄位標頭映射、民國／西元日期正規化與各類事件欄位驗證；
- * 嚴格阻擋不支援之現金減資（capital_reduction）與非台幣入金。
- */
 
 import type {
   CorporateActionKind,
@@ -28,7 +22,6 @@ import {
   parseImportNumber,
 } from '../utils';
 
-/** 標準 CSV 完整欄位清單 */
 export const STANDARD_CSV_HEADERS = [
   'date',
   'type',
@@ -63,7 +56,6 @@ export const STANDARD_CSV_HEADERS = [
 
 type StandardHeaderKey = (typeof STANDARD_CSV_HEADERS)[number];
 
-/** 支援之投資事件類型集合 */
 const VALID_EVENT_TYPES = new Set<InvestmentEventType>([
   'deposit',
   'withdraw',
@@ -75,7 +67,6 @@ const VALID_EVENT_TYPES = new Set<InvestmentEventType>([
   'sell',
 ]);
 
-/** 事件類型別名映射表（去空白並轉小寫後匹配） */
 const TYPE_ALIAS_MAP: Record<
   string,
   {
@@ -100,7 +91,6 @@ const TYPE_ALIAS_MAP: Record<
   存款息: { type: 'dividend', impliedIncomeCategory: 'interest' },
 };
 
-/** 交易種類別名映射表 */
 const TRADE_KIND_ALIAS_MAP: Record<string, InvestmentTradeKind> = {
   market: 'market',
   一般買入: 'market',
@@ -108,7 +98,6 @@ const TRADE_KIND_ALIAS_MAP: Record<string, InvestmentTradeKind> = {
   ipo申購: 'ipo',
 };
 
-/** 收益分類別名映射表 */
 const INCOME_CATEGORY_ALIAS_MAP: Record<string, InvestmentIncomeCategory> = {
   dividend: 'dividend',
   現金股利: 'dividend',
@@ -119,10 +108,8 @@ const INCOME_CATEGORY_ALIAS_MAP: Record<string, InvestmentIncomeCategory> = {
   存款息: 'interest',
 };
 
-/** 支援之公司行動種類集合（僅限 split 與 reverse_split） */
 const VALID_ACTION_KINDS = new Set<CorporateActionKind>(['split', 'reverse_split']);
 
-/** 標頭名稱別名映射（小寫或中文別名 -> 標準欄位鍵） */
 const HEADER_ALIAS_MAP: Record<string, StandardHeaderKey> = {
   date: 'date',
   日期: 'date',
@@ -196,7 +183,6 @@ const HEADER_ALIAS_MAP: Record<string, StandardHeaderKey> = {
   備註: 'note',
 };
 
-/** 支援之日常同步類型別名映射表 */
 const DAILY_SYNC_TYPE_ALIAS_MAP: Record<string, 'expense' | 'income'> = {
   expense: 'expense',
   支出: 'expense',
@@ -206,19 +192,12 @@ const DAILY_SYNC_TYPE_ALIAS_MAP: Record<string, 'expense' | 'income'> = {
   收入: 'income',
 };
 
-/** 支援跨帳本同步之投資事件類型集合 */
 const SYNCABLE_EVENT_TYPES = new Set<InvestmentEventType>(['withdraw', 'deposit', 'dividend']);
 
-/**
- * 僅查詢物件自身自有屬性，阻擋原型鏈屬性（例如 constructor、toString）誤判
- */
 function lookupOwnRecord<T>(map: Record<string, T>, key: string): T | undefined {
   return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
 }
 
-/**
- * 依標準鍵名稱讀取對應欄位之修剪後字串
- */
 function readCell(
   row: string[],
   columnIndexMap: Partial<Record<StandardHeaderKey, number>>,
@@ -229,9 +208,6 @@ function readCell(
   return (row[idx] ?? '').trim();
 }
 
-/**
- * 解析標準數值欄位，若出現 NaN 則自動記錄錯誤訊息
- */
 function parseNumericCell(
   row: string[],
   columnIndexMap: Partial<Record<StandardHeaderKey, number>>,
@@ -248,9 +224,6 @@ function parseNumericCell(
   return parsed;
 }
 
-/**
- * 解析單一資料列並進行完整欄位格式檢核
- */
 function parseSingleRow(
   rawRow: string[],
   rowIndex: number,
@@ -274,7 +247,6 @@ function parseSingleRow(
   const type = (typeAlias?.type ?? normalizedTypeToken) as InvestmentEventType;
   const isValidType = Boolean(typeAlias && VALID_EVENT_TYPES.has(type));
 
-  // 解析並檢核選填 tradeKind / incomeCategory 欄位與 type 別名是否衝突
   const rawTradeKindCell = readCell(rawRow, columnIndexMap, 'tradeKind');
   const normalizedTradeKindToken = rawTradeKindCell.replace(/\s+/g, '').toLowerCase();
   let explicitTradeKind: InvestmentTradeKind | undefined;
@@ -344,7 +316,6 @@ function parseSingleRow(
   const rawActionKind = readCell(rawRow, columnIndexMap, 'actionKind').toLowerCase();
   const note = readCell(rawRow, columnIndexMap, 'note') || undefined;
 
-  // 解析跨帳本日常同步選填欄位（不於此階段阻擋 withdraw 留空分類／支付方式，待預覽管線搭配批次預設值驗證）
   const rawDailySyncTypeCell = readCell(rawRow, columnIndexMap, 'dailySyncType');
   const normalizedDailySyncToken = rawDailySyncTypeCell.replace(/\s+/g, '').toLowerCase();
   const dailyCategory = readCell(rawRow, columnIndexMap, 'dailyCategory') || undefined;
@@ -378,7 +349,6 @@ function parseSingleRow(
   if (fee < 0) errors.push('手續費不可為負數');
   if (tax < 0) errors.push('交易稅不可為負數');
 
-  // 依事件類型執行專屬欄位規則驗證
   if (isValidType) {
     switch (type) {
       case 'deposit': {
@@ -512,9 +482,6 @@ function parseSingleRow(
   };
 }
 
-/**
- * Sand Dollar 標準投資 CSV 匯入外掛實體
- */
 export const sandDollarCsvPlugin: BrokerImportPlugin = {
   id: 'sand_dollar_csv',
   name: 'Sand Dollar 標準 CSV',

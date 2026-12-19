@@ -1,13 +1,3 @@
-/**
- * @file ledgerEngine.ts
- * @description Sanddollar 投資帳務確定性重放與個別辨認損益引擎
- * 核心職責：
- * 1. 全時間軸確定性排序重放（依日期升冪及固定事件類型優先序）
- * 2. 多幣別現金池加權移動平均換匯成本與已實現匯兌損益計算
- * 3. 個別辨認（Manual）與先進先出（FIFO）賣出批次配對及清倉尾差（1e-8）歸零
- * 4. 公司行動（僅支援 split 與 reverse_split）股數與成本調整
- * 5. 寫入前全時間序防呆檢核（validateLedgerMutation）
- */
 
 import type {
   AccountLedgerState,
@@ -30,15 +20,8 @@ import type {
   RealizedTrade,
 } from '@/types/investment';
 
-/**
- * 浮點數清倉容差與尾差歸零門檻（1e-8）
- */
 export const LEDGER_EPSILON = 1e-8;
 
-/**
- * 同日投資事件固定執行優先序（數字越小越先執行）
- * 順序：deposit -> transfer -> dividend -> fx_exchange -> corporate_action -> buy -> sell -> withdraw
- */
 export const EVENT_TYPE_PRIORITY: Record<InvestmentEventType, number> = {
   deposit: 1,
   transfer: 2,
@@ -50,9 +33,6 @@ export const EVENT_TYPE_PRIORITY: Record<InvestmentEventType, number> = {
   withdraw: 8,
 };
 
-/**
- * 重放引擎內部執行上下文
- */
 interface ReplayContext {
   accountStates: Record<number, AccountLedgerState>;
   openLots: OpenLot[];
@@ -62,13 +42,6 @@ interface ReplayContext {
   issues: LedgerIssue[];
 }
 
-/**
- * 對投資事件陣列進行確定性排序：
- * 日期升冪 -> 固定事件優先序升冪 -> 建立時間升冪 -> 事件 ID 升冪
- *
- * @param events - 原始投資事件陣列
- * @returns 已排序的新陣列（不修改原陣列）
- */
 function sortEventsDeterministically(events: InvestmentEvent[]): InvestmentEvent[] {
   return events
     .map((event, index) => ({ event, index }))
@@ -91,13 +64,6 @@ function sortEventsDeterministically(events: InvestmentEvent[]): InvestmentEvent
     .map((item) => item.event);
 }
 
-/**
- * 取得或初始化指定帳戶中特定幣別的現金池狀態
- *
- * @param accountState - 帳戶帳務狀態
- * @param currency - 幣別代碼
- * @returns 現金池狀態物件
- */
 function getOrCreateCashPool(accountState: AccountLedgerState, currency: string): CashPoolState {
   let pool = accountState.cashPools[currency];
   if (!pool) {
@@ -114,12 +80,6 @@ function getOrCreateCashPool(accountState: AccountLedgerState, currency: string)
   return pool;
 }
 
-/**
- * 取得現金池目前的參考對台幣均匯（若外幣池已清零或為負餘額則沿用 lastKnownAvgRate）
- *
- * @param pool - 現金池狀態
- * @returns 對台幣換算均匯
- */
 export function getEffectivePoolRate(pool: CashPoolState): number {
   if (pool.currency === 'TWD') return 1;
   if (pool.balance > LEDGER_EPSILON && pool.avgRate > 0) {
@@ -128,13 +88,6 @@ export function getEffectivePoolRate(pool: CashPoolState): number {
   return pool.lastKnownAvgRate;
 }
 
-/**
- * 自現金池扣除指定金額，允許餘額為負並依均匯結轉對應新台幣帳面成本；若達清零門檻則強制歸零並保留 lastKnownAvgRate
- *
- * @param pool - 現金池狀態
- * @param amount - 扣減金額（必須大於等於 0）
- * @returns 本次扣減所對應之新台幣帳面成本
- */
 export function deductCashPool(pool: CashPoolState, amount: number): number {
   if (amount <= 0) return 0;
 
@@ -157,7 +110,6 @@ export function deductCashPool(pool: CashPoolState, amount: number): number {
   const nextBalance = pool.balance - amount;
   const nextTwdCost = pool.totalTwdCost - twdCostOut;
 
-  // 外幣池扣款：若餘額歸零（容差內），強制歸零並結轉正餘額剩餘台幣成本，保留 lastKnownAvgRate 供後續沿用
   if (Math.abs(nextBalance) <= LEDGER_EPSILON) {
     const settledCostOut = pool.balance > LEDGER_EPSILON ? pool.totalTwdCost : twdCostOut;
     pool.balance = 0;
@@ -176,13 +128,6 @@ export function deductCashPool(pool: CashPoolState, amount: number): number {
   return twdCostOut;
 }
 
-/**
- * 將資金及對應新台幣成本寫入現金池（用於換匯買入外幣或跨帳戶轉入），支援負餘額跨 0 回補重算均匯
- *
- * @param pool - 現金池狀態
- * @param amount - 增加金額
- * @param twdCostToAdd - 增加之新台幣成本（TWD 池會自動貼齊 balance）
- */
 export function creditCashPoolWithCost(pool: CashPoolState, amount: number, twdCostToAdd: number): void {
   if (amount <= 0) return;
 
@@ -230,13 +175,6 @@ export function creditCashPoolWithCost(pool: CashPoolState, amount: number, twdC
   }
 }
 
-/**
- * 非換匯情境（配息、賣股所得、畸零股退現）流入現金池：沿用現有均匯或 lastKnownAvgRate 計算新台幣成本
- *
- * @param pool - 現金池狀態
- * @param amount - 流入原幣金額
- * @returns 依均匯折算之新台幣入池金額
- */
 export function creditCashPoolByKnownRate(pool: CashPoolState, amount: number): number {
   if (amount <= 0) return 0;
   const rate = getEffectivePoolRate(pool);
@@ -245,9 +183,6 @@ export function creditCashPoolByKnownRate(pool: CashPoolState, amount: number): 
   return twdAmount;
 }
 
-/**
- * 處理入金事件（僅允許新台幣 TWD 入金）
- */
 function processDeposit(ctx: ReplayContext, account: AccountLedgerState, event: InvestmentEvent): void {
   if (event.currency !== 'TWD') {
     ctx.issues.push({
@@ -279,9 +214,6 @@ function processDeposit(ctx: ReplayContext, account: AccountLedgerState, event: 
   account.netCapitalTwd += amount;
 }
 
-/**
- * 處理出金事件（支援台幣出金與外幣出金匯兌損益認列）
- */
 function processWithdraw(ctx: ReplayContext, account: AccountLedgerState, event: InvestmentEvent): void {
   const amount = event.amount ?? 0;
   const fee = event.fee ?? 0;
@@ -332,9 +264,6 @@ function processWithdraw(ctx: ReplayContext, account: AccountLedgerState, event:
   });
 }
 
-/**
- * 處理跨帳戶同幣別轉帳事件（依轉出方均匯結轉台幣成本，手續費由轉出帳戶承擔，不認列匯差）
- */
 function processTransfer(ctx: ReplayContext, fromAccount: AccountLedgerState, event: InvestmentEvent): void {
   const targetId = event.targetAccountId;
   if (targetId === undefined || targetId === event.accountId) {
@@ -404,9 +333,6 @@ function processTransfer(ctx: ReplayContext, fromAccount: AccountLedgerState, ev
   creditCashPoolWithCost(toPool, amount, transferredTwdCost);
 }
 
-/**
- * 處理現金股利／配息事件
- */
 function processDividend(ctx: ReplayContext, account: AccountLedgerState, event: InvestmentEvent): void {
   const grossAmount = event.amount ?? 0;
   const fee = event.fee ?? 0;
@@ -462,9 +388,6 @@ function processDividend(ctx: ReplayContext, account: AccountLedgerState, event:
   });
 }
 
-/**
- * 處理換匯事件（支援 TWD <-> 外幣、外幣 <-> 外幣，及任意幣別手續費扣除）
- */
 function processFxExchange(ctx: ReplayContext, account: AccountLedgerState, event: InvestmentEvent): void {
   const fromCurrency = event.fromCurrency;
   const toCurrency = event.toCurrency;
@@ -498,22 +421,18 @@ function processFxExchange(ctx: ReplayContext, account: AccountLedgerState, even
   const fromPool = getOrCreateCashPool(account, fromCurrency);
   const toPool = getOrCreateCashPool(account, toCurrency);
 
-  // 1. 扣除來源幣別
   const deductFromQty = feeCurrency === fromCurrency ? fromAmount + fee : fromAmount;
   const fromTwdCost = deductCashPool(fromPool, deductFromQty);
 
-  // 2. 若手續費為第三方台幣（例如 USD -> JPY 收取 TWD 手續費），計入台幣換匯成本
   let thirdPartyTwdFeeCost = 0;
   if (fee > 0 && feeCurrency && feeCurrency !== fromCurrency && feeCurrency !== toCurrency) {
     const feePool = getOrCreateCashPool(account, feeCurrency);
     thirdPartyTwdFeeCost = deductCashPool(feePool, fee);
   }
 
-  // 3. 入帳目標幣別並處理台幣匯兌損益認列
   const netToAmount = feeCurrency === toCurrency ? toAmount - fee : toAmount;
 
   if (toCurrency === 'TWD') {
-    // 外幣換回台幣：正式認列已實現匯兌損益
     if (netToAmount >= 0) {
       creditCashPoolWithCost(toPool, netToAmount, netToAmount);
     } else {
@@ -535,7 +454,6 @@ function processFxExchange(ctx: ReplayContext, account: AccountLedgerState, even
     return;
   }
 
-  // 台幣換外幣 或 外幣互轉：結轉台幣總成本，不認列匯兌損益
   const addedTwdCost = fromTwdCost + thirdPartyTwdFeeCost;
   if (netToAmount >= 0) {
     creditCashPoolWithCost(toPool, netToAmount, addedTwdCost);
@@ -544,9 +462,6 @@ function processFxExchange(ctx: ReplayContext, account: AccountLedgerState, even
   }
 }
 
-/**
- * 處理公司行動事件（僅支援 split 分割與 reverse_split 反分割）
- */
 function processCorporateAction(
   ctx: ReplayContext,
   account: AccountLedgerState,
@@ -591,7 +506,6 @@ function processCorporateAction(
     return;
   }
 
-  // reverse_split（反分割）
   const cashInLieu = event.amount ?? 0;
   if (cashInLieu < 0) {
     ctx.issues.push({
@@ -617,7 +531,6 @@ function processCorporateAction(
     return;
   }
 
-  // 含畸零股退現：總持倉股數取整股（無條件捨去小數部分），並自各批次沖減對應成本
   const targetTotalQty = Math.floor(totalTheoretical + 1e-10);
   let qtyToTrim = Math.max(0, totalTheoretical - targetTotalQty);
 
@@ -637,7 +550,6 @@ function processCorporateAction(
     }
   }
 
-  // 將畸零股退現金額依各批次原有剩餘成本比例沖減持倉成本，並將現金存入帳戶對應幣別池
   const totalRemainingCost = targetLots.reduce((sum, l) => sum + l.remainingCost, 0);
   const actualCostOffset = Math.min(totalRemainingCost, cashInLieu);
 
@@ -661,9 +573,6 @@ function processCorporateAction(
   creditCashPoolByKnownRate(cashPool, cashInLieu);
 }
 
-/**
- * 處理買入資產事件：扣除現金池並建立可追蹤持倉批次（OpenLot）
- */
 function processBuy(
   ctx: ReplayContext,
   account: AccountLedgerState,
@@ -723,9 +632,6 @@ function processBuy(
   });
 }
 
-/**
- * 處理賣出資產事件：支援手動個別辨認與 FIFO 配對、執行清倉尾差（1e-8）歸零並認列已實現損益
- */
 function processSell(ctx: ReplayContext, account: AccountLedgerState, event: InvestmentEvent): void {
   const quantity = event.quantity ?? 0;
   const unitPrice = event.unitPrice ?? 0;
@@ -745,7 +651,6 @@ function processSell(ctx: ReplayContext, account: AccountLedgerState, event: Inv
     return;
   }
 
-  // 篩選該帳戶與標的目前可賣出之開放批次
   const availableLots = ctx.openLots.filter(
     (lot) =>
       lot.accountId === event.accountId &&
@@ -792,7 +697,6 @@ function processSell(ctx: ReplayContext, account: AccountLedgerState, event: Inv
       return;
     }
 
-    // 驗證每筆指定批次是否有足夠剩餘股數
     const lotMap = new Map(availableLots.map((l) => [l.buyEventId, l]));
     const requestedByLot = new Map<number, number>();
     for (const item of manualList) {
@@ -834,12 +738,10 @@ function processSell(ctx: ReplayContext, account: AccountLedgerState, event: Inv
     allocations = computeFifoAllocations(availableLots, quantity);
   }
 
-  // 計算賣出毛額與淨額（允許手續費扣款後現金池為負值）
   const grossProceeds = quantity * unitPrice;
   const netProceeds =
     feeCurrency === event.currency ? grossProceeds - fee - tax : grossProceeds - tax;
 
-  // 逐批執行沖銷與 1e-8 浮點尾差強制清倉歸零
   const lotMap = new Map(availableLots.map((l) => [l.buyEventId, l]));
   let totalCostBasis = 0;
   let totalTwdCostBasis = 0;
@@ -849,7 +751,6 @@ function processSell(ctx: ReplayContext, account: AccountLedgerState, event: Inv
     if (!lot) continue;
 
     if (lot.remainingQuantity - alloc.quantity <= LEDGER_EPSILON) {
-      // 達清倉容差：強制結轉全部剩餘原幣與台幣成本，並將股數與成本完全歸零
       totalCostBasis += lot.remainingCost;
       totalTwdCostBasis += lot.remainingTwdCost;
       lot.remainingQuantity = 0;
@@ -870,7 +771,6 @@ function processSell(ctx: ReplayContext, account: AccountLedgerState, event: Inv
     }
   }
 
-  // 賣出淨額存入對應幣別現金池
   const cashPool = getOrCreateCashPool(account, event.currency);
   let twdNetProceeds = 0;
   if (netProceeds >= 0) {
@@ -913,9 +813,6 @@ function processSell(ctx: ReplayContext, account: AccountLedgerState, event: Inv
   });
 }
 
-/**
- * 從快照清單整理每個標的之最新價格快照
- */
 function buildLatestPriceMap(snapshots: MarketPriceSnapshot[] = []): Map<string, MarketPriceSnapshot> {
   const map = new Map<string, MarketPriceSnapshot>();
   for (const snap of snapshots) {
@@ -931,9 +828,6 @@ function buildLatestPriceMap(snapshots: MarketPriceSnapshot[] = []): Map<string,
   return map;
 }
 
-/**
- * 從匯率快照清單整理各外幣對台幣（TWD）之最新匯率快照
- */
 function buildLatestFxToTwdMap(snapshots: MarketFxSnapshot[] = []): Map<string, MarketFxSnapshot> {
   const map = new Map<string, MarketFxSnapshot>();
   for (const snap of snapshots) {
@@ -1048,14 +942,11 @@ export function replayLedger(
     }
   });
 
-  // 僅保留未清倉之持有批次
   const remainingOpenLots = ctx.openLots.filter((lot) => lot.remainingQuantity > LEDGER_EPSILON);
 
-  // 建立最新行情與匯率對照表
   const latestPriceMap = buildLatestPriceMap(options.priceSnapshots);
   const latestFxMap = buildLatestFxToTwdMap(options.fxSnapshots);
 
-  // 依帳戶與標的聚合持倉摘要
   const holdingMap = new Map<string, HoldingSummary>();
   for (const lot of remainingOpenLots) {
     const key = `${lot.accountId}__${lot.symbol}`;
@@ -1154,18 +1045,6 @@ export function replayLedger(
   };
 }
 
-/**
- * 查詢指定帳戶與標的在特定日期（含當日已執行買進與公司行動後）尚可用於賣出之買進批次清單
- * 用於新增或編輯賣出表單（傳入 excludeSellEventId 可排除當前正在編輯的賣出事件）
- *
- * @param accounts - 投資帳戶清單
- * @param events - 投資事件清單
- * @param accountId - 目標投資帳戶 ID
- * @param symbol - 目標標的代號
- * @param asOfDate - 賣出目標日期（YYYY-MM-DD）
- * @param excludeSellEventId - 編輯既有賣出事件時排除該事件 ID，以還原當時可選批次數量
- * @returns 依買進順序排列之可用開放批次陣列
- */
 export function getAvailableLotsForSell(
   accounts: InvestmentAccount[],
   events: InvestmentEvent[],
@@ -1180,7 +1059,6 @@ export function getAvailableLotsForSell(
     }
     if (ev.date < asOfDate) return true;
     if (ev.date > asOfDate) return false;
-    // 同日僅納入優先序早於或等於 sell 的事件（出金不影響持股批次）
     return ev.type !== 'withdraw';
   });
 
@@ -1194,13 +1072,6 @@ export function getAvailableLotsForSell(
   );
 }
 
-/**
- * 依先進先出（FIFO）順序對可用批次清單計算賣出配對明細
- *
- * @param availableLots - 可供沖銷的買進批次清單
- * @param sellQuantity - 預計賣出總股數
- * @returns 批次沖銷配對項目陣列
- */
 export function computeFifoAllocations(
   availableLots: OpenLot[],
   sellQuantity: number,

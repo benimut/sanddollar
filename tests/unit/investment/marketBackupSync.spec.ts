@@ -1,7 +1,3 @@
-/**
- * @file marketBackupSync.spec.ts
- * @description Cloudflare D1 市場行情最小化比對與依持倉標的過濾之增量同步行為驗證測試
- */
 
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -187,7 +183,6 @@ describe('Cloudflare D1 行情最小化比對與局部備份同步', () => {
         },
       ]);
 
-      // 1. skipTracked=1 + skipFx=1 + sincePrices + symbols=0050：僅回傳 0050 增量價格
       const incUrl =
         'https://example.com/api/market/backup?skipTracked=1&skipFx=1&sincePrices=2026-11-10T07:05:00.000Z&symbols=0050';
       const incRes = await handleMarketRequest(
@@ -206,7 +201,6 @@ describe('Cloudflare D1 行情最小化比對與局部備份同步', () => {
       expect(incBody.prices).toHaveLength(1);
       expect(incBody.prices[0]).toMatchObject({ symbol: '0050', date: '2026-11-11', price: 200 });
 
-      // 2. latestOnly=1 + currencies=USD：每檔只取最新 1 筆且只回傳 USD 匯率
       const latestUrl = 'https://example.com/api/market/backup?latestOnly=1&currencies=USD';
       const latestRes = await handleMarketRequest(
         new Request(latestUrl, { method: 'GET' }),
@@ -228,7 +222,6 @@ describe('Cloudflare D1 行情最小化比對與局部備份同步', () => {
   });
 
   it('空帳本首次 checkAndSyncMarketBackup 應帶 latestOnly=1；二次比對一致時絕不重複呼叫 backup', async () => {
-    // 預植一筆手動改價紀錄，驗證完整同步時保留使用者手動價格
     await upsertPriceSnapshot(
       {
         symbol: '0050',
@@ -315,7 +308,6 @@ describe('Cloudflare D1 行情最小化比對與局部備份同步', () => {
     expect(cachedPrices).toHaveLength(2);
     expect(cachedFx).toHaveLength(1);
 
-    // 二次同步且標的未新增：僅呼叫 sync-status
     const second = await checkAndSyncMarketBackup({ dbInstance: testDb, fetcher: mockFetch });
     expect(second.ok).toBe(true);
     expect(second.mode).toBe('up_to_date');
@@ -385,7 +377,6 @@ describe('Cloudflare D1 行情最小化比對與局部備份同步', () => {
     expect(backupUrls[0]).toContain('currencies=USD');
     expect(backupUrls[0]).not.toContain('latestOnly=1');
 
-    // 新增第二檔標的 2330，遠端時間戳維持不變：應以 incremental 模式補齊該組標的完整價格（不帶 skipPrices / sincePrices）
     await addInvestmentEvent(
       {
         accountId: accId,

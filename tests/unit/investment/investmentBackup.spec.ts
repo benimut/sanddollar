@@ -1,7 +1,3 @@
-/**
- * @file investmentBackup.spec.ts
- * @description 投資模組獨立備份還原（investmentBackup.ts）、CSV 匯出與投資設定頁面（InvestmentSettingsView.vue）行為驗證測試
- */
 
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -35,9 +31,8 @@ import {
 } from '@/investment/utils/investmentBackup';
 import { parseCsvRows } from '@/investment/importers/utils';
 import type { InvestmentEvent } from '@/types/investment';
-import InvestmentSettingsView from '@/components/investment/InvestmentSettingsView.vue';
+import { InvestmentSettingsView } from '@/features/investment-settings';
 
-/** 掛載測試結果結構 */
 interface MountResult {
   app: ReturnType<typeof createApp>;
   vm: ComponentPublicInstance;
@@ -45,9 +40,6 @@ interface MountResult {
   cleanup: () => void;
 }
 
-/**
- * 將 Vue 元件掛載至真實 DOM 容器中
- */
 function mountSettingsView(props: Record<string, unknown> = {}): MountResult {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -65,18 +57,12 @@ function mountSettingsView(props: Record<string, unknown> = {}): MountResult {
   };
 }
 
-/**
- * 等待 Vue 響應式週期與非同步操作完成
- */
 async function flushAsync(ms = 70): Promise<void> {
   await nextTick();
   await new Promise((resolve) => setTimeout(resolve, ms));
   await nextTick();
 }
 
-/**
- * 模擬為 <input type="file"> 注入檔案並觸發 change 事件
- */
 function dispatchFileUpload(fileInput: HTMLInputElement, file: File): void {
   Object.defineProperty(fileInput, 'files', {
     value: [file],
@@ -111,9 +97,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
     await targetDb.delete();
   });
 
-  // ============================================================================
-  // 1. 投資 JSON 備份與合併還原工具（src/investment/utils/investmentBackup.ts）
-  // ============================================================================
   describe('1. 投資備份匯出、純合併差異預覽與安全還原 (investmentBackup.ts)', () => {
     it('exportInvestmentBackupData 應完整匯出 accounts、events、priceSnapshots、fxSnapshots 四張資料表', async () => {
       const now = 1700000000000;
@@ -257,7 +240,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         targetDb,
       );
 
-      // 來源庫有 1 個與目標庫重複的帳戶＋事件，以及 1 個新帳戶＋新事件
       const srcAcc1 = await addInvestmentAccount(sharedAccount, sourceDb);
       const srcAcc2 = await addInvestmentAccount(
         {
@@ -310,11 +292,9 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       expect(previewRes.preview?.toAddCount.events).toBe(1);
       expect(previewRes.preview?.skippedCount.events).toBe(1);
 
-      // 確認純預覽絕未改動資料庫
       expect(await targetDb.accounts.count()).toBe(1);
       expect(await targetDb.events.count()).toBe(1);
 
-      // 非法 JSON 應回報失敗
       const badRes = await previewInvestmentBackupImport('{bad json', targetDb);
       expect(badRes.success).toBe(false);
     });
@@ -322,7 +302,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
     it('ID 重編驗證：當目標庫已有其他帳戶與事件佔用 ID 時，合併還原能正確重編 accountId、targetAccountId 與 lotAllocations[].buyEventId', async () => {
       const now = 1700000000000;
 
-      // 1. 先在目標庫建立干擾用的既有帳戶與事件，讓新寫入的 ID 必然位移（不為 1, 2）
       const existingAcc1 = await addInvestmentAccount(
         {
           name: '目標既有戶A',
@@ -386,7 +365,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         targetDb,
       );
 
-      // 2. 在來源庫建立兩帳戶、兩筆買進、一筆跨帳轉帳與一筆手動個別辨認賣出（舊 ID 分別為 1,2 與 1,2,3,4）
       const srcA = await addInvestmentAccount(
         {
           name: '匯入來源主戶',
@@ -444,7 +422,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         },
         sourceDb,
       );
-      // 跨帳戶轉帳（srcA -> srcB）
       await addInvestmentEvent(
         {
           accountId: srcA,
@@ -458,7 +435,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         },
         sourceDb,
       );
-      // 手動個別辨認賣出：指定沖銷第 2 批（30股）與第 1 批（10股）
       await addInvestmentEvent(
         {
           accountId: srcA,
@@ -485,7 +461,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
 
       const backupJson = await exportInvestmentBackupData(sourceDb);
 
-      // 3. 執行合併還原至目標庫
       const importRes = await importInvestmentBackupData(backupJson, targetDb);
       expect(importRes.success).toBe(true);
       expect(importRes.importedCount.accounts).toBe(2);
@@ -523,7 +498,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         { buyEventId: importedBuy1!.id!, quantity: 10 },
       ]);
 
-      // 4. 全時間軸帳務重放必須完全合法，且個別辨認成本正確：30*600 + 10*500 = 23000，損益 40*700 - 23000 = 5000
       const replay = replayLedger(finalAccounts, finalEvents);
       expect(replay.valid).toBe(true);
       expect(replay.issues).toEqual([]);
@@ -544,7 +518,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         updatedAt: now,
       };
 
-      // 目標庫在該帳戶已花掉 80,000，僅剩 20,000
       const targetAccId = await addInvestmentAccount(sharedAccount, targetDb);
       await addInvestmentEvent(
         {
@@ -565,7 +538,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         targetDb,
       );
 
-      // 情境 A：備份檔在同一帳戶買入 50,000（合併後餘額為負 -30,000）-> 應允許預覽與合併匯入
       const srcAccId = await addInvestmentAccount(sharedAccount, sourceDb);
       await addInvestmentEvent(
         {
@@ -602,7 +574,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       expect(mergedReplay.valid).toBe(true);
       expect(mergedReplay.accountStates[targetAccId].cashPools.TWD.balance).toBe(-30000);
 
-      // 情境 B：賣出超賣 (OVERSOLD_LOT) 仍必須嚴格阻擋並維持資料庫原狀（仍只有 1 個帳戶、2 筆事件）
       const oversellPayload = JSON.stringify({
         version: 1,
         exportedAt: new Date().toISOString(),
@@ -643,7 +614,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       expect(await targetDb.accounts.count()).toBe(1);
       expect(await targetDb.events.count()).toBe(2);
 
-      // 情境 C：賣出事件引用不存在的 buyEventId 仍必須嚴格阻擋並維持資料庫原狀
       const brokenPayload = JSON.stringify({
         version: 1,
         exportedAt: new Date().toISOString(),
@@ -689,7 +659,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
     });
 
     it('importInvestmentBackupData 成功合併後應保留既有投資資料，且日常記帳 db 完全不受任何影響', async () => {
-      // 預先於日常 db 寫入支出與收入
       await addExpense({
         date: '2026-11-01',
         merchant: '全聯福利中心',
@@ -735,7 +704,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       expect(importRes.success).toBe(true);
       expect(await targetDb.accounts.count()).toBe(2);
 
-      // 日常記帳 db 資料完全不受影響
       const dailyExpenses = await getExpenses();
       const dailyIncomes = await getIncomes();
       expect(dailyExpenses).toHaveLength(1);
@@ -801,13 +769,12 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       expect(eventsCsv.startsWith('\uFEFF')).toBe(true);
       expect(eventsCsv).toContain('2330');
       expect(eventsCsv).toContain('台積電');
-      // 含逗號與引號應有 CSV 引號跳脫
       expect(eventsCsv).toContain('"分批""買進"",測試"');
 
       const pnlCsv = exportRealizedPnlCsv(replay.realizedTrades, accounts);
       expect(pnlCsv.startsWith('\uFEFF')).toBe(true);
       expect(pnlCsv).toContain('2330');
-      expect(pnlCsv).toContain('4750'); // (50*1000 - 50 - 150) - (50*(900+1)) = 49800 - 45050 = 4750
+      expect(pnlCsv).toContain('4750');
     });
 
     it('exportInvestmentEventsCsv 與 exportRealizedPnlCsv 公式注入防護：公式前綴應前置單引號，真實負數不加單引號', () => {
@@ -881,7 +848,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
 
       const replay = replayLedger(accounts, events);
       expect(replay.valid).toBe(true);
-      // 確認真實負數損益：(100 * 87.495) - (100 * 100) = -1250.5
       expect(replay.realizedTrades[0].realizedPnl).toBeCloseTo(-1250.5, 4);
 
       const eventsCsv = exportInvestmentEventsCsv(events, accounts);
@@ -908,7 +874,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
 
       expect(pnlRows[1][pnlAccountIdx]).toBe("'=CMD|' /C calc'!A0");
       expect(pnlRows[1][pnlAssetNameIdx]).toBe("'\t=1+1");
-      // 真實負數數值不可前置單引號
       expect(pnlRows[1][pnlValueIdx]).toBe('-1250.5');
       expect(pnlRows[1][pnlValueIdx].startsWith("'")).toBe(false);
     });
@@ -923,7 +888,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         updatedAt: sameTs,
       };
 
-      // 目標資料庫：既有一般買入 (market) 與一般現金股利 (dividend)
       const targetAccId = await addInvestmentAccount(sharedAccount, targetDb);
       await addInvestmentEvent(
         {
@@ -961,7 +925,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         targetDb,
       );
 
-      // 來源資料庫：同帳戶、同日、同標的、同金額與同 createdAt，但 tradeKind / incomeCategory 不同 + 1 筆完全相同之重複對照
       const srcAccId = await addInvestmentAccount(sharedAccount, sourceDb);
       // 1. 與目標一般買入完全同日同價量，但 tradeKind 為 ipo -> 不得誤判重複
       await addInvestmentEvent(
@@ -1017,7 +980,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         } as Omit<InvestmentEvent, 'id'>,
         sourceDb,
       );
-      // 4. 完全相同的 dividend（對照驗證：真正重複的事件仍應略過）
       await addInvestmentEvent(
         {
           accountId: srcAccId,
@@ -1138,7 +1100,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         updatedAt: sameTs,
       };
 
-      // 目標庫已有 1 筆帶 externalRefHash = 'aaaa1111bbbb2222' 之買入事件
       const targetAccId = await addInvestmentAccount(sharedAccount, targetDb);
       await addInvestmentEvent(
         {
@@ -1161,7 +1122,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         targetDb,
       );
 
-      // 情境 A：來源庫有 2 筆完全同日同帳戶同標的同股數同單價同手續費，但其中 1 筆同 externalRefHash、另 1 筆不同 externalRefHash
       const srcAccId = await addInvestmentAccount(sharedAccount, sourceDb);
       await addInvestmentEvent(
         {
@@ -1224,7 +1184,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         'cccc3333dddd4444',
       ]);
 
-      // 情境 B：空白目標庫匯入同時包含兩筆不同 externalRefHash 的同日同股數同價量事件 -> 兩筆皆判定為新增（不互相去重）
       const freshTargetDb = new InvestmentDatabase(`TestInvBackupFreshTarget_${Date.now()}`);
       try {
         await clearAllInvestmentData(freshTargetDb);
@@ -1292,7 +1251,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       expect(rows).toHaveLength(3);
 
       const header = rows[0];
-      // 保留既有前 26 欄順序不變，且最末欄為 externalRefHash
       expect(header.slice(0, 26)).toEqual([
         '日期',
         '帳戶名稱',
@@ -1611,7 +1569,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         expect(importRes.success).toBe(false);
       }
 
-      // 確認資料庫維持不變
       expect(await targetDb.accounts.count()).toBe(1);
       expect(await targetDb.events.count()).toBe(0);
       expect(await targetDb.priceSnapshots.count()).toBe(0);
@@ -1619,9 +1576,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
     });
   });
 
-  // ============================================================================
-  // 2. 投資設定與帳戶管理介面（InvestmentSettingsView.vue）
-  // ============================================================================
   describe('2. 投資設定與帳戶管理介面行為驗證 (InvestmentSettingsView.vue)', () => {
     let originalLocalStorageDescriptor: PropertyDescriptor | undefined;
     let mockStorageMap: Map<string, string>;
@@ -1692,7 +1646,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       }
     });
 
-    /** 輔助：依關鍵字或選擇器找按鈕 */
     function findButton(container: HTMLElement, keyword: string, selector?: string): HTMLButtonElement | null {
       if (selector) {
         const el = container.querySelector(selector) as HTMLButtonElement | null;
@@ -1706,7 +1659,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
     }
 
     it('應支援投資帳戶新增與編輯，並阻擋刪除仍在交易中的帳戶且顯示錯誤訊息', async () => {
-      // 預先建立「有交易帳戶」與「閒置帳戶」
       const activeAccId = await addInvestmentAccount(
         {
           name: '交易中帳戶',
@@ -1747,7 +1699,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       expect(container.textContent).toContain('交易中帳戶');
       expect(container.textContent).toContain('待編輯閒置帳戶');
 
-      // 1. 新增帳戶
       const openAddBtn = findButton(container, '新增帳戶', '[data-testid="btn-open-add-account"]');
       if (openAddBtn && !container.querySelector('[data-testid="input-account-name"]')) {
         openAddBtn.click();
@@ -1787,7 +1738,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         true,
       );
 
-      // 2. 編輯「待編輯閒置帳戶」
       const idleRow = Array.from(container.querySelectorAll('[data-testid^="account-item-"], li, tr, div')).find(
         (el) => el.textContent?.includes('待編輯閒置帳戶') && el.querySelector('button'),
       ) as HTMLElement | undefined;
@@ -1800,7 +1750,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       editBtn!.click();
       await flushAsync(40);
 
-      // 管理 #1：行內編輯表單必須包含 4 個對應 <label>
       const editLabelsText = Array.from(container.querySelectorAll('label'))
         .map((l) => l.textContent?.trim() || '')
         .join(' | ');
@@ -1827,7 +1776,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         true,
       );
 
-      // 3. 嘗試刪除「交易中帳戶」，應阻擋刪除並顯示錯誤訊息
       const activeRow = Array.from(container.querySelectorAll('[data-testid^="account-item-"], li, tr, div')).find(
         (el) => el.textContent?.includes('交易中帳戶') && el.querySelector('button'),
       ) as HTMLElement | undefined;
@@ -1840,13 +1788,11 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       deleteActiveBtn!.click();
       await flushAsync(80);
 
-      // 不可刪除，資料庫仍保有「交易中帳戶」，且畫面顯示錯誤提示
       expect((await getInvestmentAccounts(investmentDb)).some((a) => a.name === '交易中帳戶')).toBe(
         true,
       );
       expect(container.textContent).toMatch(/無法刪除|尚有|交易|關聯/);
 
-      // 4. 刪除「已更名閒置帳戶」應成功移除
       const updatedIdleRow = Array.from(
         container.querySelectorAll('[data-testid^="account-item-"], li, tr, div'),
       ).find((el) => el.textContent?.includes('已更名閒置帳戶') && el.querySelector('button')) as
@@ -1878,7 +1824,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         investmentDb,
       );
 
-      // 準備來源備份檔（包含 1 筆新帳戶）
       await addInvestmentAccount(
         {
           name: '備份合併帳戶',
@@ -1903,7 +1848,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       activeCleanups.push(cleanup);
       await flushAsync(80);
 
-      // 1. 測試匯出投資備份 JSON
       const exportBtn = findButton(container, '匯出投資備份', '[data-testid="btn-export-inv-backup"]') ??
         findButton(container, '匯出備份');
       expect(exportBtn, '必須提供匯出投資備份按鈕').not.toBeNull();
@@ -1919,7 +1863,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       expect(exportedObj.data).toHaveProperty('priceSnapshots');
       expect(exportedObj.data).toHaveProperty('fxSnapshots');
 
-      // 2. 選取備份檔，應先呈現合併預覽對話框且不寫入資料庫，且無直接覆寫選項
       const fileInput = (container.querySelector('[data-testid="input-import-inv-backup"]') ||
         container.querySelector('input[type="file"][accept*="json"]') ||
         container.querySelector('input[type="file"]')) as HTMLInputElement | null;
@@ -1929,20 +1872,17 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       dispatchFileUpload(fileInput!, jsonFile);
       await flushAsync(100);
 
-      // 預覽確認對話框應開啟，顯示新增/略過統計，且不可有覆寫模式選項
       expect(container.textContent).toMatch(/預覽|新增|略過/);
       expect(container.textContent).not.toContain('覆寫現有資料');
       expect(container.textContent).not.toContain('清空並覆寫');
       expect(await investmentDb.accounts.count()).toBe(1);
 
-      // 先點擊取消：資料庫應仍只有 1 筆帳戶
       const cancelBtn = findButton(container, '取消', '[data-testid="btn-cancel-inv-backup-import"]');
       expect(cancelBtn, '預覽對話框應具備取消按鈕').not.toBeNull();
       cancelBtn!.click();
       await flushAsync(60);
       expect(await investmentDb.accounts.count()).toBe(1);
 
-      // 再次選檔並點擊確認合併：資料庫才寫入變成 2 筆帳戶
       dispatchFileUpload(fileInput!, new File([backupJson], 'inv-backup.json', { type: 'application/json' }));
       await flushAsync(100);
 
@@ -1961,7 +1901,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
     });
 
     it('空白初始狀態預設選取綠賺紅賠，切換紅賺綠賠／綠賺紅賠應更新 localStorage (sanddollar_inv_pnl_scheme) 並於重掛載後維持狀態', async () => {
-      /** 輔助：判斷選項控制項在 UI 上是否呈現選取狀態 */
       const isSchemeSelected = (el: HTMLElement): boolean => {
         if (el instanceof HTMLInputElement && (el.type === 'radio' || el.type === 'checkbox')) {
           return el.checked;
@@ -1982,7 +1921,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         );
       };
 
-      /** 輔助：尋找盈虧配色選項控制項 */
       const findSchemeControl = (
         container: HTMLElement,
         selectors: string[],
@@ -2022,7 +1960,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
           [/紅賺綠賠/, /紅漲綠跌/],
         );
 
-      // 1. 空白初始狀態（未設定 localStorage）掛載元件：預設應選取「綠賺紅賠」，而非台股「紅漲綠跌」
       window.localStorage.removeItem('sanddollar_inv_pnl_scheme');
       const mount1 = mountSettingsView();
       activeCleanups.push(mount1.cleanup);
@@ -2033,7 +1970,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       expect(greenUpBtn1, '必須提供「綠賺紅賠」盈虧配色切換控制項').toBeDefined();
       expect(redUpBtn1, '必須提供「紅賺綠賠」盈虧配色切換控制項').toBeDefined();
 
-      // 管理 #3：標題為「盈虧顯示」，按鈕文字不含括號
       expect(mount1.container.textContent).toContain('盈虧顯示');
       expect(greenUpBtn1!.textContent?.trim()).toBe('綠賺紅賠');
       expect(redUpBtn1!.textContent?.trim()).toBe('紅賺綠賠');
@@ -2046,7 +1982,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         expect(['green_up', 'intl']).toContain(initialStored);
       }
 
-      // 2. 點擊切換為「紅賺綠賠」：應寫入 'red_up' 或 'tw'，且重掛載後維持選取「紅賺綠賠」
       redUpBtn1!.click();
       await flushAsync(50);
 
@@ -2068,7 +2003,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       expect(isSchemeSelected(redUpBtn2!), '重掛載後應維持「紅賺綠賠」選取狀態').toBe(true);
       expect(isSchemeSelected(greenUpBtn2!)).toBe(false);
 
-      // 3. 再次點擊切換回「綠賺紅賠」：應更新 localStorage，且重掛載後維持選取「綠賺紅賠」
       greenUpBtn2!.click();
       await flushAsync(50);
 
@@ -2154,7 +2088,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
     });
 
     it('二次確認危險清空區僅清空 investmentDb 四表，日常 db 之支出與收入必須完整保留', async () => {
-      // 1. 同時於日常 db 與投資 investmentDb 建立資料
       await addExpense({
         date: '2026-11-10',
         merchant: '日常超商',
@@ -2220,7 +2153,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       activeCleanups.push(cleanup);
       await flushAsync(80);
 
-      // 觸發清空投資資料按鈕
       const triggerClearBtn = findButton(container, '清空投資', '[data-testid="btn-clear-inv-data"]') ??
         findButton(container, '清除投資') ??
         findButton(container, '清除所有投資資料');
@@ -2228,14 +2160,12 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       triggerClearBtn!.click();
       await flushAsync(50);
 
-      // 第一次確認點擊取消 -> 投資資料應完整保留
       const cancelBtn1 = findButton(container, '取消', '[data-testid="btn-cancel-clear-inv-1"]');
       expect(cancelBtn1).not.toBeNull();
       cancelBtn1!.click();
       await flushAsync(40);
       expect(await investmentDb.accounts.count()).toBe(1);
 
-      // 重新觸發並通過第一次確認，第二次確認點擊取消 -> 投資資料應完整保留
       triggerClearBtn!.click();
       await flushAsync(40);
       const confirmBtn1 = findButton(container, '確認', '[data-testid="btn-confirm-clear-inv-1"]') ??
@@ -2250,7 +2180,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       await flushAsync(40);
       expect(await investmentDb.accounts.count()).toBe(1);
 
-      // 通過完整兩次確認 -> investmentDb 四表全清空，日常 db 完全保留
       triggerClearBtn!.click();
       await flushAsync(40);
       const confirmBtn1Again = findButton(container, '確認', '[data-testid="btn-confirm-clear-inv-1"]') ??
@@ -2266,13 +2195,11 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
       confirmBtn2!.click();
       await flushAsync(100);
 
-      // investmentDb 四張表全部清空
       expect(await investmentDb.accounts.count()).toBe(0);
       expect(await investmentDb.events.count()).toBe(0);
       expect(await investmentDb.priceSnapshots.count()).toBe(0);
       expect(await investmentDb.fxSnapshots.count()).toBe(0);
 
-      // 日常記帳 db 資料必須 100% 保留
       expect(await getExpenses()).toHaveLength(1);
       expect(await getIncomes()).toHaveLength(1);
     });
@@ -2312,7 +2239,6 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
 
       const fullText = container.textContent ?? '';
 
-      // 1. 整頁五大區塊出現順序：投資帳戶管理 → 盈虧顯示 → 投資標的管理 → 公開行情追蹤清單 → 資料維護
       const sectionTitles = [
         '投資帳戶管理',
         '盈虧顯示',
@@ -2328,13 +2254,11 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
         prevIdx = idx;
       }
 
-      // 2. 星號偏好鈕僅存在於「投資標的管理」，公開行情追蹤清單不應有 btn-prefer-tracked-*
       const symbolsSection = container.querySelector('[data-testid="investment-symbols-section"]');
       expect(symbolsSection).not.toBeNull();
       expect(symbolsSection!.querySelector('[data-testid="btn-prefer-symbol-2330"]')).not.toBeNull();
       expect(container.querySelector('[data-testid^="btn-prefer-tracked-"]')).toBeNull();
 
-      // 3. 資料維護區塊內部按鈕順序
       const maintenanceStart = fullText.indexOf('資料維護');
       const maintenanceText = fullText.slice(maintenanceStart);
       const expectedButtonsOrder = [

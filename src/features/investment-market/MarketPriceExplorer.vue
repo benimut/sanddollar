@@ -1,0 +1,1286 @@
+<script setup lang="ts">
+
+import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue';
+import {
+  Chart,
+  LineController,
+  LineElement,
+  PointElement,
+  CategoryScale,
+  LinearScale,
+  Tooltip,
+  Legend,
+  Filler,
+} from 'chart.js';
+import {
+  getAllFxSnapshots,
+  getAllPriceSnapshots,
+  getAllTrackedAssetsCache,
+  getInvestmentEvents,
+  getMarketSyncMetadata,
+} from './owner';
+import { useInvestmentPreferences } from '@/investment/composables/useInvestmentPreferences';
+import {
+  buildMultiTargetComparisonSeries,
+  buildSelectableMarketTargets,
+  buildSingleTargetPriceSeries,
+  extractTradeMarkersForSymbol,
+  type ChartTradeMarkerPoint,
+  type SelectableMarketTarget,
+} from '@/investment/engine/marketChartEngine';
+import {
+  fetchMarketHistory,
+  fetchMarketIntraday,
+} from '@/investment/utils/marketApi';
+import SymbolSearchInput, {
+  type SymbolSearchSelectPayload,
+} from './SymbolSearchInput.vue';
+import type {
+  InvestmentAssetType,
+  InvestmentEvent,
+  MarketFxSnapshot,
+  MarketIntradayResponseDto,
+  MarketPriceSnapshot,
+  MarketSyncMetadata,
+  TrackedAssetCacheRecord,
+} from '@/types/investment';
+import {
+  getTodayDateString,
+  shiftDateByMonths,
+  shiftDateByYears,
+  formatTradingViewDateTick,
+} from '@/utils/date';
+
+Chart.register(
+  LineController,
+  LineElement,
+  PointElement,
+  CategoryScale,
+  LinearScale,
+  Tooltip,
+  Legend,
+  Filler,
+);
+
+const props = defineProps<{
+  initialSymbol?: string;
+}>();
+
+const { preferredSymbols } = useInvestmentPreferences();
+
+type ExplorerMode = 'single' | 'multi';
+const activeMode = ref<ExplorerMode>('single');
+
+type QuickRange = '1d' | '1m' | '3m' | '6m' | 'ytd' | '1y' | 'all' | 'custom';
+const quickRange = ref<QuickRange>('all');
+const startDate = ref<string>('');
+const endDate = ref<string>('');
+
+const singleSelectedKey = ref<string>('');
+const multiSelectedKeys = ref<string[]>([]);
+
+const singleSearchQuery = ref<string>('');
+const multiSearchQuery = ref<string>('');
+
+const isLoading = ref(true);
+const trackedAssets = ref<TrackedAssetCacheRecord[]>([]);
+const priceSnapshots = ref<MarketPriceSnapshot[]>([]);
+const fxSnapshots = ref<MarketFxSnapshot[]>([]);
+const investmentEvents = ref<InvestmentEvent[]>([]);
+const syncMeta = ref<MarketSyncMetadata | null>(null);
+
+const intradayInterval = ref<'1m' | '5m'>('5m');
+const intradayData = ref<MarketIntradayResponseDto | null>(null);
+const isLoadingIntraday = ref(false);
+const intradayError = ref('');
+
+const isLoadingHistory = ref(false);
+const historyNotice = ref('');
+const onDemandFetchedSymbols = new Set<string>();
+
+const isIntradayMode = computed(
+  () => activeMode.value === 'single' && quickRange.value === '1d',
+);
+
+const chartCanvasRef = ref<HTMLCanvasElement | null>(null);
+let chartInstance: Chart | null = null;
+
+const MULTI_COLORS = [
+  '#0f766e',
+  '#0284c7',
+  '#d97706',
+  '#7c3aed',
+  '#db2777',
+  '#059669',
+  '#ea580c',
+  '#4f46e5',
+];
+
+const selectableTargets = computed<SelectableMarketTarget[]>(() => {
+  return buildSelectableMarketTargets(
+    trackedAssets.value,
+    priceSnapshots.value,
+    fxSnapshots.value,
+    preferredSymbols.value,
+  );
+});
+
+const targetMap = computed(() => {
+  const map = new Map<string, SelectableMarketTarget>();
+  for (const t of selectableTargets.value) {
+    map.set(t.key, t);
+  }
+  return map;
+});
+
+const trackedTypeMap = computed(() => {
+  const map = new Map<string, InvestmentAssetType>();
+  for (const t of trackedAssets.value) {
+    if (t.symbol && t.assetType) {
+      map.set(t.symbol.trim().toUpperCase(), t.assetType);
+    }
+  }
+  return map;
+});
+
+const searchLocalSymbols = computed<
+  Array<{ symbol: string; assetName?: string; assetType?: InvestmentAssetType }>
+>(() => {
+  return selectableTargets.value.map((t) => ({
+    symbol: t.key,
+    assetName: t.kind === 'fx' ? t.name || `${t.symbol} 匯率` : t.name || t.symbol,
+    assetType:
+      t.kind === 'fx'
+        ? 'other'
+        : trackedTypeMap.value.get(t.symbol.toUpperCase()),
+  }));
+});
+
+const quickChipTargets = computed(() =>
+  preferredSymbols.value.map((sym) => ({ symbol: sym, isPreferred: true })),
+);
+
+const visibleMultiChipTargets = computed<SelectableMarketTarget[]>(() => {
+  return multiSelectedKeys.value.map((key) => {
+    const existing = targetMap.value.get(key);
+    if (existing) return existing;
+    return {
+      key,
+      symbol: key,
+      name: '',
+      kind: key.startsWith('FX:') ? 'fx' : 'asset',
+      currency: 'TWD',
+      isPreferred: preferredSymbols.value.includes(key.toUpperCase()),
+      latestDate: '',
+      latestPrice: 0,
+      pointCount: 0,
+    };
+  });
+});
+
+const effectiveDateRange = computed<{ start?: string; end?: string }>(() => {
+  if (quickRange.value === 'all') {
+    return {};
+  }
+  if (quickRange.value === 'custom') {
+    return {
+      start: startDate.value.trim() || undefined,
+      end: endDate.value.trim() || undefined,
+    };
+  }
+
+  const todayStr = getTodayDateString();
+
+  if (quickRange.value === 'ytd') {
+    return { start: `${todayStr.slice(0, 4)}-01-01`, end: todayStr };
+  }
+  if (quickRange.value === '1m') {
+    return { start: shiftDateByMonths(todayStr, -1), end: todayStr };
+  }
+  if (quickRange.value === '3m') {
+    return { start: shiftDateByMonths(todayStr, -3), end: todayStr };
+  }
+  if (quickRange.value === '6m') {
+    return { start: shiftDateByMonths(todayStr, -6), end: todayStr };
+  }
+  if (quickRange.value === '1y') {
+    return { start: shiftDateByYears(todayStr, -1), end: todayStr };
+  }
+
+  return { start: todayStr, end: todayStr };
+});
+
+const singleResult = computed(() => {
+  if (activeMode.value !== 'single' || !singleSelectedKey.value) {
+    return null;
+  }
+  return buildSingleTargetPriceSeries(
+    priceSnapshots.value,
+    fxSnapshots.value,
+    singleSelectedKey.value,
+    effectiveDateRange.value.start,
+    effectiveDateRange.value.end,
+  );
+});
+
+const singleTradeMarkers = computed(() => {
+  if (activeMode.value !== 'single' || !singleSelectedKey.value || !singleResult.value) {
+    return { buyMarkers: [] as ChartTradeMarkerPoint[], sellMarkers: [] as ChartTradeMarkerPoint[] };
+  }
+  return extractTradeMarkersForSymbol(
+    investmentEvents.value,
+    singleSelectedKey.value,
+    singleResult.value.points,
+    effectiveDateRange.value.start,
+    effectiveDateRange.value.end,
+  );
+});
+
+const tradeBadgeByDate = computed(() => {
+  const map = new Map<string, { buys: ChartTradeMarkerPoint[]; sells: ChartTradeMarkerPoint[] }>();
+  for (const m of singleTradeMarkers.value.buyMarkers) {
+    const entry = map.get(m.date) ?? { buys: [], sells: [] };
+    entry.buys.push(m);
+    map.set(m.date, entry);
+  }
+  for (const m of singleTradeMarkers.value.sellMarkers) {
+    const entry = map.get(m.date) ?? { buys: [], sells: [] };
+    entry.sells.push(m);
+    map.set(m.date, entry);
+  }
+  return map;
+});
+
+const singleTableRows = computed(() => {
+  if (!singleResult.value) return [];
+  return [...singleResult.value.points].reverse();
+});
+
+const multiResult = computed(() => {
+  if (activeMode.value !== 'multi' || multiSelectedKeys.value.length === 0) {
+    return null;
+  }
+  return buildMultiTargetComparisonSeries(
+    priceSnapshots.value,
+    fxSnapshots.value,
+    multiSelectedKeys.value,
+    effectiveDateRange.value.start,
+    effectiveDateRange.value.end,
+  );
+});
+
+function formatPrice(val: number | null, decimals = 2): string {
+  if (val === null || !Number.isFinite(val)) return '—';
+  return val.toLocaleString('zh-TW', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: decimals,
+  });
+}
+
+function formatPercent(val: number | null): string {
+  if (val === null || !Number.isFinite(val)) return '—';
+  const sign = val > 0 ? '+' : '';
+  return `${sign}${val.toFixed(2)}%`;
+}
+
+const formattedSyncTime = computed(() => {
+  const ts = syncMeta.value?.lastSyncedAt;
+  if (!ts) return '尚未完成雲端備份同步';
+  return new Date(ts).toLocaleString('zh-TW', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+});
+
+function switchExplorerMode(mode: ExplorerMode) {
+  if (mode === 'multi' && quickRange.value === '1d') {
+    quickRange.value = '1m';
+  }
+  activeMode.value = mode;
+}
+
+function handleSingleSymbolSelect(payload: SymbolSearchSelectPayload) {
+  const cleaned = payload.symbol.trim();
+  if (!cleaned) return;
+  singleSelectedKey.value = cleaned;
+}
+
+function handleMultiSymbolSelect(payload: SymbolSearchSelectPayload) {
+  const key = payload.symbol.trim();
+  if (!key) return;
+  if (!multiSelectedKeys.value.includes(key)) {
+    multiSelectedKeys.value = [...multiSelectedKeys.value, key];
+  }
+  void nextTick(() => {
+    multiSearchQuery.value = '';
+  });
+}
+
+function toggleMultiTarget(key: string) {
+  if (multiSelectedKeys.value.includes(key)) {
+    multiSelectedKeys.value = multiSelectedKeys.value.filter((k) => k !== key);
+  } else {
+    multiSelectedKeys.value = [...multiSelectedKeys.value, key];
+  }
+}
+
+function clearMultiSelection() {
+  multiSelectedKeys.value = [];
+}
+
+function destroyChart() {
+  if (chartInstance) {
+    chartInstance.destroy();
+    chartInstance = null;
+  }
+}
+
+function renderChart() {
+  destroyChart();
+  const canvas = chartCanvasRef.value;
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  if (isIntradayMode.value) {
+    const intra = intradayData.value;
+    if (!intra || intra.points.length === 0) {
+      return;
+    }
+
+    const labels = intra.points.map((pt) => pt.timeLabel);
+    const prices = intra.points.map((pt) => pt.price);
+    const datasets: Chart['data']['datasets'] = [
+      {
+        label: `${intra.symbol} 分時價格 (${intra.interval})`,
+        data: prices,
+        borderColor: '#0284c7',
+        backgroundColor: 'rgba(2, 132, 199, 0.10)',
+        borderWidth: 2,
+        pointRadius: labels.length > 80 ? 0 : 2,
+        pointHoverRadius: 5,
+        spanGaps: true,
+        fill: true,
+        tension: 0.15,
+        order: 1,
+      },
+    ];
+
+    if (intra.previousClose !== null && Number.isFinite(intra.previousClose)) {
+      const prevClose = intra.previousClose;
+      datasets.push({
+        label: '昨收參考價',
+        data: labels.map(() => prevClose),
+        borderColor: '#94a3b8',
+        borderDash: [4, 4],
+        borderWidth: 1,
+        pointRadius: 0,
+        pointHoverRadius: 0,
+        fill: false,
+        order: 2,
+      });
+    }
+
+    chartInstance = new Chart(ctx, {
+      type: 'line',
+      data: { labels, datasets },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: {
+            display: true,
+            position: 'top',
+            labels: { boxWidth: 10, font: { size: 11 } },
+          },
+        },
+        scales: {
+          x: {
+            ticks: {
+              maxTicksLimit: 8,
+              font: { size: 10 },
+              minRotation: 0,
+              maxRotation: 0,
+              autoSkip: true,
+            },
+            grid: { display: false },
+          },
+          y: {
+            ticks: { font: { size: 10 } },
+          },
+        },
+      },
+    });
+    return;
+  }
+
+  if (activeMode.value === 'single') {
+    const res = singleResult.value;
+    if (!res || (res.points.length === 0 && singleTradeMarkers.value.buyMarkers.length === 0 && singleTradeMarkers.value.sellMarkers.length === 0)) {
+      return;
+    }
+
+    const dateSet = new Set<string>(res.points.map((p) => p.date));
+    for (const m of singleTradeMarkers.value.buyMarkers) dateSet.add(m.date);
+    for (const m of singleTradeMarkers.value.sellMarkers) dateSet.add(m.date);
+    const labels = Array.from(dateSet).sort((a, b) => a.localeCompare(b));
+
+    const priceByDate = new Map(res.points.map((p) => [p.date, p.price]));
+    const buyByDate = new Map(singleTradeMarkers.value.buyMarkers.map((m) => [m.date, m]));
+    const sellByDate = new Map(singleTradeMarkers.value.sellMarkers.map((m) => [m.date, m]));
+
+    const lineData = labels.map((d) => priceByDate.get(d) ?? null);
+    const buyData = labels.map((d) => buyByDate.get(d)?.yValue ?? null);
+    const sellData = labels.map((d) => sellByDate.get(d)?.yValue ?? null);
+
+    const datasets: Chart['data']['datasets'] = [
+      {
+        label: `${res.targetKey} 收盤價`,
+        data: lineData,
+        borderColor: '#0e7490',
+        backgroundColor: 'rgba(14, 116, 144, 0.08)',
+        borderWidth: 2,
+        pointRadius: labels.length > 60 ? 0 : 2.5,
+        pointHoverRadius: 5,
+        spanGaps: true,
+        fill: true,
+        tension: 0.15,
+        order: 1,
+      },
+    ];
+
+    if (singleTradeMarkers.value.buyMarkers.length > 0) {
+      datasets.push({
+        label: '買入時間點',
+        data: buyData,
+        borderColor: '#059669',
+        backgroundColor: '#10b981',
+        pointStyle: 'triangle',
+        pointRadius: 7,
+        pointHoverRadius: 9,
+        showLine: false,
+        order: 3,
+      });
+    }
+
+    if (singleTradeMarkers.value.sellMarkers.length > 0) {
+      datasets.push({
+        label: '賣出時間點',
+        data: sellData,
+        borderColor: '#e11d48',
+        backgroundColor: '#f43f5e',
+        pointStyle: 'rectRot',
+        pointRadius: 7,
+        pointHoverRadius: 9,
+        showLine: false,
+        order: 2,
+      });
+    }
+
+    chartInstance = new Chart(ctx, {
+      type: 'line',
+      data: { labels, datasets },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: {
+            display: true,
+            position: 'top',
+            labels: { boxWidth: 10, font: { size: 11 } },
+          },
+          tooltip: {
+            callbacks: {
+              afterBody: (items) => {
+                const dateLabel = items[0]?.label;
+                if (!dateLabel) return [];
+                const lines: string[] = [];
+                const buyMarker = buyByDate.get(dateLabel);
+                if (buyMarker) {
+                  for (const t of buyMarker.trades) {
+                    lines.push(
+                      `▲ 買入 ${t.quantity} 股 @ ${formatPrice(t.unitPrice)}｜實際金額 ${t.currency} ${formatPrice(t.actualAmount)}`,
+                    );
+                  }
+                }
+                const sellMarker = sellByDate.get(dateLabel);
+                if (sellMarker) {
+                  for (const t of sellMarker.trades) {
+                    lines.push(
+                      `◆ 賣出 ${t.quantity} 股 @ ${formatPrice(t.unitPrice)}｜實際金額 ${t.currency} ${formatPrice(t.actualAmount)}`,
+                    );
+                  }
+                }
+                return lines;
+              },
+            },
+          },
+        },
+        scales: {
+          x: {
+            ticks: {
+              maxTicksLimit: 6,
+              font: { size: 10 },
+              minRotation: 0,
+              maxRotation: 0,
+              autoSkip: true,
+              autoSkipPadding: 16,
+              callback(val, tickIndex, ticks) {
+                const labelIdx = typeof val === 'number' ? val : Number(val);
+                return formatTradingViewDateTick(labels, labelIdx, tickIndex, ticks);
+              },
+            },
+            grid: { display: false },
+          },
+          y: {
+            ticks: { font: { size: 10 } },
+          },
+        },
+      },
+    });
+    return;
+  }
+
+  const mRes = multiResult.value;
+  if (!mRes || mRes.dates.length === 0 || mRes.series.length === 0) {
+    return;
+  }
+
+  chartInstance = new Chart(ctx, {
+    type: 'line',
+    data: {
+      labels: mRes.dates,
+      datasets: mRes.series.map((s, idx) => {
+        const color = MULTI_COLORS[idx % MULTI_COLORS.length];
+        return {
+          label: s.targetKey,
+          data: s.percentValues,
+          borderColor: color,
+          backgroundColor: color,
+          borderWidth: 2,
+          pointRadius: mRes.dates.length > 60 ? 0 : 2,
+          pointHoverRadius: 5,
+          spanGaps: true,
+          tension: 0.15,
+        };
+      }),
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: {
+          display: true,
+          position: 'top',
+          labels: { boxWidth: 10, font: { size: 11 } },
+        },
+        tooltip: {
+          callbacks: {
+            label: (ctxItem) => {
+              const val = ctxItem.parsed.y;
+              if (val === null || !Number.isFinite(val)) {
+                return `${ctxItem.dataset.label}: —`;
+              }
+              return `${ctxItem.dataset.label}: ${formatPercent(val)}`;
+            },
+          },
+        },
+      },
+      scales: {
+        x: {
+          ticks: {
+            maxTicksLimit: 6,
+            font: { size: 10 },
+            minRotation: 0,
+            maxRotation: 0,
+            autoSkip: true,
+            autoSkipPadding: 16,
+            callback(val, tickIndex, ticks) {
+              const labelIdx = typeof val === 'number' ? val : Number(val);
+              return formatTradingViewDateTick(mRes.dates, labelIdx, tickIndex, ticks);
+            },
+          },
+          grid: { display: false },
+        },
+        y: {
+          ticks: {
+            font: { size: 10 },
+            callback: (value) => `${Number(value) > 0 ? '+' : ''}${value}%`,
+          },
+        },
+      },
+    },
+  });
+}
+
+/** 僅從本機 IndexedDB 載入所有行情備份與本地交易事件 */
+async function loadLocalData() {
+  isLoading.value = true;
+  try {
+    const [tracked, prices, fx, events, meta] = await Promise.all([
+      getAllTrackedAssetsCache(),
+      getAllPriceSnapshots(),
+      getAllFxSnapshots(),
+      getInvestmentEvents(),
+      getMarketSyncMetadata(),
+    ]);
+    trackedAssets.value = tracked;
+    priceSnapshots.value = prices;
+    fxSnapshots.value = fx;
+    investmentEvents.value = events;
+    syncMeta.value = meta;
+  } finally {
+    isLoading.value = false;
+  }
+}
+
+/** 針對本機少於 2 筆之單一非匯率標的，按需向雲端 D1 查詢 2020 至今歷史日線並寫回 IndexedDB */
+async function ensureOnDemandHistory(rawKey: string) {
+  const cleaned = rawKey.trim();
+  if (!cleaned || cleaned.startsWith('FX:')) return;
+
+  const upper = cleaned.toUpperCase();
+  if (onDemandFetchedSymbols.has(upper)) return;
+
+  const localCount = priceSnapshots.value.filter(
+    (p) => p.symbol.toUpperCase() === upper,
+  ).length;
+  onDemandFetchedSymbols.add(upper);
+
+  if (localCount > 1) return;
+
+  isLoadingHistory.value = true;
+  historyNotice.value = '';
+  try {
+    const res = await fetchMarketHistory({
+      symbols: [cleaned],
+      startDate: '2020-01-01',
+      endDate: getTodayDateString(),
+    });
+    if (res.ok && res.prices.length > 0) {
+      priceSnapshots.value = await getAllPriceSnapshots();
+    } else if (!res.ok) {
+      historyNotice.value = res.message || '暫時無法從雲端載入完整歷史日線';
+    }
+  } finally {
+    isLoadingHistory.value = false;
+  }
+}
+
+async function loadIntradayData() {
+  const cleaned = singleSelectedKey.value.trim();
+  if (!cleaned || !isIntradayMode.value) {
+    intradayData.value = null;
+    intradayError.value = '';
+    return;
+  }
+
+  if (cleaned.startsWith('FX:')) {
+    intradayData.value = null;
+    intradayError.value = '匯率標的暫不提供當日分時走勢，請切換近 1 月以上歷史日線。';
+    return;
+  }
+
+  isLoadingIntraday.value = true;
+  intradayError.value = '';
+  try {
+    const res = await fetchMarketIntraday({
+      symbol: cleaned,
+      interval: intradayInterval.value,
+    });
+    if (!res.ok || !res.data) {
+      intradayData.value = null;
+      intradayError.value = res.message || '目前無當日盤中分時資料';
+      return;
+    }
+    intradayData.value = res.data;
+  } finally {
+    isLoadingIntraday.value = false;
+  }
+}
+
+watch(
+  () => props.initialSymbol,
+  (sym) => {
+    const cleaned = sym?.trim();
+    if (cleaned) {
+      activeMode.value = 'single';
+      singleSelectedKey.value = cleaned;
+      singleSearchQuery.value = cleaned;
+    }
+  },
+  { immediate: true },
+);
+
+watch(
+  [activeMode, singleSelectedKey, quickRange],
+  ([mode, sym, range]) => {
+    if (mode !== 'single' || !sym?.trim()) {
+      intradayData.value = null;
+      intradayError.value = '';
+      return;
+    }
+    if (range === '1d') {
+      void loadIntradayData();
+    } else {
+      void ensureOnDemandHistory(sym);
+    }
+  },
+);
+
+watch(intradayInterval, () => {
+  if (isIntradayMode.value && singleSelectedKey.value.trim()) {
+    void loadIntradayData();
+  }
+});
+
+watch(
+  [activeMode, quickRange, singleResult, multiResult, singleTradeMarkers, intradayData],
+  async () => {
+    await nextTick();
+    renderChart();
+  },
+  { deep: true },
+);
+
+onMounted(async () => {
+  await loadLocalData();
+  if (activeMode.value === 'single' && singleSelectedKey.value.trim()) {
+    if (quickRange.value === '1d') {
+      await loadIntradayData();
+    } else {
+      await ensureOnDemandHistory(singleSelectedKey.value);
+    }
+  }
+  await nextTick();
+  renderChart();
+});
+
+onUnmounted(() => {
+  destroyChart();
+});
+</script>
+
+<template>
+  <div class="space-y-4" data-testid="market-price-explorer">
+    <!-- 頂部控制與本地備份狀態 -->
+    <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+      <div class="flex items-center justify-between gap-2">
+        <div>
+          <h3 class="text-sm font-bold text-slate-800">行情報表</h3>
+          <p class="text-[11px] text-slate-500">
+            本機快取（{{ priceSnapshots.length }} 筆股價 / {{ fxSnapshots.length }} 筆匯率）｜支援隨選歷史與盤中分時
+          </p>
+        </div>
+        <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+          {{ formattedSyncTime }}
+        </span>
+      </div>
+
+      <!-- 模式切換按鈕：單一標的走勢 vs 多標的比較 -->
+      <div class="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          data-testid="market-mode-single"
+          :aria-pressed="activeMode === 'single'"
+          class="rounded-xl border px-3 py-2 text-xs font-bold transition-colors"
+          :class="
+            activeMode === 'single'
+              ? 'border-cyan-700 bg-cyan-50 text-cyan-900'
+              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+          "
+          @click="switchExplorerMode('single')"
+        >
+          單一標的走勢
+        </button>
+        <button
+          type="button"
+          data-testid="market-mode-multi"
+          :aria-pressed="activeMode === 'multi'"
+          class="rounded-xl border px-3 py-2 text-xs font-bold transition-colors"
+          :class="
+            activeMode === 'multi'
+              ? 'border-cyan-700 bg-cyan-50 text-cyan-900'
+              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+          "
+          @click="switchExplorerMode('multi')"
+        >
+          多標的比較
+        </button>
+      </div>
+
+      <!-- 時間區間篩選 -->
+      <div class="flex flex-wrap gap-1.5">
+        <button
+          v-for="item in [
+            { id: '1d', label: '當日' },
+            { id: '1m', label: '近1月' },
+            { id: '3m', label: '近3月' },
+            { id: '6m', label: '近6月' },
+            { id: 'ytd', label: '今年' },
+            { id: '1y', label: '近1年' },
+            { id: 'all', label: '全部' },
+            { id: 'custom', label: '自訂' },
+          ]"
+          :key="item.id"
+          type="button"
+          :data-testid="`quick-range-${item.id}`"
+          class="rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors"
+          :class="
+            quickRange === item.id
+              ? 'bg-cyan-800 text-white'
+              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+          "
+          @click="
+            () => {
+              if (item.id === '1d' && activeMode === 'multi') {
+                activeMode = 'single';
+              }
+              quickRange = item.id as QuickRange;
+            }
+          "
+        >
+          {{ item.label }}
+        </button>
+      </div>
+
+      <div v-if="quickRange === 'custom'" class="grid grid-cols-2 gap-2">
+        <input
+          v-model="startDate"
+          type="date"
+          aria-label="起始日期"
+          class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700"
+        />
+        <input
+          v-model="endDate"
+          type="date"
+          aria-label="結束日期"
+          class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700"
+        />
+      </div>
+    </section>
+
+    <!-- 無備份資料空狀態 -->
+    <div
+      v-if="!isLoading && selectableTargets.length === 0 && !singleSelectedKey"
+      class="rounded-2xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-500"
+    >
+      目前本機尚無雲端行情快取資料，請先於「⚙️ 管理」頁執行同步備份，或透過持倉更新報價（也可直接於上方選取標的載入歷史日線或盤中分時）。
+    </div>
+
+    <!-- 模式 A：單一標的走勢 -->
+    <template v-else-if="activeMode === 'single'">
+      <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+        <div class="space-y-2">
+          <label for="single-target-search" class="block text-xs font-bold text-slate-700">
+            選擇追蹤標的
+          </label>
+          <SymbolSearchInput
+            id="single-target-search"
+            v-model="singleSearchQuery"
+            input-name="singleMarketSearch"
+            input-test-id="input-single-market-search"
+            quick-chips-test-id="single-quick-chips"
+            :quick-chips="quickChipTargets"
+            :local-symbols="searchLocalSymbols"
+            placeholder="輸入代號或名稱檢索（如 2330、台積電、AAPL）"
+            @select="handleSingleSymbolSelect"
+          />
+        </div>
+
+        <div
+          v-if="!singleSelectedKey"
+          data-testid="single-empty-prompt"
+          class="rounded-xl bg-slate-50 p-6 text-center text-xs text-slate-500"
+        >
+          請從上方搜尋框或常用標的選擇一檔標的，檢視價格走勢圖與買賣標記。
+        </div>
+
+        <!-- 當日（1D）按需盤中分時面板 -->
+        <template v-else-if="isIntradayMode">
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-100 bg-sky-50/70 px-3 py-2">
+            <div class="flex items-center gap-1.5">
+              <span class="text-[11px] font-bold text-sky-900">盤中粒度</span>
+              <button
+                type="button"
+                data-testid="intraday-interval-1m"
+                class="rounded-lg px-2 py-0.5 text-[11px] font-bold transition-colors"
+                :class="
+                  intradayInterval === '1m'
+                    ? 'bg-sky-700 text-white'
+                    : 'bg-white text-slate-600 border border-slate-200'
+                "
+                @click="intradayInterval = '1m'"
+              >
+                1m
+              </button>
+              <button
+                type="button"
+                data-testid="intraday-interval-5m"
+                class="rounded-lg px-2 py-0.5 text-[11px] font-bold transition-colors"
+                :class="
+                  intradayInterval === '5m'
+                    ? 'bg-sky-700 text-white'
+                    : 'bg-white text-slate-600 border border-slate-200'
+                "
+                @click="intradayInterval = '5m'"
+              >
+                5m
+              </button>
+            </div>
+            <div class="flex items-center gap-2">
+              <span class="text-[10px] text-sky-800">Edge Cache 60 秒節流，不寫入歷史快照</span>
+              <button
+                type="button"
+                data-testid="btn-refresh-intraday"
+                :disabled="isLoadingIntraday"
+                class="rounded-lg border border-sky-300 bg-white px-2.5 py-1 text-[11px] font-bold text-sky-900 hover:bg-sky-100 disabled:opacity-50"
+                @click="loadIntradayData"
+              >
+                {{ isLoadingIntraday ? '更新中...' : '刷新分時' }}
+              </button>
+            </div>
+          </div>
+
+          <div
+            v-if="isLoadingIntraday && !intradayData"
+            class="rounded-xl bg-slate-50 p-6 text-center text-xs text-slate-500"
+          >
+            正在載入 {{ singleSelectedKey }} 當日盤中分時報價...
+          </div>
+
+          <div
+            v-else-if="intradayError"
+            role="alert"
+            class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-center text-xs text-amber-800"
+          >
+            {{ intradayError }}
+          </div>
+
+          <template v-else-if="intradayData">
+            <div class="grid grid-cols-2 gap-2 sm:grid-cols-4" data-testid="intraday-summary-cards">
+              <div class="rounded-xl bg-slate-50 p-2.5">
+                <div class="text-[10px] text-slate-500">盤中最新價</div>
+                <div class="text-sm font-extrabold text-slate-900 tabular-nums">
+                  {{ formatPrice(intradayData.latestPrice) }}
+                </div>
+                <div class="text-[10px] text-slate-400 tabular-nums">
+                  {{ intradayData.asOfDate }}{{ intradayData.asOfTime ? ` ${intradayData.asOfTime}` : '' }} · {{ intradayData.currency }}
+                </div>
+              </div>
+              <div class="rounded-xl bg-slate-50 p-2.5">
+                <div class="text-[10px] text-slate-500">當日漲跌幅</div>
+                <div
+                  class="text-sm font-extrabold tabular-nums"
+                  :class="
+                    (intradayData.changePercent ?? 0) > 0
+                      ? 'text-emerald-600'
+                      : (intradayData.changePercent ?? 0) < 0
+                        ? 'text-rose-600'
+                        : 'text-slate-700'
+                  "
+                >
+                  {{ formatPercent(intradayData.changePercent) }}
+                </div>
+                <div class="text-[10px] text-slate-400 tabular-nums">
+                  {{
+                    intradayData.changeAmount !== null
+                      ? `${intradayData.changeAmount > 0 ? '+' : ''}${formatPrice(intradayData.changeAmount)}`
+                      : '—'
+                  }}
+                </div>
+              </div>
+              <div class="rounded-xl bg-slate-50 p-2.5">
+                <div class="text-[10px] text-slate-500">昨收參考價</div>
+                <div class="text-sm font-bold text-slate-800 tabular-nums">
+                  {{ formatPrice(intradayData.previousClose) }}
+                </div>
+                <div class="text-[10px] text-slate-400">
+                  {{ intradayData.source }}
+                </div>
+              </div>
+              <div class="rounded-xl bg-slate-50 p-2.5">
+                <div class="text-[10px] text-slate-500">分時點數</div>
+                <div class="text-sm font-bold text-slate-800 tabular-nums">
+                  {{ intradayData.points.length }} 筆
+                </div>
+                <div class="text-[10px] text-slate-400">
+                  狀態：{{ intradayData.marketState }}
+                </div>
+              </div>
+            </div>
+
+            <div class="h-64 w-full" data-testid="intraday-chart-container">
+              <canvas ref="chartCanvasRef" />
+            </div>
+          </template>
+        </template>
+
+        <template v-else>
+          <div
+            v-if="isLoadingHistory"
+            class="rounded-xl border border-cyan-100 bg-cyan-50 px-3 py-2 text-xs text-cyan-800"
+          >
+            正在從雲端資料庫補充 {{ singleSelectedKey }} 歷史日線...
+          </div>
+          <div
+            v-else-if="historyNotice"
+            class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800"
+          >
+            {{ historyNotice }}
+          </div>
+
+          <template v-if="singleResult">
+          <!-- 統計摘要卡片 -->
+          <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div class="rounded-xl bg-slate-50 p-2.5">
+              <div class="text-[10px] text-slate-500">最新價</div>
+              <div class="text-sm font-extrabold text-slate-900 tabular-nums">
+                {{ formatPrice(singleResult.summary.latestPrice) }}
+              </div>
+              <div class="text-[10px] text-slate-400 tabular-nums">
+                {{ singleResult.summary.latestDate || '—' }}
+              </div>
+            </div>
+            <div class="rounded-xl bg-slate-50 p-2.5">
+              <div class="text-[10px] text-slate-500">區間漲跌幅</div>
+              <div
+                class="text-sm font-extrabold tabular-nums"
+                :class="
+                  (singleResult.summary.changePercent ?? 0) > 0
+                    ? 'text-emerald-600'
+                    : (singleResult.summary.changePercent ?? 0) < 0
+                      ? 'text-rose-600'
+                      : 'text-slate-700'
+                "
+              >
+                {{ formatPercent(singleResult.summary.changePercent) }}
+              </div>
+              <div class="text-[10px] text-slate-400 tabular-nums">
+                {{ singleResult.summary.pointCount }} 筆資料
+              </div>
+            </div>
+            <div class="rounded-xl bg-slate-50 p-2.5">
+              <div class="text-[10px] text-slate-500">區間最高</div>
+              <div class="text-sm font-bold text-slate-800 tabular-nums">
+                {{ formatPrice(singleResult.summary.maxPrice) }}
+              </div>
+              <div class="text-[10px] text-slate-400 tabular-nums">
+                {{ singleResult.summary.maxDate || '—' }}
+              </div>
+            </div>
+            <div class="rounded-xl bg-slate-50 p-2.5">
+              <div class="text-[10px] text-slate-500">區間最低</div>
+              <div class="text-sm font-bold text-slate-800 tabular-nums">
+                {{ formatPrice(singleResult.summary.minPrice) }}
+              </div>
+              <div class="text-[10px] text-slate-400 tabular-nums">
+                {{ singleResult.summary.minDate || '—' }}
+              </div>
+            </div>
+          </div>
+
+          <!-- 折線圖（含買賣標記） -->
+          <div class="h-64 w-full" data-testid="single-price-chart-container">
+            <canvas ref="chartCanvasRef" />
+          </div>
+
+          <!-- 買賣紀錄標記說明（若有） -->
+          <div
+            v-if="singleTradeMarkers.buyMarkers.length > 0 || singleTradeMarkers.sellMarkers.length > 0"
+            data-testid="trade-markers-legend"
+            class="rounded-xl border border-cyan-100 bg-cyan-50/70 px-3 py-2 text-[11px] text-cyan-900 flex flex-wrap gap-3"
+          >
+            <span>圖表已標記本機交易紀錄：</span>
+            <span class="font-semibold text-emerald-700">
+              ▲ 買入 {{ singleTradeMarkers.buyMarkers.length }} 日
+            </span>
+            <span class="font-semibold text-rose-700">
+              ◆ 賣出 {{ singleTradeMarkers.sellMarkers.length }} 日
+            </span>
+          </div>
+
+          <!-- 每日歷史價格明細表 -->
+          <div class="overflow-x-auto rounded-xl border border-slate-200">
+            <table class="w-full text-left text-xs" data-testid="single-price-table">
+              <thead class="bg-slate-50 text-[11px] text-slate-500">
+                <tr>
+                  <th class="px-3 py-2 font-semibold">日期</th>
+                  <th class="px-3 py-2 font-semibold text-right">收盤價</th>
+                  <th class="px-3 py-2 font-semibold text-right">日漲跌</th>
+                  <th class="px-3 py-2 font-semibold">交易 / 來源</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                <tr v-if="singleTableRows.length === 0">
+                  <td colspan="4" class="px-3 py-4 text-center text-slate-400">
+                    選定區間內無價格資料
+                  </td>
+                </tr>
+                <tr v-for="pt in singleTableRows" :key="pt.date" class="hover:bg-slate-50">
+                  <td class="px-3 py-2 font-medium text-slate-800 tabular-nums">{{ pt.date }}</td>
+                  <td class="px-3 py-2 text-right font-bold text-slate-900 tabular-nums">
+                    {{ formatPrice(pt.price) }}
+                  </td>
+                  <td
+                    class="px-3 py-2 text-right font-semibold tabular-nums"
+                    :class="
+                      (pt.diffFromPrevious ?? 0) > 0
+                        ? 'text-emerald-600'
+                        : (pt.diffFromPrevious ?? 0) < 0
+                          ? 'text-rose-600'
+                          : 'text-slate-400'
+                    "
+                  >
+                    {{
+                      pt.diffFromPrevious === null
+                        ? '—'
+                        : `${pt.diffFromPrevious > 0 ? '+' : ''}${formatPrice(pt.diffFromPrevious)}`
+                    }}
+                  </td>
+                  <td class="px-3 py-2 text-[11px] text-slate-500 space-y-0.5">
+                    <div v-if="tradeBadgeByDate.get(pt.date)">
+                      <span
+                        v-for="(bm, i) in tradeBadgeByDate.get(pt.date)?.buys"
+                        :key="`b-${i}`"
+                        class="inline-block rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 mr-1"
+                      >
+                        買入 {{ formatPrice(bm.totalActualAmount) }}
+                      </span>
+                      <span
+                        v-for="(sm, i) in tradeBadgeByDate.get(pt.date)?.sells"
+                        :key="`s-${i}`"
+                        class="inline-block rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-800 mr-1"
+                      >
+                        賣出 {{ formatPrice(sm.totalActualAmount) }}
+                      </span>
+                    </div>
+                    <div class="text-[10px] text-slate-400">{{ pt.source || '—' }}</div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          </template>
+        </template>
+      </section>
+    </template>
+
+    <!-- 模式 B：多標的比較 -->
+    <template v-else>
+      <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="text-xs font-bold text-slate-700">
+            複選比較標的（已選 {{ multiSelectedKeys.length }} 檔）
+          </span>
+          <div class="flex gap-1.5">
+            <button
+              v-if="multiSelectedKeys.length > 0"
+              type="button"
+              class="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+              @click="clearMultiSelection"
+            >
+              清除
+            </button>
+          </div>
+        </div>
+
+        <!-- 多標的搜尋加入框（共用 SymbolSearchInput，含常用快捷晶片與 focus 展開） -->
+        <SymbolSearchInput
+          v-model="multiSearchQuery"
+          input-name="multiMarketSearch"
+          input-test-id="input-multi-market-search"
+          quick-chips-test-id="multi-quick-chips"
+          :quick-chips="quickChipTargets"
+          :local-symbols="searchLocalSymbols"
+          placeholder="搜尋代號或名稱以加入比較..."
+          @select="handleMultiSymbolSelect"
+        />
+
+        <!-- 已選比較標的標籤列（僅顯示已選標的，點一下即移除） -->
+        <div
+          v-if="visibleMultiChipTargets.length > 0"
+          class="flex flex-wrap gap-1.5"
+          data-testid="multi-target-selector"
+        >
+          <button
+            v-for="t in visibleMultiChipTargets"
+            :key="t.key"
+            type="button"
+            :data-testid="`multi-target-chip-${t.key}`"
+            :aria-pressed="true"
+            class="rounded-full border border-cyan-700 bg-cyan-800 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-cyan-900"
+            @click="toggleMultiTarget(t.key)"
+          >
+            {{ t.isPreferred ? '★ ' : '' }}{{ t.symbol }} ✕
+          </button>
+        </div>
+
+        <div
+          v-if="multiSelectedKeys.length === 0"
+          data-testid="multi-empty-prompt"
+          class="rounded-xl bg-slate-50 p-6 text-center text-xs text-slate-500"
+        >
+          請點擊上方常用標的或透過搜尋框加入標的進行比較。
+        </div>
+
+        <template v-else-if="multiResult">
+          <!-- 多標的基準日漲跌幅比較圖 -->
+          <div class="h-64 w-full" data-testid="multi-price-chart-container">
+            <canvas ref="chartCanvasRef" />
+          </div>
+
+          <!-- 多標的統計比較表 -->
+          <div class="overflow-x-auto rounded-xl border border-slate-200">
+            <table class="w-full text-left text-xs" data-testid="multi-price-table">
+              <thead class="bg-slate-50 text-[11px] text-slate-500">
+                <tr>
+                  <th class="px-3 py-2 font-semibold">標的</th>
+                  <th class="px-3 py-2 font-semibold text-right">最新價</th>
+                  <th class="px-3 py-2 font-semibold text-right">區間漲跌</th>
+                  <th class="px-3 py-2 font-semibold text-right">區間高低</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                <tr v-for="row in multiResult.rows" :key="row.targetKey" class="hover:bg-slate-50">
+                  <td class="px-3 py-2">
+                    <div class="font-bold text-slate-800">
+                      {{ targetMap.get(row.targetKey)?.isPreferred ? '★ ' : '' }}{{ row.targetKey }}
+                    </div>
+                    <div class="text-[10px] text-slate-400 tabular-nums">
+                      {{ row.latestDate || '—' }}（{{ row.pointCount === 0 && !targetMap.has(row.targetKey) ? '未收錄' : `${row.pointCount} 筆` }}）
+                    </div>
+                  </td>
+                  <td class="px-3 py-2 text-right font-bold text-slate-900 tabular-nums">
+                    {{ formatPrice(row.latestPrice) }}
+                  </td>
+                  <td
+                    class="px-3 py-2 text-right font-bold tabular-nums"
+                    :class="
+                      (row.changePercent ?? 0) > 0
+                        ? 'text-emerald-600'
+                        : (row.changePercent ?? 0) < 0
+                          ? 'text-rose-600'
+                          : 'text-slate-500'
+                    "
+                  >
+                    {{ formatPercent(row.changePercent) }}
+                  </td>
+                  <td class="px-3 py-2 text-right text-[11px] text-slate-600 tabular-nums">
+                    {{ formatPrice(row.minPrice) }} ~ {{ formatPrice(row.maxPrice) }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+      </section>
+    </template>
+  </div>
+</template>

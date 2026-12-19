@@ -1,18 +1,8 @@
-/**
- * @file cloudflareApi.ts
- * @description Cloudflare Workers 與 Cloudflare Access 同源 API 回應分級分類工具
- *
- * 核心職責：
- * 1. 精準區分「Cloudflare 免費額度上限（HTTP 429）」、「後端／伺服器異常（5xx）」、「Cloudflare Access 未認證／過期」與「一般用戶端錯誤（4xx）」。
- * 2. 避免將 HTTP 429（Error 1027）或 5xx HTML 錯誤頁誤判為「需要重新登入認證」。
- * 3. 提供統一且友善的繁體中文錯誤訊息與離線檢查輔助函式。
- */
 
 /** Cloudflare Workers 免費方案超過每日 10 萬次上限（HTTP 429 / Error 1027）之統一提示訊息 */
 export const CLOUDFLARE_RATE_LIMIT_MESSAGE =
   '服務已達今日免費請求上限（HTTP 429），請於明日台灣時間 08:00（UTC 00:00）額度重置後再試。';
 
-/** 網路連線異常或請求遭中斷時之統一提示訊息 */
 export const CLOUDFLARE_NETWORK_ERROR_MESSAGE = '網路連線異常，請確認網路狀態後重試。';
 
 /** Cloudflare API 回應分類結果聯集型別 */
@@ -23,16 +13,10 @@ export type CloudflareApiClassification<T = Record<string, unknown>> =
   | { kind: 'server_error'; status: number; data?: T; message: string }
   | { kind: 'client_error'; status: number; data?: T; message: string };
 
-/**
- * 檢查目前瀏覽器是否明確處於離線狀態
- */
 export function isBrowserOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
-/**
- * 安全抽取錯誤回應 JSON 物件內的 error 訊息字串
- */
 function extractJsonErrorMessage(data: unknown): string {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return '';
   const maybeError = (data as { error?: unknown }).error;
@@ -64,7 +48,6 @@ export async function classifyCloudflareJsonResponse<T = Record<string, unknown>
     };
   }
 
-  // 2. 伺服器與上游閘道異常（HTTP 5xx）
   if (response.status >= 500) {
     if (isJsonContent) {
       try {
@@ -98,7 +81,6 @@ export async function classifyCloudflareJsonResponse<T = Record<string, unknown>
     return { kind: 'auth_required' };
   }
 
-  // 4. 非 JSON 回應（例如 200 HTML 登入頁視為需認證；其餘 4xx 視為用戶端請求異常）
   if (!isJsonContent) {
     if (response.status >= 400) {
       return {
@@ -110,7 +92,6 @@ export async function classifyCloudflareJsonResponse<T = Record<string, unknown>
     return { kind: 'auth_required' };
   }
 
-  // 5. 解析 JSON 並區分正常與 4xx 失敗回應
   let data: T;
   try {
     data = (await response.json()) as T;

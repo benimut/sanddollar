@@ -1,13 +1,3 @@
-/**
- * @file tests/unit/workerAccessJwt.spec.ts
- * @description Worker `/api/*` 程式層 Cloudflare Access JWT 縱深防禦與路由保護測試
- *
- * 測試範圍：
- * 1. `worker/auth/accessJwt.ts`：`verifyCloudflareAccessRequest` 與 `clearAccessJwksCache` 之完整 JWT 驗簽、宣告檢查、降級格式驗證與 JWKS 快取行為。
- * 2. `worker/index.ts`：`worker.fetch` 對本機／非本機 `/api/*` 端點、`/api/auth?logout=1` 例外與靜態資產路徑之防護整合行為。
- *
- * 注意：本檔案所有網域、Team Domain、AUD、Email 與金鑰皆為純合成假資料。
- */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import worker from '../../worker/index';
@@ -16,29 +6,20 @@ import {
   clearAccessJwksCache,
 } from '../../worker/auth/accessJwt';
 
-/** 純合成測試用應用來源網址 */
 const SYNTHETIC_APP_ORIGIN = 'https://test-app.example.workers.dev';
 /** 純合成測試用 Cloudflare Access Team Domain */
 const SYNTHETIC_TEAM_DOMAIN = 'https://test-team.cloudflareaccess.com';
-/** 純合成測試用另一個無關 Team Domain（驗證跨租戶阻擋） */
 const SYNTHETIC_OTHER_TEAM_DOMAIN = 'https://other-team.cloudflareaccess.com';
-/** 純合成測試用 Access Application AUD */
 const SYNTHETIC_AUD = 'test-aud-123';
-/** 純合成測試用使用者 Email */
 const SYNTHETIC_EMAIL = 'tester@example.com';
-/** 固定測試基準時間（秒） */
 const FIXED_NOW_SECONDS = 1_800_000_000;
 
-/** 測試用 RS256 金鑰與公開 JWK 包裝結構 */
 interface SyntheticRsaKeyMaterial {
   kid: string;
   privateKey: CryptoKey;
   publicJwk: JsonWebKey & { kid: string; alg: string; use: string };
 }
 
-/**
- * 將位元組陣列或 UTF-8 字串編碼為無填充 Base64URL 字串
- */
 function encodeBase64Url(input: Uint8Array | string): string {
   const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input;
   let binary = '';
@@ -48,9 +29,6 @@ function encodeBase64Url(input: Uint8Array | string): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
-/**
- * 使用 Web Crypto API 即時產生測試用 RS256 金鑰對與公開 JWK
- */
 async function generateSyntheticRs256Key(kid: string): Promise<SyntheticRsaKeyMaterial> {
   const keyPair = await crypto.subtle.generateKey(
     {
@@ -114,9 +92,6 @@ async function signSyntheticAccessJwt(options: {
   return `${signingInput}.${encodedSignature}`;
 }
 
-/**
- * 組裝不具簽章之三段 JWT（供未設定 CF_ACCESS_AUD 時測試格式、iss 與 exp 檢核）
- */
 function buildUnsignedJwt(
   payload: Record<string, unknown>,
   header: Record<string, unknown> = { alg: 'RS256', typ: 'JWT', kid: 'unsigned-kid' }
@@ -148,9 +123,6 @@ function createMockCertsFetcher(
   return { fetcher, calls };
 }
 
-/**
- * 建立測試用 Worker Env 物件
- */
 function createWorkerEnv(
   overrides: Partial<{
     ASSETS: Fetcher;
@@ -341,7 +313,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         const keyMaterial = await generateSyntheticRs256Key('kid-valid-01');
         const { fetcher, calls } = createMockCertsFetcher(() => [keyMaterial.publicJwk]);
 
-        // 情境 A：aud 為字串陣列
         const jwtWithArrayAud = await signSyntheticAccessJwt({
           key: keyMaterial,
           payloadOverrides: { aud: ['other-aud', SYNTHETIC_AUD] },
@@ -356,7 +327,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         );
         expect(resA).toEqual({ ok: true, teamDomain: SYNTHETIC_TEAM_DOMAIN });
 
-        // 情境 B：aud 為單一字串
         const jwtWithStringAud = await signSyntheticAccessJwt({
           key: keyMaterial,
           payloadOverrides: { aud: SYNTHETIC_AUD },
@@ -382,7 +352,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
           CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN,
         };
 
-        // 情境 A：aud 為單一字串且命中第一組
         const jwtProd = await signSyntheticAccessJwt({
           key: keyMaterial,
           payloadOverrides: { aud: 'aud-prod-1' },
@@ -396,7 +365,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         );
         expect(resProd).toEqual({ ok: true, teamDomain: SYNTHETIC_TEAM_DOMAIN });
 
-        // 情境 B：aud 為字串陣列且包含第二組
         const jwtPreview = await signSyntheticAccessJwt({
           key: keyMaterial,
           payloadOverrides: { aud: ['other', 'aud-preview-2'] },
@@ -410,7 +378,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         );
         expect(resPreview).toEqual({ ok: true, teamDomain: SYNTHETIC_TEAM_DOMAIN });
 
-        // 情境 C：攜帶未授權第三組 aud-unknown-3 應回傳 401
         const jwtUnknown = await signSyntheticAccessJwt({
           key: keyMaterial,
           payloadOverrides: { aud: 'aud-unknown-3' },
@@ -456,7 +423,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         const { fetcher } = createMockCertsFetcher(() => [keyMaterial.publicJwk]);
         const validJwt = await signSyntheticAccessJwt({ key: keyMaterial });
         const [headerSeg, payloadSeg, sigSeg] = validJwt.split('.');
-        // 篡改第一個字元而非最後一個字元：RSA-2048 簽章（256 bytes）編碼為 Base64URL 後最後一字元含 unused padding bits，改第一個字元才保證改變實質簽章位元組
         const flippedFirstChar = sigSeg.startsWith('A') ? 'B' : 'A';
         const tamperedSigJwt = `${headerSeg}.${payloadSeg}.${flippedFirstChar}${sigSeg.slice(1)}`;
 
@@ -557,11 +523,9 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         const secondKey = await generateSyntheticRs256Key('kid-rotation-2');
 
         const { fetcher, calls } = createMockCertsFetcher((_url, callCount) => {
-          // 第一次抓取僅回傳舊金鑰；金鑰輪替重新抓取後才回傳新金鑰
           return callCount === 1 ? [firstKey.publicJwk] : [firstKey.publicJwk, secondKey.publicJwk];
         });
 
-        // 第 1 次：使用第一把金鑰（應抓取 certs 1 次）
         const jwt1 = await signSyntheticAccessJwt({ key: firstKey });
         const res1 = await verifyCloudflareAccessRequest(
           new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, {
@@ -573,7 +537,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         expect(res1).toEqual({ ok: true, teamDomain: SYNTHETIC_TEAM_DOMAIN });
         expect(calls).toHaveLength(1);
 
-        // 第 2 次：同一個 kid 應直接命中快取，不再重新抓取 certs
         const res1Cached = await verifyCloudflareAccessRequest(
           new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, {
             headers: { 'Cf-Access-Jwt-Assertion': jwt1 },
@@ -584,7 +547,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         expect(res1Cached).toEqual({ ok: true, teamDomain: SYNTHETIC_TEAM_DOMAIN });
         expect(calls).toHaveLength(1);
 
-        // 第 3 次：遇見未知新 kid-rotation-2，應重新抓取 certs 一次並成功驗簽
         const jwt2 = await signSyntheticAccessJwt({ key: secondKey });
         const res2 = await verifyCloudflareAccessRequest(
           new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, {
@@ -724,7 +686,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         email: SYNTHETIC_EMAIL,
       });
 
-      // 情境 A：env.CF_ACCESS_TEAM_DOMAIN 已設定時，即使未帶 JWT 或帶有偽造 iss 之未驗簽 JWT，一律導向環境變數設定的 teamDomain logout
       const envWithTeam = createWorkerEnv({
         CF_ACCESS_AUD: SYNTHETIC_AUD,
         CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN,
@@ -748,7 +709,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         expect(setCookieHeader).toContain('CF_AppSession=;');
       }
 
-      // 情境 B：env.CF_ACCESS_TEAM_DOMAIN 未設定時，即使帶有含合法 teamDomain iss 的未驗簽 JWT 標頭，仍應忽略並導回站內
       const envWithoutTeam = createWorkerEnv();
       const resWithoutTeam = await worker.fetch(
         new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?logout=1&returnTo=/settings`, {
@@ -793,7 +753,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
       const expectedTeamLogoutRoot = `${SYNTHETIC_TEAM_DOMAIN}/cdn-cgi/access/logout?returnTo=${encodeURIComponent(safeOriginRoot)}`;
 
       for (const payload of maliciousReturnToPayloads) {
-        // 1. logout=1（有設定 CF_ACCESS_TEAM_DOMAIN）
         const logoutTeamRes = await worker.fetch(
           new Request(
             `${SYNTHETIC_APP_ORIGIN}/api/auth?logout=1&returnTo=${encodeURIComponent(payload)}`,
@@ -806,7 +765,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         expect(logoutTeamLoc).toBe(expectedTeamLogoutRoot);
         expect(logoutTeamLoc).not.toContain('evil.com');
 
-        // 1b. logout=1（未編碼之原始 query 向量，覆蓋 /%5Cevil.com 等直接輸入）
         const logoutRawTeamRes = await worker.fetch(
           new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?logout=1&returnTo=${payload}`, {
             method: 'GET',
@@ -816,7 +774,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         expect(logoutRawTeamRes.status).toBe(302);
         expect(logoutRawTeamRes.headers.get('Location')).toBe(expectedTeamLogoutRoot);
 
-        // 2. logout=1（未設定 CF_ACCESS_TEAM_DOMAIN，導回站內根路徑）
         const logoutLocalRes = await worker.fetch(
           new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?logout=1&returnTo=${payload}`, {
             method: 'GET',
@@ -826,7 +783,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         expect(logoutLocalRes.status).toBe(302);
         expect(logoutLocalRes.headers.get('Location')).toBe(safeOriginRoot);
 
-        // 3. 一般登入導回（攜帶有效 RS256 JWT，不含 check=1 與 logout=1）
         for (const queryReturnTo of [encodeURIComponent(payload), payload]) {
           const authRedirectRes = await worker.fetch(
             new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?returnTo=${queryReturnTo}`, {
@@ -890,7 +846,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         }
       }
 
-      // 完整設定下，無效 iss 或過期 JWT 應回傳 401
       const fullEnv = createWorkerEnv({
         CF_ACCESS_AUD: SYNTHETIC_AUD,
         CF_ACCESS_TEAM_DOMAIN: SYNTHETIC_TEAM_DOMAIN,
@@ -1050,7 +1005,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         '/api',
       ];
 
-      // 1. 完整設定下未帶 JWT：皆應回傳 401，且絕不呼叫 ASSETS.fetch
       for (const path of malformedApiPaths) {
         const method = path.toLowerCase().includes('parse-invoice') ? 'POST' : 'GET';
         const res = await worker.fetch(new Request(`${SYNTHETIC_APP_ORIGIN}${path}`, { method }), fullEnv);
@@ -1059,7 +1013,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
       }
       expect(assetsFetchSpy).not.toHaveBeenCalled();
 
-      // 2. 缺設定下未帶 JWT：皆應 Fail-Closed 回傳 503，且絕不呼叫 ASSETS.fetch
       for (const path of malformedApiPaths) {
         const method = path.toLowerCase().includes('parse-invoice') ? 'POST' : 'GET';
         const res = await worker.fetch(
@@ -1071,7 +1024,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
       }
       expect(assetsFetchSpy).not.toHaveBeenCalled();
 
-      // 3. 攜帶有效 RS256 JWT：//api/auth?check=1 應正規化並通過回 200；/API/parse-invoice 與裸 /api 應回傳 404 JSON
       const multiSlashAuthRes = await worker.fetch(
         new Request(`${SYNTHETIC_APP_ORIGIN}//api/auth?check=1`, {
           method: 'GET',
@@ -1118,7 +1070,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
       });
       const incompleteEnv = createWorkerEnv();
 
-      // 200 成功回應
       const okRes = await worker.fetch(
         new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, {
           method: 'GET',
@@ -1129,7 +1080,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
       expect(okRes.status).toBe(200);
       expect(okRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
 
-      // 401 未授權回應
       const unauthRes = await worker.fetch(
         new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, { method: 'GET' }),
         fullEnv
@@ -1137,7 +1087,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
       expect(unauthRes.status).toBe(401);
       expect(unauthRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
 
-      // 404 未知路由回應
       const notFoundRes = await worker.fetch(
         new Request(`${SYNTHETIC_APP_ORIGIN}/api/unknown-endpoint`, {
           method: 'GET',
@@ -1148,7 +1097,6 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
       expect(notFoundRes.status).toBe(404);
       expect(notFoundRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
 
-      // 503 錯誤回應（Fail-Closed 設定缺失 & 後端依賴未設定）
       const failClosedRes = await worker.fetch(
         new Request(`${SYNTHETIC_APP_ORIGIN}/api/auth?check=1`, { method: 'GET' }),
         incompleteEnv

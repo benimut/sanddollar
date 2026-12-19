@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createApp } from 'vue';
-import ReportView from '@/components/ReportView.vue';
+import { ReportView } from '@/features/daily-report';
 import {
   calculateFinancialSummary,
   calculateSummaryPercentages,
@@ -15,7 +15,6 @@ import * as db from '@/db';
 import type { ExpenseRecord, IncomeRecord, MonthlyReward } from '@/types';
 import * as dateUtils from '@/utils/date';
 
-// Mock Chart.js 實例追蹤陣列
 const mockChartInstances: any[] = [];
 
 vi.mock('chart.js', async (importOriginal) => {
@@ -39,7 +38,6 @@ vi.mock('chart.js', async (importOriginal) => {
   };
 });
 
-// Mock 資料庫收支與回饋記錄
 const mockExpensesData: ExpenseRecord[] = [
   {
     id: 1,
@@ -96,9 +94,6 @@ vi.mock('@/db', () => ({
 }));
 
 describe('統計報表數據轉換核心模組 (report utility)', () => {
-  // ==========================================
-  // 1. 財務摘要計算函式 calculateFinancialSummary
-  // ==========================================
   describe('calculateFinancialSummary - 財務核心摘要計算', () => {
     it('當無任何收支與回饋記錄時，應安全回傳各項總和為 0 的財務摘要', () => {
       const summary = calculateFinancialSummary([], [], []);
@@ -151,7 +146,6 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
 
       const summary = calculateFinancialSummary([], mockIncomes, mockRewards);
 
-      // 總進帳 = 52000 + 15000 + 650 + 320 = 67970
       expect(summary.totalIncome).toBe(67970);
       expect(summary.totalExpense).toBe(0);
       expect(summary.balance).toBe(67970);
@@ -212,7 +206,6 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
 
       const summary = calculateFinancialSummary(mockExpenses, [], []);
 
-      // 總支出 = 1250 + 2980 = 4230
       expect(summary.totalIncome).toBe(0);
       expect(summary.totalExpense).toBe(4230);
       expect(summary.balance).toBe(-4230);
@@ -240,7 +233,6 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
         },
       ];
 
-      // 情境 A: 收入 > 支出 -> 正結餘 (盈餘)
       const mockExpensesA: ExpenseRecord[] = [
         {
           date: '2024-11-06',
@@ -258,7 +250,6 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
       expect(summaryA.totalExpense).toBe(30000);
       expect(summaryA.balance).toBe(20500);
 
-      // 情境 B: 收入 < 支出 -> 負結餘 (赤字)
       const mockExpensesB: ExpenseRecord[] = [
         {
           date: '2024-11-06',
@@ -278,9 +269,6 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
     });
   });
 
-  // ==========================================
-  // 2. 分類圓餅圖數據轉換函式 generateCategoryPieData
-  // ==========================================
   describe('generateCategoryPieData - 收支分類圓餅圖資料轉換', () => {
     it('當無資料時，應回傳安全空資料結構，不應拋出錯誤', () => {
       const expensePie = generateCategoryPieData([], [], 'expense');
@@ -380,7 +368,6 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
 
       const pieData = generateCategoryPieData(mockExpenses, [], 'expense');
 
-      // 預期分類：餐飲: 350 + 200 = 550；服飾: 2000 - 200 = 1800；交通: 150
       expect(pieData.labels).toContain('餐飲');
       expect(pieData.labels).toContain('服飾');
       expect(pieData.labels).toContain('交通');
@@ -393,7 +380,6 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
       expect(pieData.datasets[0].data[clothingIndex]).toBe(1800);
       expect(pieData.datasets[0].data[trafficIndex]).toBe(150);
 
-      // 檢查顏色設定是否與 labels 數量相符
       expect(pieData.datasets[0].backgroundColor).toHaveLength(pieData.labels.length);
       pieData.datasets[0].backgroundColor.forEach((color) => {
         expect(typeof color).toBe('string');
@@ -508,12 +494,6 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
 
       const pieData = generateCategoryPieData([], mockIncomes, 'income');
 
-      // 預期分類：
-      // 薪資: 50000
-      // 投資: 8000
-      // 獎金: 20000 + 3000 = 23000
-      // 兼職: 6000
-      // 轉帳: 3500
       expect(pieData.labels).toContain('薪資');
       expect(pieData.labels).toContain('投資');
       expect(pieData.labels).toContain('獎金');
@@ -532,14 +512,10 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
       expect(pieData.datasets[0].data[partTimeIdx]).toBe(6000);
       expect(pieData.datasets[0].data[transferIdx]).toBe(3500);
 
-      // 檢查顏色設定
       expect(pieData.datasets[0].backgroundColor).toHaveLength(5);
     });
   });
 
-  // ==========================================
-  // 3. 0 軸正負堆疊長條圖數據轉換函式 generateStackedBarData
-  // ==========================================
   describe('generateStackedBarData - 0 軸正負堆疊長條圖資料轉換', () => {
     it('當無任何資料且未指定月份時，應回傳空 labels 與空 datasets', () => {
       const result = generateStackedBarData([], [], []);
@@ -595,7 +571,6 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
 
       const result = generateStackedBarData(mockExpenses, mockIncomes, mockRewards);
 
-      // 自動推導並排序月份：2024-09, 2024-10, 2024-11
       expect(result.labels).toEqual(['2024-09', '2024-10', '2024-11']);
     });
 
@@ -628,7 +603,6 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
 
       expect(result.labels).toEqual(['2024-10', '2024-11', '2024-12']);
 
-      // 檢查薪資 dataset，應在 2024-10 為正數 50000，其餘月份為 0
       const salaryDataset = result.datasets.find((d) => d.label === '收入 - 薪資');
       expect(salaryDataset).toBeDefined();
       expect(salaryDataset?.data).toEqual([50000, 0, 0]);
@@ -751,7 +725,6 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
 
       expect(result.labels).toEqual(['2024-10', '2024-11']);
 
-      // 檢查支出分類 (支出 - 餐飲、支出 - 交通) 位於右柱 (stack: 'expense') 且數值 >= 0
       const foodDs = result.datasets.find((ds) => ds.label === '支出 - 餐飲');
       expect(foodDs).toBeDefined();
       expect(foodDs?.stack).toBe('expense');
@@ -765,7 +738,6 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
       expect(trafficDs?.stack).toBe('expense');
       expect(trafficDs?.data).toEqual([800, 0]);
 
-      // 檢查收入分類 (收入 - 薪資、收入 - 兼職) 位於左柱 (stack: 'income') 且數值 >= 0
       const salaryDs = result.datasets.find((ds) => ds.label === '收入 - 薪資');
       expect(salaryDs).toBeDefined();
       expect(salaryDs?.stack).toBe('income');
@@ -779,7 +751,6 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
       expect(partTimeDs?.stack).toBe('income');
       expect(partTimeDs?.data).toEqual([0, 8000]);
 
-      // 檢查回饋 dataset 位於左柱 (stack: 'income')，label 為「每月回饋」且數值 >= 0
       const rewardDs = result.datasets.find((ds) => ds.label === '每月回饋');
       expect(rewardDs).toBeDefined();
       expect(rewardDs?.stack).toBe('income');
@@ -790,14 +761,7 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
     });
   });
 
-  // ==========================================
-  // 4. 月份擷取排序共用輔助函式 extractAvailableMonths
-  // ==========================================
   describe('extractAvailableMonths (月份擷取排序輔助函式)', () => {
-    /**
-     * 測試案例 1：基本去重與來源整合
-     * 驗證多來源（支出、收入、回饋）之 YYYY-MM 月份萃取、去重與預設降冪排序 (desc)。
-     */
     it('案例 1：基本去重與來源整合 - 能從支出、收入與回饋多來源中正確擷取 YYYY-MM 並去重，且預設依月份降冪排序 (desc)', () => {
       const expenses = [
         { date: '2025-10-15' },
@@ -813,17 +777,11 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
         { yearMonth: '2025-12' },
       ] as MonthlyReward[];
 
-      // @ts-ignore - 執行紅燈調用
       const result = extractAvailableMonths(expenses, incomes, rewards);
 
-      // 預設降冪排序：2025-12, 2025-11, 2025-10, 2025-09
       expect(result).toEqual(['2025-12', '2025-11', '2025-10', '2025-09']);
     });
 
-    /**
-     * 測試案例 2：排序方向支援
-     * 驗證 order 選項為 'asc'（升冪）與 'desc'（降冪）時的時序排序，跨年度亦維持正確字典序。
-     */
     it('案例 2：排序方向支援 - 支援 order="asc" (升冪) 與 order="desc" (降冪)，跨年度時能正確維持時間軸時序', () => {
       const expenses = [
         { date: '2026-02-15' },
@@ -834,76 +792,48 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
         { date: '2026-01-10' },
       ] as IncomeRecord[];
 
-      // 1. 指定 order: 'asc'（由舊至新，時間軸圖表常用）
-      // @ts-ignore
       const ascResult = extractAvailableMonths(expenses, incomes, [], { order: 'asc' });
       expect(ascResult).toEqual(['2025-11', '2025-12', '2026-01', '2026-02']);
 
-      // 2. 指定 order: 'desc'（由新至舊，下拉選單常用）
-      // @ts-ignore
       const descResult = extractAvailableMonths(expenses, incomes, [], { order: 'desc' });
       expect(descResult).toEqual(['2026-02', '2026-01', '2025-12', '2025-11']);
     });
 
-    /**
-     * 測試案例 3：額外月份納入支援 (extraMonths)
-     * 驗證透過 extraMonths 強制指定當前月份或已選取月份時，能安全整合並進行去重與排序。
-     */
     it('案例 3：額外月份納入支援 - 傳入 extraMonths 時能強制納入指定月份，並與既有記錄自動去重與排序', () => {
       const expenses = [
         { date: '2025-08-15' },
         { date: '2025-09-10' },
       ] as ExpenseRecord[];
       const currentMonth = '2025-10';
-      const selectedMonth = '2025-09'; // 與 expenses 重複
+      const selectedMonth = '2025-09';
       const customMonth = '2025-11';
 
-      // @ts-ignore
       const result = extractAvailableMonths(expenses, [], [], {
         order: 'desc',
         extraMonths: [currentMonth, selectedMonth, customMonth, '2025-08'], // 包含重複項
       });
 
-      // 驗證額外月份與記錄月份均正確去重並依降冪排序
       expect(result).toEqual(['2025-11', '2025-10', '2025-09', '2025-08']);
     });
 
-    /**
-     * 測試案例 4：邊界空值安全處理
-     * 驗證在無參數、空陣列、null、undefined 或陣列內含無效空物件時，系統穩健不拋錯。
-     */
     it('案例 4：邊界空值安全處理 - 面對無參數、空陣列、null、undefined 或陣列內含空物件時安全回傳不拋錯', () => {
-      // 1. 完全不帶參數
-      // @ts-ignore
       expect(extractAvailableMonths()).toEqual([]);
 
-      // 2. 傳入空陣列
-      // @ts-ignore
       expect(extractAvailableMonths([], [], [])).toEqual([]);
 
-      // 3. 傳入 null 與 undefined
-      // @ts-ignore
       expect(extractAvailableMonths(null, undefined, null)).toEqual([]);
 
-      // 4. 陣列內部包含 null、undefined 或無 date/yearMonth 之空物件
       const dirtyExpenses = [null, undefined, {}, { date: undefined }, { date: '' }] as any;
       const dirtyIncomes = [undefined, { date: null }] as any;
       const dirtyRewards = [{}, { yearMonth: undefined }] as any;
-      // @ts-ignore
       expect(extractAvailableMonths(dirtyExpenses, dirtyIncomes, dirtyRewards)).toEqual([]);
 
-      // 5. 無資料記錄但有提供有效 extraMonths 時，應回傳處理後之 extraMonths
-      // @ts-ignore
       const withExtraOnly = extractAvailableMonths(null, null, null, {
         extraMonths: ['2025-06', null, undefined, ''],
       });
       expect(withExtraOnly).toEqual(['2025-06']);
     });
 
-    /**
-     * 測試案例 5：異常與髒資料格式防禦
-     * 驗證嚴格的正則驗證機制，安全過濾非 YYYY-MM 格式、月份超出範圍 (01-12) 及髒資料。
-     */
     it('案例 5：異常與髒資料格式防禦 - 能嚴格過濾非 YYYY-MM 格式、畸形月份 (如 2025-13) 與非法字串，保留有效月份', () => {
       const malformedExpenses = [
         { date: 'not-a-date' },
@@ -932,20 +862,15 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
         '2025-07', // 合法有效
       ];
 
-      // @ts-ignore
       const result = extractAvailableMonths(malformedExpenses, [], malformedRewards, {
         extraMonths: dirtyExtraMonths,
         order: 'asc',
       });
 
-      // 預期僅保留有效月份並去重升冪：2025-05, 2025-06, 2025-07
       expect(result).toEqual(['2025-05', '2025-06', '2025-07']);
     });
   });
 
-  // ==========================================
-  // 5. 財務摘要百分比計算與格式化
-  // ==========================================
   describe('calculateSummaryPercentages & formatSummaryPercentage - 摘要百分比計算', () => {
     it('有總進帳且盈餘時，應以總進帳為 100% 基準計算各項百分比並格式化至小數點後 1 位', () => {
       const rates = calculateSummaryPercentages({
@@ -997,9 +922,6 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
     });
   });
 
-  // ==========================================
-  // 6. 分類圓餅圖月份篩選與細項圓餅圖（前 5 大 + 其他）
-  // ==========================================
   describe('generateCategoryPieData (targetMonth) & generateDetailPieData', () => {
     const sampleExpenses: ExpenseRecord[] = [
       {
@@ -1141,7 +1063,6 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
     });
 
     it('generateDetailPieData 支出模式：依每筆正向商品明細作圖，標籤格式為「名稱 (商家 日期)」，超過 5 筆保留前 5 大其餘加總為「其他」', () => {
-      // 2026-11 共有 7 個正向品項：1490, 1250, 900, 350, 200, 120, 80（折扣 -5 排除；10月 9999 排除）
       const pie = generateDetailPieData(sampleExpenses, [], 'expense', {
         targetMonth: '2026-11',
         topN: 5,
@@ -1155,7 +1076,6 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
         '鮮奶 (全聯 11/05)',
         '其他',
       ]);
-      // 前 5 大：1490, 1250, 900, 350, 200；其餘：120 + 80 = 200
       expect(pie.datasets[0].data).toEqual([1490, 1250, 900, 350, 200, 200]);
       expect(pie.datasets[0].backgroundColor).toHaveLength(6);
     });
@@ -1200,15 +1120,11 @@ describe('統計報表數據轉換核心模組 (report utility)', () => {
         '二手拍賣 (11/18)',
         '其他',
       ]);
-      // 其餘：900 + 300 = 1200
       expect(pie.datasets[0].data).toEqual([50000, 12000, 8000, 6000, 2500, 1200]);
     });
   });
 });
 
-// ==========================================
-// 4. ReportView.vue 元件真實圖表與假 SVG 排斥測試
-// ==========================================
 describe('ReportView.vue - 報表元件圖表動態渲染與假 SVG 排除驗證', () => {
   beforeEach(() => {
     mockChartInstances.length = 0;
@@ -1242,9 +1158,6 @@ describe('ReportView.vue - 報表元件圖表動態渲染與假 SVG 排除驗證
     }
   });
 
-  /**
-   * 輔助函式：掛載 ReportView 元件並提供清理機制
-   */
   function mountReportView() {
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -1261,9 +1174,6 @@ describe('ReportView.vue - 報表元件圖表動態渲染與假 SVG 排除驗證
     };
   }
 
-  /**
-   * 等待所有非同步微任務與定時器完成
-   */
   async function flushAsyncWork() {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
@@ -1273,18 +1183,15 @@ describe('ReportView.vue - 報表元件圖表動態渲染與假 SVG 排除驗證
     await flushAsyncWork();
 
     try {
-      // 尋找包含「每月收支」標題的卡片區塊
       const allCards = Array.from(container.querySelectorAll('div'));
       const barCard = allCards.find((card) =>
         card.textContent?.includes('每月收支')
       );
       expect(barCard).toBeDefined();
 
-      // 該長條圖卡片區塊內必須存在真實的 <canvas> 元素（非靜態向量 SVG）
       const barCanvas = barCard?.querySelector('canvas');
       expect(barCanvas).not.toBeNull();
 
-      // 整體元件應同時擁有圓餅圖與長條圖兩個 canvas 元素
       const canvases = container.querySelectorAll('canvas');
       expect(canvases.length).toBeGreaterThanOrEqual(2);
     } finally {
@@ -1297,14 +1204,12 @@ describe('ReportView.vue - 報表元件圖表動態渲染與假 SVG 排除驗證
     await flushAsyncWork();
 
     try {
-      // 驗證預設起訖區間為今年 (YYYY-01 ~ YYYY-12)
       const currentYear = new Date().getFullYear();
       const startInput = container.querySelector('#report-start-month') as HTMLInputElement;
       const endInput = container.querySelector('#report-end-month') as HTMLInputElement;
       expect(startInput?.value).toBe(`${currentYear}-01`);
       expect(endInput?.value).toBe(`${currentYear}-12`);
 
-      // 驗證預設今年長條圖列出今年 1~12 月且不會退回包含 2024-11
       let barChartInstance = mockChartInstances.find(
         (inst) => inst.config?.type === 'bar'
       );
@@ -1312,7 +1217,6 @@ describe('ReportView.vue - 報表元件圖表動態渲染與假 SVG 排除驗證
       expect(barChartInstance.config.data.labels).toHaveLength(12);
       expect(barChartInstance.config.data.labels).not.toContain('2024-11');
 
-      // 點擊「全部」快選按鈕後，應顯示包含 2024-11 的歷史資料
       const allBtn = Array.from(container.querySelectorAll('button')).find((b) =>
         b.textContent?.trim() === '全部'
       );
@@ -1325,23 +1229,19 @@ describe('ReportView.vue - 報表元件圖表動態渲染與假 SVG 排除驗證
         .pop();
       expect(barChartInstance).toBeDefined();
 
-      // 驗證傳入之長條圖資料與設定符合 0 軸堆疊規格
       expect(barChartInstance.config.data).toBeDefined();
       expect(barChartInstance.config.data.labels).toContain('2024-11');
 
-      // datasets 必須有資料且 stack 依收支分別為 'income' 或 'expense'
       const datasets = barChartInstance.config.data.datasets;
       expect(datasets.length).toBeGreaterThan(0);
       datasets.forEach((ds: any) => {
         expect(['income', 'expense']).toContain(ds.stack);
       });
 
-      // 驗證 x 與 y 軸尺度皆設定為 stacked: true，且 y 軸從 0 開始
       expect(barChartInstance.config.options?.scales?.x?.stacked).toBe(true);
       expect(barChartInstance.config.options?.scales?.y?.stacked).toBe(true);
       expect(barChartInstance.config.options?.scales?.y?.beginAtZero).toBe(true);
 
-      // 驗證自訂分組圖例區塊呈現收入、支出、回饋各一列
       const legendGroups = container.querySelector('[data-testid="bar-legend-groups"]');
       expect(legendGroups).not.toBeNull();
       expect(legendGroups?.textContent).toContain('收入：');
@@ -1358,13 +1258,11 @@ describe('ReportView.vue - 報表元件圖表動態渲染與假 SVG 排除驗證
     await flushAsyncWork();
 
     try {
-      // 第一次載入應產生長條圖實例
       const initialBarChart = mockChartInstances.find(
         (inst) => inst.config?.type === 'bar'
       );
       expect(initialBarChart).toBeDefined();
 
-      // 透過黑盒操作：點擊「近3月」區間篩選按鈕觸發長條圖重新載入與重繪
       const rangeBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
         (b) => b.textContent?.includes('近3月')
       );
@@ -1381,13 +1279,12 @@ describe('ReportView.vue - 報表元件圖表動態渲染與假 SVG 排除驗證
   describe('規格 v1.4: ReportView 本地時區防護 (Timezone Safeguard)', () => {
     it('在跨月邊界的清晨時區下，ReportView 財務摘要預設選中月份應為本地時區年月而非 UTC 年月', async () => {
       // 模擬跨月邊界：本地時間 (台灣 GMT+8) 為 2026-11-01 02:30:00，此時 UTC 為 2026-10-31 18:30:00 (10月份)
-      // 若誤用 new Date().toISOString().slice(0, 7) 會誤取得 2026-10
       // 規格要求必須依本地時區採用 2026-11 (getCurrentMonthString())
       const fakeDate = new Date('2026-11-01T02:30:00+08:00');
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(fakeDate);
 
-      const expectedLocalMonth = `${fakeDate.getFullYear()}-${String(fakeDate.getMonth() + 1).padStart(2, '0')}`; // '2026-11'
+      const expectedLocalMonth = `${fakeDate.getFullYear()}-${String(fakeDate.getMonth() + 1).padStart(2, '0')}`;
 
       try {
         const { container, cleanup } = mountReportView();
@@ -1411,7 +1308,6 @@ describe('ReportView.vue - 報表元件圖表動態渲染與假 SVG 排除驗證
 
   describe('規格 v1.5: 報表快速月份區間調用時區模組 (ReportView Quick Range ShiftMonth)', () => {
     it('點擊「近3月」快選按鈕時，起訖月份區間正確設置為當前月份及其前 2 個月，且透過 shiftMonth 運算以避免時區月差', async () => {
-      // 模擬特定時間：2026-03-15
       const fakeDate = new Date('2026-03-15T12:00:00+08:00');
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(fakeDate);
@@ -1423,24 +1319,20 @@ describe('ReportView.vue - 報表元件圖表動態渲染與假 SVG 排除驗證
         await flushAsyncWork();
 
         try {
-          // 取得「近3月」快選按鈕
           const quickRangeBtns = Array.from(container.querySelectorAll<HTMLButtonElement>('button'));
           const btn3Months = quickRangeBtns.find(
             (b) => b.textContent?.trim() === '近3月' || b.textContent?.trim() === '近3個月'
           );
           expect(btn3Months, '應存在「近3月」快選按鈕').toBeDefined();
 
-          // 點擊「近3月」按鈕
           btn3Months!.click();
           await flushAsyncWork();
 
-          // 1. 驗證調用了 shiftMonth 來計算月份區間 (當前月份 2026-03，往前推 2 個月)
           expect(
             shiftMonthSpy,
             '點擊「近3月」快選按鈕時，應調用 shiftMonth 進行時區安全之月份位移運算'
           ).toHaveBeenCalledWith('2026-03', -2);
 
-          // 2. 驗證起訖月份輸入框 DOM 數值
           const startMonthInput = container.querySelector<HTMLInputElement>('#report-start-month');
           const endMonthInput = container.querySelector<HTMLInputElement>('#report-end-month');
 
@@ -1474,7 +1366,6 @@ describe('ReportView.vue - 報表元件圖表動態渲染與假 SVG 排除驗證
         expect(amountBtn.getAttribute('aria-pressed')).toBe('false');
         expect(monthSelect).not.toBeNull();
 
-        // 1. 掛載後預設即為百分比模式，當月無資料時三欄應直接顯示「—」
         expect(container.querySelector('[data-testid="summary-expense-card"]')?.textContent).toContain('—');
         expect(container.querySelector('[data-testid="summary-income-card"]')?.textContent).toContain('—');
         expect(container.querySelector('[data-testid="summary-balance-card"]')?.textContent).toContain('—');
@@ -1482,17 +1373,14 @@ describe('ReportView.vue - 報表元件圖表動態渲染與假 SVG 排除驗證
           '當月無進帳紀錄，無法計算百分比'
         );
 
-        // 2. 切換月份至有資料的 2024-11（總進帳 50500、總支出 1200、結餘 49300）
         monthSelect!.value = '2024-11';
         monthSelect!.dispatchEvent(new Event('change'));
         await flushAsyncWork();
 
-        // 1200 / 50500 = 2.4%、50500 / 50500 = 100.0%、49300 / 50500 = 97.6%
         expect(container.querySelector('[data-testid="summary-expense-card"]')?.textContent).toContain('2.4%');
         expect(container.querySelector('[data-testid="summary-income-card"]')?.textContent).toContain('100.0%');
         expect(container.querySelector('[data-testid="summary-balance-card"]')?.textContent).toContain('97.6%');
 
-        // 3. 點擊「金額」切換為金額模式 -> 顯示 NT$ 金額
         amountBtn.click();
         await flushAsyncWork();
 
@@ -1502,7 +1390,6 @@ describe('ReportView.vue - 報表元件圖表動態渲染與假 SVG 排除驗證
         expect(container.querySelector('[data-testid="summary-income-card"]')?.textContent).toContain('NT$ 50500');
         expect(container.querySelector('[data-testid="summary-balance-card"]')?.textContent).toContain('NT$ 49300');
 
-        // 4. 再點擊「百分比」可正常切回百分比模式
         percentBtn.click();
         await flushAsyncWork();
 
@@ -1541,7 +1428,6 @@ describe('ReportView.vue - 報表元件圖表動態渲染與假 SVG 排除驗證
       await flushAsyncWork();
 
       try {
-        // 切換月份至 2024-11，驗證圓餅圖同步顯示該月分類資料
         const monthSelect = container.querySelector<HTMLSelectElement>('#summary-month-select')!;
         monthSelect.value = '2024-11';
         monthSelect.dispatchEvent(new Event('change'));
@@ -1552,7 +1438,6 @@ describe('ReportView.vue - 報表元件圖表動態渲染與假 SVG 排除驗證
         const categoryPie = mockChartInstances.filter((inst) => inst.config?.type === 'pie').pop();
         expect(categoryPie.config.data.labels).toEqual(['餐飲', '日用品']);
 
-        // 點擊「細項」按鈕切換至細項模式
         const detailBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
           (b) => b.textContent?.trim() === '細項'
         );
@@ -1573,7 +1458,6 @@ describe('ReportView.vue - 報表元件圖表動態渲染與假 SVG 排除驗證
         ]);
         expect(detailPie.config.data.datasets[0].data).toEqual([600, 500, 400, 300, 200, 100]);
 
-        // 切換至「收入細項」
         const incomeDetailBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
           (b) => b.textContent?.trim() === '收入細項'
         );

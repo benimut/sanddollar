@@ -1,56 +1,13 @@
-/**
- * @file settings_view.spec.ts
- * @description Sand Dollar 設定頁面 (SettingsView.vue) 與 App.vue 導覽整合、表單連動及測試斷言強化（切片 B）單元測試套件
- *
- * 涵蓋測試範疇：
- * 1. 導覽與標題/元件渲染：
- *    - 渲染 App.vue 時，底部導覽列包含「設定」分頁按鈕，點擊後能切換至設定頁面。
- *    - 保留原有的備份功能：介面具備 #backup-file-input、#btn-restore-backup 以及匯出備份按鈕。
- *    - 還原成功時，介面訊息應包含「支付方式」、「收入來源」、「回饋來源」之筆數回饋。
- * 2. 分類 CRUD 測試：
- *    - 顯示分類列表（支出分類與收入分類切換）。
- *    - 新增分類：填入名稱後點擊新增，列表成功出現新分類。
- *    - 編輯分類：點擊編輯按鈕後修改名稱儲存，列表內容更新。
- *    - 刪除分類：點擊刪除按鈕後，該分類自列表中移除。
- * 3. 支付方式 CRUD 測試：
- *    - 新增支付方式：輸入名稱並新增，列表顯示新支付方式。
- *    - 編輯支付方式：點擊編輯修改名稱，儲存後更新。
- *    - 刪除支付方式：點擊刪除後移除。
- * 4. 收入來源 CRUD 測試：
- *    - 新增收入來源：輸入名稱並新增，列表顯示新收入來源。
- *    - 編輯收入來源：修改名稱儲存後更新。
- *    - 刪除收入來源：點擊刪除後移除。
- * 5. 回饋來源 CRUD 測試：
- *    - 新增回饋來源：輸入名稱並新增，列表顯示新回饋來源。
- *    - 編輯回饋來源：修改名稱儲存後更新。
- *    - 刪除回饋來源：點擊刪除後移除。
- * 6. 清除所有資料（二次同意防呆機制）測試：
- *    - 點擊「清除所有資料」按鈕 (#btn-clear-all-data)，展開/出現第一次確認提示。
- *    - 若在第一次確認點擊取消，資料不被清除。
- *    - 點擊第一次確認按鈕 (#btn-confirm-clear-1)，出現第二次警示確認。
- *    - 若在第二次確認點擊取消，資料不被清除。
- *    - 點擊第二次確認按鈕 (#btn-confirm-clear-2)，資料庫完全被清空（呼叫 clearAllDatabaseData），並顯示清除成功訊息 (#clear-success-message)。
- * 7. 表單與設定連動測試：
- *    - IncomeForm.vue:
- *      - 收入來源下拉選單選項來自 incomeSources 設定表。
- *      - 當選取「+ 新增收入來源...」並送出儲存時，自動呼叫 addIncomeSource 將新來源持久化至設定表。
- *    - RewardForm.vue:
- *      - 回饋來源下拉選單選項來自 rewardSources 設定表。
- *      - 當選取「+ 新增回饋來源...」並送出儲存時，自動呼叫 addRewardSource 將新來源持久化至設定表。
- */
 
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createApp, nextTick } from 'vue';
 import App from '@/App.vue';
-import SettingsView from '@/components/SettingsView.vue';
-import ExpenseForm from '@/components/ExpenseForm.vue';
-import IncomeForm from '@/components/IncomeForm.vue';
-import RewardForm from '@/components/RewardForm.vue';
+import { SettingsView } from '@/features/daily-settings';
+import { ExpenseForm, IncomeForm, RewardForm } from '@/features/daily-entry';
 import { db } from '@/db';
 import * as dbModule from '@/db';
 
-// 宣告掛載測試結果介面
 interface MountResult {
   app: any;
   vm: any;
@@ -58,9 +15,6 @@ interface MountResult {
   cleanup: () => void;
 }
 
-/**
- * 掛載 Vue 元件至真實 DOM 容器中
- */
 function mountComponent(Component: any, props = {}): MountResult {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -78,18 +32,12 @@ function mountComponent(Component: any, props = {}): MountResult {
   };
 }
 
-/**
- * 輔助函式：等待 Vue 響應式週期與 microtask 佇列刷新
- */
 async function flushAsync(ms = 60) {
   await nextTick();
   await new Promise((resolve) => setTimeout(resolve, ms));
   await nextTick();
 }
 
-/**
- * 輔助函式：取得 SettingsView 元件
- */
 async function loadSettingsViewComponent(): Promise<any> {
   return SettingsView;
 }
@@ -116,27 +64,20 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
     vi.restoreAllMocks();
   });
 
-  // ==========================================
-  // 1. App.vue 導覽與設定頁面整合渲染
-  // ==========================================
   describe('1. 導覽與標題/元件渲染 (App.vue 整合)', () => {
     it('渲染 App.vue 時，底部導覽列包含「設定」分頁按鈕，點擊後能切換至設定頁面', async () => {
       const { container, cleanup } = mountComponent(App);
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      // 尋找底部導覽列中的所有 tab 按鈕
       const tabs = Array.from(container.querySelectorAll('button[role="tab"]')) as HTMLButtonElement[];
       
-      // 依規格書要求，底部導覽列應具備「設定」分頁
       const settingsTab = tabs.find((btn) => btn.textContent?.includes('設定'));
       expect(settingsTab, '底部導覽列必須包含「設定」分頁按鈕').toBeDefined();
 
-      // 點擊設定分頁按鈕
       settingsTab?.click();
       await flushAsync();
 
-      // 驗證進入設定頁面：畫面主區域應呈現設定頁面標題或標識
       const hasSettingsContent =
         container.textContent?.includes('設定') ||
         container.querySelector('#settings-view') !== null ||
@@ -149,12 +90,10 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      // 尋找底部導覽列中的所有 tab 按鈕
       const tabs = Array.from(container.querySelectorAll('button[role="tab"]')) as HTMLButtonElement[];
       const settingsTab = tabs.find((btn) => btn.textContent?.includes('設定'));
       expect(settingsTab, '底部導覽列必須包含「設定」分頁按鈕').toBeDefined();
 
-      // 驗證設定 Tab 按鈕純文字內容只包含「設定」，不應依賴或包含「備份」輔助文字（如 sr-only 相容文字）
       const tabText = settingsTab?.textContent || '';
       expect(tabText).toContain('設定');
       expect(tabText, '設定 Tab 不得再包含「備份」文字').not.toContain('備份');
@@ -165,14 +104,12 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      // 點擊「設定」分頁按鈕
       const tabs = Array.from(container.querySelectorAll('button[role="tab"]')) as HTMLButtonElement[];
       const settingsTab = tabs.find((btn) => btn.textContent?.includes('設定'));
       expect(settingsTab, '底部導覽列必須具備「設定」分頁按鈕').toBeDefined();
       settingsTab?.click();
       await flushAsync();
 
-      // 驗證必備備份匯入 DOM 元素
       const backupFileInput = container.querySelector('#backup-file-input');
       expect(backupFileInput, '介面必須具備備份檔案選擇器 (#backup-file-input)').not.toBeNull();
 
@@ -180,7 +117,6 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       expect(restoreBackupBtn, '介面必須具備匯入備份按鈕 (#btn-restore-backup)').not.toBeNull();
       expect(restoreBackupBtn?.textContent).toContain('匯入備份 (JSON)');
 
-      // 驗證匯出備份按鈕存在
       const allButtons = Array.from(container.querySelectorAll('button')) as HTMLButtonElement[];
       const exportBtn = allButtons.find((btn) =>
         btn.id === 'btn-export-backup' || btn.textContent?.includes('匯出備份') || btn.textContent?.includes('匯出')
@@ -189,7 +125,6 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
     });
 
     it('選擇備份檔後先列出會加入的內容預覽（未寫入），取消不異動資料，確認後才合併寫入並顯示各類筆數', async () => {
-      // 預先存入一筆既有支付方式，確認合併匯入會保留不覆蓋
       await db.paymentMethods.add({ name: '現金', isDefault: false, isPreferred: true });
 
       const SettingsViewComp = await loadSettingsViewComponent();
@@ -267,7 +202,6 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
         await flushAsync(100);
       };
 
-      // 1. 選檔後應先彈出預覽視窗，此時尚未寫入資料庫
       await dispatchBackupFile(mockBackup);
 
       const dialog = container.querySelector('[data-testid="backup-import-dialog"]') as HTMLDialogElement;
@@ -280,11 +214,9 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       expect(dialog.querySelector('[data-testid="backup-preview-total-add"]')?.textContent).toContain('8');
       expect(dialog.querySelector('[data-testid="backup-preview-total-skip"]')?.textContent).toContain('1');
 
-      // 尚未點擊確認前，資料庫應維持原狀
       expect(await db.expenses.count()).toBe(0);
       expect(await db.paymentMethods.count()).toBe(1);
 
-      // 2. 點擊「取消」應關閉視窗且資料庫完全未寫入
       const cancelBtn = dialog.querySelector('#btn-cancel-backup-import') as HTMLButtonElement;
       cancelBtn.click();
       await flushAsync(50);
@@ -292,7 +224,6 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       expect(await db.expenses.count()).toBe(0);
       expect(await db.paymentMethods.count()).toBe(1);
 
-      // 3. 再次選檔並點擊「確認加入」，此時才實際合併寫入資料庫
       await dispatchBackupFile(mockBackup);
       const confirmBtn = dialog.querySelector('#btn-confirm-backup-import') as HTMLButtonElement;
       expect(confirmBtn.disabled).toBe(false);
@@ -303,7 +234,6 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       expect(await db.expenses.count()).toBe(1);
       expect(await db.incomes.count()).toBe(1);
       expect(await db.rewards.count()).toBe(1);
-      // 原有「現金」保留，加上新併入的「LINE Pay」共 2 筆
       expect((await db.paymentMethods.toArray()).map((m) => m.name)).toEqual(
         expect.arrayContaining(['現金', 'LINE Pay'])
       );
@@ -316,7 +246,6 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       expect(statusText, '匯入成功訊息應包含「店家」筆數回饋').toContain('店家 1 筆');
       expect(statusText, '應提示略過的重複筆數').toContain('略過 1 筆');
 
-      // 4. 再次選取同一份備份檔：全部已存在，顯示無新項目提示且停用確認按鈕
       await dispatchBackupFile(mockBackup);
       expect(dialog.hasAttribute('open')).toBe(true);
       expect(dialog.querySelector('[data-testid="backup-preview-empty-notice"]')).not.toBeNull();
@@ -364,9 +293,6 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
     });
   });
 
-  // ==========================================
-  // 2. 分類 CRUD 測試 (Category Management)
-  // ==========================================
   describe('2. 分類 CRUD 測試', () => {
     it('顯示分類列表，並支援支出分類與收入分類切換', async () => {
       const SettingsViewComp = await loadSettingsViewComponent();
@@ -376,7 +302,6 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      // 預設應有分類切換按鈕/分頁 (支出分類 / 收入分類)
       const expenseTab = container.querySelector('#tab-category-expense') ||
         Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('支出'));
       const incomeTab = container.querySelector('#tab-category-income') ||
@@ -385,7 +310,6 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       expect(expenseTab, '必須具備切換支出分類的按鈕或標籤').toBeDefined();
       expect(incomeTab, '必須具備切換收入分類的按鈕或標籤').toBeDefined();
 
-      // 點擊切換至支出分類
       (expenseTab as HTMLElement)?.click();
       await flushAsync();
       expect(container.querySelector('#category-list, .category-list'), '應能呈現分類列表').not.toBeNull();
@@ -399,13 +323,11 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      // 切換至支出分類
       const expenseTab = container.querySelector('#tab-category-expense') ||
         Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('支出'));
       (expenseTab as HTMLElement)?.click();
       await flushAsync();
 
-      // 填入新增分類名稱
       const input = (container.querySelector('#input-category-name') ||
         container.querySelector('input[placeholder*="分類"]')) as HTMLInputElement;
       expect(input, '必須具備分類名稱輸入框').not.toBeNull();
@@ -413,14 +335,12 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       input.dispatchEvent(new Event('input'));
       await flushAsync();
 
-      // 點擊新增按鈕
       const addBtn = (container.querySelector('#btn-add-category') ||
         Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('新增分類') || b.textContent?.includes('新增'))) as HTMLButtonElement;
       expect(addBtn, '必須具備新增分類按鈕').not.toBeNull();
       addBtn.click();
       await flushAsync();
 
-      // 驗證列表成功呈現「寵物日常」
       expect(container.textContent).toContain('寵物日常');
     });
 
@@ -428,7 +348,6 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       const SettingsViewComp = await loadSettingsViewComponent();
       expect(SettingsViewComp, 'SettingsView.vue 元件必須存在').toBeTruthy();
 
-      // 預先在資料庫或介面中寫入一筆自訂分類
       if (db?.categories) {
         await db.categories.add({ name: '舊分類名', type: 'expense', isDefault: false });
       }
@@ -437,14 +356,12 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      // 找到編輯按鈕
       const editBtn = (container.querySelector('.btn-edit-category') ||
         Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('編輯') || b.getAttribute('aria-label') === '編輯')) as HTMLButtonElement;
       expect(editBtn, '分類列表項目應具備編輯按鈕').toBeDefined();
       editBtn?.click();
       await flushAsync();
 
-      // 輸入修改後名稱
       const editInput = (container.querySelector('.input-edit-category') ||
         container.querySelector('#input-category-name') ||
         container.querySelector('input[type="text"]')) as HTMLInputElement;
@@ -453,13 +370,11 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       editInput.dispatchEvent(new Event('input'));
       await flushAsync();
 
-      // 點擊儲存按鈕
       const saveBtn = (container.querySelector('.btn-save-category') ||
         Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('儲存') || b.textContent?.includes('確認'))) as HTMLButtonElement;
       saveBtn?.click();
       await flushAsync();
 
-      // 驗證更新後名稱出現
       expect(container.textContent).toContain('更新分類名');
       expect(container.textContent).not.toContain('舊分類名');
     });
@@ -478,21 +393,16 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
 
       expect(container.textContent).toContain('欲刪除分類');
 
-      // 找到刪除按鈕
       const deleteBtn = (container.querySelector('.btn-delete-category') ||
         Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('刪除') || b.getAttribute('aria-label') === '刪除')) as HTMLButtonElement;
       expect(deleteBtn, '分類項目應具備刪除按鈕').toBeDefined();
       deleteBtn?.click();
       await flushAsync();
 
-      // 驗證已被移除
       expect(container.textContent).not.toContain('欲刪除分類');
     });
   });
 
-  // ==========================================
-  // 3. 支付方式 CRUD 測試 (Payment Method Management)
-  // ==========================================
   describe('3. 支付方式 CRUD 測試', () => {
     it('新增支付方式：輸入名稱並新增，列表顯示新支付方式', async () => {
       const SettingsViewComp = await loadSettingsViewComponent();
@@ -572,9 +482,6 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
     });
   });
 
-  // ==========================================
-  // 4. 收入來源 CRUD 測試 (Income Source Management)
-  // ==========================================
   describe('4. 收入來源 CRUD 測試', () => {
     it('新增收入來源：輸入名稱並新增，列表顯示新收入來源', async () => {
       const SettingsViewComp = await loadSettingsViewComponent();
@@ -654,9 +561,6 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
     });
   });
 
-  // ==========================================
-  // 5. 回饋來源 CRUD 測試 (Reward Source Management)
-  // ==========================================
   describe('5. 回饋來源 CRUD 測試', () => {
     it('新增回饋來源：輸入名稱並新增，列表顯示新回饋來源', async () => {
       const SettingsViewComp = await loadSettingsViewComponent();
@@ -736,12 +640,9 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
     });
   });
 
-  // ==========================================
   // 6. 清除所有資料（二次同意防呆機制）測試
-  // ==========================================
   describe('6. 清除所有資料（二次同意防呆機制）測試', () => {
     async function seedTestData() {
-      // 寫入支出、收入、回饋與分類記錄
       if (db.expenses) {
         await db.expenses.add({
           date: '2026-11-10',
@@ -784,24 +685,20 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      // 點擊觸發清除所有資料按鈕
       const clearBtn = container.querySelector('#btn-clear-all-data') as HTMLButtonElement;
       expect(clearBtn, '必須具備「清除所有資料」觸發按鈕 (#btn-clear-all-data)').not.toBeNull();
       clearBtn.click();
       await flushAsync();
 
-      // 出現第一次確認提示與確認按鈕
       const confirmBtn1 = container.querySelector('#btn-confirm-clear-1');
       expect(confirmBtn1, '點擊後應出現第一次確認按鈕 (#btn-confirm-clear-1)').not.toBeNull();
 
-      // 點擊取消按鈕
       const cancelBtn1 = (container.querySelector('#btn-cancel-clear-1') ||
         Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('取消'))) as HTMLButtonElement;
       expect(cancelBtn1, '應具備第一次取消按鈕').not.toBeNull();
       cancelBtn1.click();
       await flushAsync();
 
-      // 驗證第一次確認提示關閉，且資料庫資料保持原樣未被清除
       const expensesCount = await db.expenses.count();
       const incomesCount = await db.incomes.count();
       expect(expensesCount).toBeGreaterThan(0);
@@ -817,28 +714,23 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      // 點擊觸發清除所有資料
       const clearBtn = container.querySelector('#btn-clear-all-data') as HTMLButtonElement;
       clearBtn?.click();
       await flushAsync();
 
-      // 點擊第一次確認
       const confirmBtn1 = container.querySelector('#btn-confirm-clear-1') as HTMLButtonElement;
       confirmBtn1?.click();
       await flushAsync();
 
-      // 出現第二次確認按鈕
       const confirmBtn2 = container.querySelector('#btn-confirm-clear-2');
       expect(confirmBtn2, '點擊第一次確認後應出現第二次防呆警示確認按鈕 (#btn-confirm-clear-2)').not.toBeNull();
 
-      // 點擊第二次取消按鈕
       const cancelBtn2 = (container.querySelector('#btn-cancel-clear-2') ||
         Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('取消'))) as HTMLButtonElement;
       expect(cancelBtn2, '應具備第二次取消按鈕').not.toBeNull();
       cancelBtn2.click();
       await flushAsync();
 
-      // 驗證資料仍未被清除
       const expensesCount = await db.expenses.count();
       expect(expensesCount).toBeGreaterThan(0);
     });
@@ -848,32 +740,26 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       const SettingsViewComp = await loadSettingsViewComponent();
       expect(SettingsViewComp, 'SettingsView.vue 元件必須存在').toBeTruthy();
 
-      // 建立 clearAllDatabaseData 監聽 spy
       const clearSpy = vi.spyOn(dbModule, 'clearAllDatabaseData');
 
       const { container, cleanup } = mountComponent(SettingsViewComp);
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      // 1. 觸發清除所有資料
       const clearBtn = container.querySelector('#btn-clear-all-data') as HTMLButtonElement;
       clearBtn?.click();
       await flushAsync();
 
-      // 2. 點擊第一次確認
       const confirmBtn1 = container.querySelector('#btn-confirm-clear-1') as HTMLButtonElement;
       confirmBtn1?.click();
       await flushAsync();
 
-      // 3. 點擊第二次確認
       const confirmBtn2 = container.querySelector('#btn-confirm-clear-2') as HTMLButtonElement;
       confirmBtn2?.click();
       await flushAsync(100);
 
-      // 驗證 clearAllDatabaseData 明確被呼叫
       expect(clearSpy).toHaveBeenCalled();
 
-      // 驗證資料庫所有主要表格皆已被清空
       const expensesCount = await db.expenses.count();
       const incomesCount = await db.incomes.count();
       const rewardsCount = await db.rewards.count();
@@ -881,16 +767,12 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       expect(incomesCount, '收入資料表應清空').toBe(0);
       expect(rewardsCount, '回饋資料表應清空').toBe(0);
 
-      // 驗證介面顯示清除成功訊息 (#clear-success-message 存在且包含「成功」文字)
       const successMsg = container.querySelector('#clear-success-message');
       expect(successMsg, '介面必須具備清除成功訊息元素 (#clear-success-message)').not.toBeNull();
       expect(successMsg?.textContent).toContain('成功');
     });
   });
 
-  // ==========================================
-  // 7. 表單與設定連動測試 (IncomeForm & RewardForm)
-  // ==========================================
   describe('7. 表單與設定連動測試', () => {
     describe('IncomeForm.vue 收入來源連動', () => {
       it('驗證收入來源下拉選單選項來自 incomeSources 設定表', async () => {
@@ -912,12 +794,10 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       });
 
       it('資料庫歷史記錄 incomes 中若有「舊外包」，但 incomeSources 設定表中沒有，選單中不應包含「舊外包」', async () => {
-        // 設定表僅包含「薪資」
         await db.incomeSources.bulkAdd([
           { name: '薪資', isDefault: true },
         ]);
 
-        // 歷史表記錄包含「舊外包」
         await db.incomes.add({
           date: '2026-10-01',
           source: '舊外包',
@@ -949,19 +829,16 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
         const select = container.querySelector('#income-source-select') as HTMLSelectElement;
         expect(select, 'IncomeForm 必須包含 #income-source-select 下拉選單').not.toBeNull();
 
-        // 選取「+ 新增收入來源...」
         select.value = '__add_new__';
         select.dispatchEvent(new Event('change'));
         await flushAsync();
 
-        // 填入自訂收入來源名稱
         const customInput = container.querySelector('#custom-income-source-input') as HTMLInputElement;
         expect(customInput, '選取新增來源時應出現自訂輸入框 (#custom-income-source-input)').not.toBeNull();
         customInput.value = '獎金紅包';
         customInput.dispatchEvent(new Event('input'));
         await flushAsync();
 
-        // 填入金額
         const amountInput = container.querySelector('#income-amount') as HTMLInputElement;
         if (amountInput) {
           amountInput.value = '8800';
@@ -969,14 +846,12 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
         }
         await flushAsync();
 
-        // 點擊送出按鈕
         const submitBtn = (container.querySelector('#btn-submit-income') ||
           container.querySelector('button[type="submit"]')) as HTMLButtonElement;
         expect(submitBtn, '必須具備儲存收入按鈕 (#btn-submit-income)').not.toBeNull();
         submitBtn.click();
         await flushAsync(100);
 
-        // 驗證自動呼叫 addIncomeSource 將新來源持久化至設定表
         expect(addIncomeSourceSpy).toHaveBeenCalledWith('獎金紅包');
       });
 
@@ -992,19 +867,16 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
         const select = container.querySelector('#income-source-select') as HTMLSelectElement;
         expect(select, 'IncomeForm 必須包含 #income-source-select 下拉選單').not.toBeNull();
 
-        // 選取「+ 新增收入來源...」
         select.value = '__add_new__';
         select.dispatchEvent(new Event('change'));
         await flushAsync();
 
-        // 確認展開自訂輸入框，但不填寫自訂名稱
         const customInput = container.querySelector('#custom-income-source-input') as HTMLInputElement;
         expect(customInput, '選取新增來源時應出現自訂輸入框 (#custom-income-source-input)').not.toBeNull();
         customInput.value = '';
         customInput.dispatchEvent(new Event('input'));
         await flushAsync();
 
-        // 填入金額
         const amountInput = container.querySelector('#income-amount') as HTMLInputElement;
         if (amountInput) {
           amountInput.value = '6600';
@@ -1012,14 +884,12 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
         }
         await flushAsync();
 
-        // 點擊送出按鈕
         const submitBtn = (container.querySelector('#btn-submit-income') ||
           container.querySelector('button[type="submit"]')) as HTMLButtonElement;
         expect(submitBtn, '必須具備儲存收入按鈕 (#btn-submit-income)').not.toBeNull();
         submitBtn.click();
         await flushAsync(100);
 
-        // 驗證阻擋儲存並顯示錯誤訊息
         expect(addIncomeSpy).not.toHaveBeenCalled();
         expect(addIncomeSourceSpy).not.toHaveBeenCalled();
         expect(container.querySelector('#income-error-message')?.textContent).toContain('請輸入新收入來源名稱');
@@ -1046,12 +916,10 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       });
 
       it('資料庫歷史記錄 rewards 中若有「舊點數」，但 rewardSources 設定表中沒有，選單中不應包含「舊點數」', async () => {
-        // 設定表僅包含「現金回饋」
         await db.rewardSources.bulkAdd([
           { name: '現金回饋', isDefault: false },
         ]);
 
-        // 歷史表記錄包含「舊點數」
         await db.rewards.add({
           yearMonth: '2026-10',
           sourceName: '舊點數',
@@ -1080,19 +948,16 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
         const select = container.querySelector('#reward-source-select') as HTMLSelectElement;
         expect(select, 'RewardForm 必須包含 #reward-source-select 下拉選單').not.toBeNull();
 
-        // 選取「+ 新增回饋來源...」
         select.value = '__add_new__';
         select.dispatchEvent(new Event('change'));
         await flushAsync();
 
-        // 填入自訂回饋來源名稱
         const customInput = container.querySelector('#custom-reward-source-input') as HTMLInputElement;
         expect(customInput, '選取新增來源時應出現自訂輸入框 (#custom-reward-source-input)').not.toBeNull();
         customInput.value = 'P幣回饋';
         customInput.dispatchEvent(new Event('input'));
         await flushAsync();
 
-        // 填入金額
         const amountInput = container.querySelector('#reward-amount') as HTMLInputElement;
         if (amountInput) {
           amountInput.value = '120';
@@ -1100,22 +965,17 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
         }
         await flushAsync();
 
-        // 點擊送出按鈕
         const submitBtn = (container.querySelector('#btn-submit-reward') ||
           container.querySelector('button[type="submit"]')) as HTMLButtonElement;
         expect(submitBtn, '必須具備儲存回饋按鈕 (#btn-submit-reward)').not.toBeNull();
         submitBtn.click();
         await flushAsync(100);
 
-        // 驗證自動呼叫 addRewardSource 將新來源持久化至設定表
         expect(addRewardSourceSpy).toHaveBeenCalledWith('P幣回饋');
       });
     });
   });
 
-  // ==========================================
-  // 8. 設為預設功能 UI 切換與各表單自動帶入預設測試
-  // ==========================================
   describe('8. 設為預設功能 UI 與表單自動帶入預設驗證', () => {
     it('設定頁點擊星號按鈕後應切換各清單的預設項目，且實心/空心星號正確顯示', async () => {
       await db.categories.bulkAdd([
@@ -1131,13 +991,11 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       activeCleanups.push(cleanup);
       await flushAsync(80);
 
-      // 驗證分類列表有星號按鈕，且第二項「餐飲」為空心星號
       const catDefaultBtns = Array.from(container.querySelectorAll('.btn-default-category')) as HTMLButtonElement[];
       expect(catDefaultBtns).toHaveLength(2);
       expect(catDefaultBtns[0].getAttribute('data-is-default')).toBe('true');
       expect(catDefaultBtns[1].getAttribute('data-is-default')).toBe('false');
 
-      // 點擊第二項「餐飲」的星號設為預設
       catDefaultBtns[1].click();
       await flushAsync(80);
 
@@ -1146,7 +1004,6 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       expect(updatedCatBtns[1].getAttribute('data-is-default')).toBe('true');
       expect(await dbModule.getPreferredCategoryName('expense')).toBe('餐飲');
 
-      // 驗證支付方式星號切換
       const pmDefaultBtns = Array.from(container.querySelectorAll('.btn-default-payment-method')) as HTMLButtonElement[];
       expect(pmDefaultBtns).toHaveLength(2);
       pmDefaultBtns[1].click();
@@ -1173,7 +1030,6 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       expect(catSelect0.value).toBe('餐飲');
       expect(pmSelect.value).toBe('現金');
 
-      // 手動把第 1 筆明細分類改成「交通」後，點擊「+ 新增商品」，第 2 筆應沿用「交通」
       catSelect0.value = '交通';
       catSelect0.dispatchEvent(new Event('change'));
       await flushAsync();
@@ -1220,9 +1076,6 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
     });
   });
 
-  // ==========================================
-  // 9. 紙本發票 AI 辨識設定與持久化驗證
-  // ==========================================
   describe('9. 紙本發票 AI 辨識設定與持久化驗證', () => {
     let originalLocalStorageDescriptor: PropertyDescriptor | undefined;
     let mockStorageMap: Map<string, string>;
@@ -1285,14 +1138,12 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       expect(thinkingValues).not.toContain('minimal');
       expect(thinkingValues).toEqual(['low', 'medium', 'high']);
 
-      // 變更圖片解析度為 low
       resolutionSelect.value = 'low';
       resolutionSelect.dispatchEvent(new Event('change'));
       await flushAsync(40);
 
       expect(firstMount.container.querySelector('[data-testid="ai-settings-saved-notice"]')?.textContent).toContain('已自動儲存');
 
-      // 重新掛載確認從 localStorage 正確還原
       firstMount.cleanup();
       const secondMount = mountComponent(SettingsView);
       activeCleanups.push(secondMount.cleanup);
@@ -1346,7 +1197,6 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
         const logoutBtn = mounted.container.querySelector('#btn-cloudflare-logout') as HTMLButtonElement;
         expect(logoutBtn).not.toBeNull();
 
-        // 情境 1：目前未授權，僅顯示提示不跳轉
         logoutBtn.click();
         await flushAsync(40);
 
@@ -1356,7 +1206,6 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
           mounted.container.querySelector('[data-testid="cloudflare-logout-message"]')?.textContent
         ).toContain('尚未授權登入 Cloudflare');
 
-        // 情境 2：目前已完成授權，導向同源動態登出端點 /api/auth?logout=1
         logoutBtn.click();
         await flushAsync(40);
 

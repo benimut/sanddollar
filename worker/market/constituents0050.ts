@@ -1,23 +1,12 @@
-/**
- * @file worker/market/constituents0050.ts
- * @description 0050（元大台灣50）與臺灣 50 指數成分股固定追蹤清單與定期同步模組。
- *
- * 設計原則：
- * 1. 內建最新 0050 本身 + 50 檔成分股（共 51 檔）作為權威初始種子。
- * 2. 提供 `fetch0050ConstituentsFromPublicSource` 於 Cron 定期向公開來源同步成分股；
- *    嚴格驗證回傳數量（45～55 檔且全為合法台股代碼），抓取失敗時安全略過，絕不覆寫現有清單。
- */
 
 import { isValidMarketSymbol } from './d1Store';
 
-/** 單一 0050 固定追蹤條目 */
 export interface Constituent0050Item {
   symbol: string;
   assetName: string;
   assetType: 'tw_etf' | 'tw_stock';
 }
 
-/** 0050 本身 + 50 檔台灣 50 指數成分股權威初始清單（共 51 檔） */
 export const DEFAULT_0050_CONSTITUENTS: readonly Constituent0050Item[] = [
   { symbol: '0050', assetName: '元大台灣50', assetType: 'tw_etf' },
   { symbol: '2330', assetName: '台積電', assetType: 'tw_stock' },
@@ -72,17 +61,11 @@ export const DEFAULT_0050_CONSTITUENTS: readonly Constituent0050Item[] = [
   { symbol: '6505', assetName: '台塑化', assetType: 'tw_stock' },
 ];
 
-/** 元大投信 0050 持股權重公開 API 端點 */
 const YUANTA_0050_HOLDINGS_URL =
   'https://www.yuantaetfs.com/api/StkWeights?date=&fundid=1066';
 
-/** 合法台股股票成分代碼格式（排除期貨契約或現金代碼） */
 const TW_STOCK_COMPONENT_REGEX = /^\d{4,6}[A-Z]?$/;
 
-/**
- * 嘗試從公開來源抓取最新 0050 成分股清單；
- * 若上游無法連線、格式異常或成分數量不合理（需 45～55 檔），安全回傳 `ok: false` 保留現有清單不覆寫。
- */
 export async function fetch0050ConstituentsFromPublicSource(options?: {
   fetcher?: typeof fetch;
 }): Promise<

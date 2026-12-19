@@ -1,7 +1,3 @@
-/**
- * @file marketChartEngine.spec.ts
- * @description 市場行情圖表與表格純函式引擎 (marketChartEngine) 行為驗證測試
- */
 
 import { describe, it, expect } from 'vitest';
 import {
@@ -159,16 +155,12 @@ describe('市場行情圖表運算引擎 (marketChartEngine)', () => {
 
     expect(markers.buyMarkers).toHaveLength(1);
     expect(markers.buyMarkers[0].date).toBe('2026-11-01');
-    // 有對齊收盤價 180
     expect(markers.buyMarkers[0].yValue).toBe(180);
-    // 實際買入金額 = 1000 * 179 + 255 = 179255
     expect(markers.buyMarkers[0].totalActualAmount).toBe(179255);
 
     expect(markers.sellMarkers).toHaveLength(1);
     expect(markers.sellMarkers[0].date).toBe('2026-11-08');
-    // 該日無收盤價快照，回退至成交單價 195
     expect(markers.sellMarkers[0].yValue).toBe(195);
-    // 實際賣出淨額 = 500 * 195 - 138 - 97 = 97265
     expect(markers.sellMarkers[0].totalActualAmount).toBe(97265);
   });
 
@@ -177,9 +169,7 @@ describe('市場行情圖表運算引擎 (marketChartEngine)', () => {
 
     expect(res.dates).toEqual(['2026-11-01', '2026-11-05', '2026-11-10']);
     expect(res.series).toHaveLength(2);
-    // 0050: 180 -> 189 (+5%) -> 198 (+10%)
     expect(res.series[0].percentValues).toEqual([0, 5, 10]);
-    // 2330: 1000 -> null -> 1050 (+5%)
     expect(res.series[1].percentValues).toEqual([0, null, 5]);
 
     expect(res.rows[0].changePercent).toBe(10);

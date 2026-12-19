@@ -130,18 +130,15 @@ test.describe('市場行情備份與圖表表格 E2E 驗收', () => {
       return route.fulfill({ status: 404, body: '{}' });
     });
 
-    // 1. 首次開啟 App：應呼叫 sync-status 並完成一次備份同步
     await page.goto('/?mode=investment');
     await expect.poll(() => syncStatusCalls).toBe(1);
     await expect.poll(() => backupCalls).toBe(1);
 
-    // 2. 重新整理頁面：因資料一致，只應呼叫 sync-status，不應再呼叫 backup
     await page.reload();
     await expect.poll(() => syncStatusCalls).toBe(2);
     expect(backupCalls).toBe(1);
     await page.getByRole('button', { name: /投資/ }).click();
 
-    // 3. 改由「管理」頁建立帳戶與買入 0050，驗證持倉頁點擊「📈 走勢」跳轉圖表
     await page.getByRole('tab', { name: /管理/ }).click();
     await page.getByTestId('btn-open-add-account').click();
     await page.getByTestId('input-account-name').fill('主帳戶');
@@ -164,18 +161,15 @@ test.describe('市場行情備份與圖表表格 E2E 驗收', () => {
     await page.getByRole('tab', { name: /持倉/ }).click();
     await page.getByTestId('btn-holding-chart-0050').click();
 
-    // 應自動切換至報表的「行情報表」單一標的走勢，並顯示買入標記與明細表
     await expect(page.getByTestId('market-price-explorer')).toBeVisible();
     await expect(page.getByTestId('market-price-explorer')).toContainText('行情報表');
     await expect(page.getByTestId('trade-markers-legend')).toContainText('買入 1 日');
     await expect(page.getByTestId('single-price-table')).toContainText('180,255');
 
-    // 4. 切至「⚙️ 管理」於投資標的管理複選偏好標的（公開行情追蹤清單不再有偏好星號）
     await page.getByRole('tab', { name: /管理/ }).click();
     await page.getByTestId('btn-prefer-symbol-0050').click();
     await expect(page.locator('[data-testid^="btn-prefer-tracked-"]')).toHaveCount(0);
 
-    // 5. 從底部導覽進入「📊 報表」→「行情報表」，確認預設不預選標的且無額外 backup 呼叫
     const backupBeforeChart = backupCalls;
     await page.getByRole('tab', { name: /報表/ }).click();
     await page.getByTestId('report-subtab-market').click();

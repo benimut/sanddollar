@@ -1,7 +1,3 @@
-/**
- * @file importPipeline.spec.ts
- * @description 投資模組券商匯入管線（utils、registry、sandDollarCsvPlugin、pipeline）與匯入精靈元件行為驗證測試
- */
 
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -38,9 +34,8 @@ import {
   commitBrokerImport,
 } from '@/investment/importers/pipeline';
 import * as marketApi from '@/investment/utils/marketApi';
-import InvestmentImportWizardModal from '@/components/investment/InvestmentImportWizardModal.vue';
+import { InvestmentImportWizardModal } from '@/features/investment-import';
 
-/** 掛載測試結果結構 */
 interface MountResult {
   app: ReturnType<typeof createApp>;
   vm: ComponentPublicInstance;
@@ -52,9 +47,6 @@ interface MountResult {
   cleanup: () => void;
 }
 
-/**
- * 將 Vue 元件掛載至真實 DOM 容器中
- */
 function mountWizardModal(props: Record<string, unknown> = {}): MountResult {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -89,18 +81,12 @@ function mountWizardModal(props: Record<string, unknown> = {}): MountResult {
   };
 }
 
-/**
- * 等待 Vue 響應式更新與非同步微任務佇列完成
- */
 async function flushAsync(ms = 60): Promise<void> {
   await nextTick();
   await new Promise((resolve) => setTimeout(resolve, ms));
   await nextTick();
 }
 
-/**
- * 模擬為 <input type="file"> 注入 File 並派發 change 事件
- */
 function dispatchFileUpload(fileInput: HTMLInputElement, file: File): void {
   Object.defineProperty(fileInput, 'files', {
     value: [file],
@@ -109,7 +95,6 @@ function dispatchFileUpload(fileInput: HTMLInputElement, file: File): void {
   fileInput.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
-/** 輔助：依按鈕文字或 selector 尋找可見按鈕 */
 function findButton(
   container: HTMLElement,
   textKeyword: string,
@@ -126,13 +111,11 @@ function findButton(
   );
 }
 
-/** 輔助：進行到第 3 步（相容分步式與同頁進度條式 UI） */
 async function advanceWizardToUploadStep(
   container: HTMLElement,
   accountId: number,
   pluginId = 'sand_dollar_csv',
 ): Promise<HTMLInputElement> {
-  // 步驟 1：選取內建格式
   const formatSelect = (container.querySelector('[data-testid="import-format-select"]') ||
     container.querySelector('#import-format-select') ||
     container.querySelector('select')) as HTMLSelectElement | null;
@@ -142,7 +125,6 @@ async function advanceWizardToUploadStep(
   formatSelect!.dispatchEvent(new Event('change', { bubbles: true }));
   await flushAsync(30);
 
-  // 驗證不提供自訂外掛上傳或編輯功能
   expect(container.textContent).not.toContain('上傳自訂外掛');
   expect(container.textContent).not.toContain('新增自訂格式');
   expect(container.querySelector('[data-testid="custom-plugin-editor"]')).toBeNull();
@@ -153,7 +135,6 @@ async function advanceWizardToUploadStep(
     await flushAsync(30);
   }
 
-  // 步驟 2：選取目標投資帳戶
   const accountSelect = (container.querySelector('[data-testid="import-account-select"]') ||
     container.querySelector('#import-account-select') ||
     Array.from(container.querySelectorAll('select')).find((sel) =>
@@ -170,7 +151,6 @@ async function advanceWizardToUploadStep(
     await flushAsync(30);
   }
 
-  // 步驟 3：取得 CSV 檔案上傳控制項
   const fileInput = (container.querySelector('[data-testid="import-csv-file-input"]') ||
     container.querySelector('input[type="file"]')) as HTMLInputElement | null;
   expect(fileInput, '步驟 3 必須提供 CSV 檔案上傳 input').not.toBeNull();
@@ -199,9 +179,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
     await testDb.delete();
   });
 
-  // ============================================================================
-  // 1. 匯入基礎工具函式（src/investment/importers/utils.ts）
-  // ============================================================================
   describe('1. 匯入基礎工具函式 (utils.ts)', () => {
     describe('decodeImportText 編碼自動偵測與解碼', () => {
       it('應正確解碼不含 BOM 的 UTF-8 位元組為繁體中文', () => {
@@ -235,7 +212,7 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
           0xbd, 0xe6, 0xa5, 0x58, 0x0a, // 賣出\n
         ];
         const asciiPrefix = Array.from(new TextEncoder().encode('115/11/20,'));
-        const big5Tsmc = [0xa5, 0x78, 0xbf, 0x6e, 0xb9, 0x71]; // 台積電
+        const big5Tsmc = [0xa5, 0x78, 0xbf, 0x6e, 0xb9, 0x71];
         const asciiSuffix = Array.from(new TextEncoder().encode(',1000,980'));
 
         const big5Bytes = new Uint8Array([
@@ -293,7 +270,7 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
 
       it('遇到不存在的日期或無效格式時應回傳 null', () => {
         expect(normalizeRocOrIsoDate('2026-02-30')).toBeNull();
-        expect(normalizeRocOrIsoDate('115/02/29')).toBeNull(); // 2026 非閏年
+        expect(normalizeRocOrIsoDate('115/02/29')).toBeNull();
         expect(normalizeRocOrIsoDate('2026-13-01')).toBeNull();
         expect(normalizeRocOrIsoDate('115/00/10')).toBeNull();
         expect(normalizeRocOrIsoDate('')).toBeNull();
@@ -346,9 +323,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
     });
   });
 
-  // ============================================================================
-  // 2. 券商外掛註冊表與標準 CSV 外掛契約
-  // ============================================================================
   describe('2. 券商外掛註冊表 (registry.ts) 與 Sand Dollar 標準 CSV 外掛', () => {
     it('getBrokerImportPlugins() 應回傳唯讀凍結陣列，且至少包含 sand_dollar_csv（Sand Dollar 標準 CSV）', () => {
       const plugins = getBrokerImportPlugins();
@@ -386,7 +360,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
     });
 
     it('應支援 ipo / IPO申購、securities_lending / 借券費、interest / 存款息 之 type 別名解析，並對並存衝突或非法值回報列級錯誤', () => {
-      // 1. 合法別名解析
       const validCsv = [
         'date,type,currency,amount,symbol,assetName,assetType,quantity,unitPrice,fee,feeCurrency,tax,note',
         '2026-03-01,ipo,TWD,,9901,測試新股,tw_stock,1000,20,70,TWD,0,IPO英文別名',
@@ -431,20 +404,13 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         amount: 300,
       });
 
-      // 2. 並存衝突與非法 tradeKind / incomeCategory 必須回報列級錯誤
       const invalidCsv = [
         'date,type,tradeKind,incomeCategory,currency,amount,symbol,assetName,assetType,quantity,unitPrice,fee,tax',
-        // 列 0：type=ipo 與 tradeKind=market 並存衝突
         '2026-03-01,ipo,market,,TWD,,9901,測試新股,tw_stock,1000,20,70,0',
-        // 列 1：type=sell 卻帶 tradeKind=ipo 衝突
         '2026-03-02,sell,ipo,,TWD,,9901,測試新股,tw_stock,1000,25,20,30',
-        // 列 2：type=buy 帶非法 tradeKind
         '2026-03-03,buy,invalid_kind,,TWD,,9901,測試新股,tw_stock,1000,20,0,0',
-        // 列 3：type=securities_lending 與 incomeCategory=interest 並存衝突
         '2026-03-05,securities_lending,,interest,TWD,500,9902,測試ETF,,,,0,',
-        // 列 4：type=buy 卻帶 incomeCategory=interest 衝突
         '2026-03-06,buy,,interest,TWD,,9901,測試新股,tw_stock,1000,20,0,0',
-        // 列 5：type=dividend 帶非法 incomeCategory
         '2026-03-07,dividend,,invalid_category,TWD,500,9902,測試ETF,,,,0,',
       ].join('\n');
 
@@ -456,7 +422,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
     });
 
     it('支援 dailySyncType / dailyCategory / dailyPaymentMethod / dailyMerchant 欄位解析，允許出金留空分類待批次補齊，並阻擋非出金事件誤填 dailySyncType', () => {
-      // 1. 合法情境：withdraw 搭配 dailySyncType=expense（含完整欄位與留空分類／支付方式兩種）
       const validCsv = [
         'date,type,currency,amount,twdEquivalent,dailySyncType,dailyCategory,dailyPaymentMethod,dailyMerchant,note',
         '2026-03-10,withdraw,TWD,1500,,expense,餐飲,測試電支,測試消費,完整日常消費同步欄位',
@@ -486,7 +451,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       expect(meta1, '留空分類與支付方式之 withdraw 仍應解析出 dailySyncMeta 且不報錯').toBeDefined();
       expect(meta1!.dailySyncType ?? meta1!.targetDailyType).toBe('expense');
 
-      // 2. 非法情境：buy / sell / fx_exchange 誤填 dailySyncType 必須回報列級錯誤
       const invalidCsv = [
         'date,type,currency,amount,fromCurrency,fromAmount,toCurrency,toAmount,symbol,assetName,assetType,quantity,unitPrice,dailySyncType,dailyCategory,dailyPaymentMethod',
         '2026-03-01,buy,TWD,,,,,,2330,測試股票,tw_stock,100,500,expense,餐飲,測試電支',
@@ -502,7 +466,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
     });
 
     it('CSV 原型鏈屬性查找防護：表頭或列值為 constructor / toString / valueOf / __proto__ 時應穩定回報錯誤且不寫入原型方法', () => {
-      // 1. 表頭為原型屬性名稱時應回報表頭缺失錯誤
       const badHeaderCsv = [
         'constructor,toString,__proto__',
         '2026-03-01,deposit,TWD',
@@ -510,7 +473,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       const badHeaderParsed = sandDollarCsvPlugin.parse(badHeaderCsv);
       expect(badHeaderParsed.errors.length).toBeGreaterThan(0);
 
-      // 2. 表頭合法，但 type / tradeKind / incomeCategory / dailySyncType 傳入原型屬性名稱
       const prototypeNames = ['constructor', 'toString', 'valueOf', '__proto__'];
       for (const protoName of prototypeNames) {
         const csvLines = [
@@ -532,9 +494,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
     });
   });
 
-  // ============================================================================
-  // 3. 匯入預覽與原子寫入管線（src/investment/importers/pipeline.ts）
-  // ============================================================================
   describe('3. 匯入預覽與原子寫入管線 (pipeline.ts)', () => {
     const baseAccount: InvestmentAccount = {
       id: 1,
@@ -545,7 +504,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       updatedAt: 1700000000000,
     };
 
-    /** 輔助：依標準 CSV 欄位組裝測試用 CSV 字串 */
     function buildStandardCsv(dataLines: string[]): string {
       const header =
         'date,type,currency,amount,twdEquivalent,targetAccountId,fromCurrency,fromAmount,toCurrency,toAmount,symbol,assetName,assetType,quantity,unitPrice,fee,feeCurrency,tax,actionKind,ratioNumerator,ratioDenominator,note';
@@ -554,13 +512,9 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
 
     it('應標記各類格式錯誤（缺標的、負數量、非台幣入金、無效公司行動）並阻擋寫入', async () => {
       const csv = buildStandardCsv([
-        // 1. 買進缺標的
         '2026-02-01,buy,TWD,,,,,,,,,"台積電",tw_stock,10,500,20,TWD,0,,,,缺標的測試',
-        // 2. 負數量
         '2026-02-02,buy,TWD,,,,,,,,2330,台積電,tw_stock,-5,500,20,TWD,0,,,,負數量測試',
-        // 3. 非台幣入金
         '2026-02-03,deposit,USD,1000,,,,,,,,,,,,,,,,,,非台幣入金測試',
-        // 4. 無效公司行動（不支援現金減資或無效種類）
         '2026-02-04,corporate_action,TWD,,,,,,,,2330,台積電,tw_stock,,,,,,capital_reduction,1,2,現金減資不支援',
       ]);
 
@@ -609,13 +563,10 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       ];
 
       const csv = buildStandardCsv([
-        // 第 0 列：與既有買進事件完全重複
         '115/02/10,buy,TWD,,,,,,,,2330,台積電,tw_stock,100,500,70,TWD,0,,,,重複單',
-        // 第 1 列：全新買進事件
         '115/02/12,buy,TWD,,,,,,,,0050,元大台灣50,tw_etf,200,180,50,TWD,0,,,,新買單',
       ]);
 
-      // 預設模式：重複列應被偵測並略過
       const defaultPreview = await previewBrokerImport({
         pluginId: 'sand_dollar_csv',
         rawData: csv,
@@ -632,7 +583,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       expect(defaultPreview.eventsToCommit).toHaveLength(1);
       expect(defaultPreview.eventsToCommit[0].symbol).toBe('0050');
 
-      // 傳入 forceIncludeDuplicateIndices: [0] 後：改為納入寫入
       const forcedPreview = await previewBrokerImport({
         pluginId: 'sand_dollar_csv',
         rawData: csv,
@@ -683,7 +633,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       const existingEvents = await getInvestmentEvents(testDb);
       expect(existingBuyId).toBeGreaterThan(0);
 
-      // 情境 A：再買入 60,000（超過可用 50,000 -> 產生負現金 -10,000）應允許預覽並原子寫入
       const cashShortCsv = buildStandardCsv([
         '2026-02-01,buy,TWD,,,,,,,,0050,元大台灣50,tw_etf,300,200,0,TWD,0,,,,負現金買入',
       ]);
@@ -713,7 +662,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       expect(replayAfterBuy.valid).toBe(true);
       expect(replayAfterBuy.accountStates[accountId].cashPools.TWD.balance).toBe(-10000);
 
-      // 情境 B：賣出 150 股 2330（庫存僅 100 股）仍必須標記 valid: false、產出 OVERSOLD_LOT 並阻擋寫入
       const oversellCsv = buildStandardCsv([
         '2026-02-05,sell,TWD,,,,,,,,2330,台積電,tw_stock,150,1600,0,TWD,0,,,,超額賣出',
       ]);
@@ -735,12 +683,10 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         dbInstance: testDb,
       });
       expect(commitFail.success).toBe(false);
-      // 資料庫維持只有原本與情境 A 的 2 筆事件
       expect(await getInvestmentEvents(testDb)).toHaveLength(2);
     });
 
     it('賣出列應自動標記 allocationMode: "fifo" 與預配對結果，且 commitBrokerImport 原子寫入後重放帳務應完全正確', async () => {
-      // 先在 testDb 建立帳戶與兩批既有買進事件
       const accountId = await addInvestmentAccount(
         {
           name: '測試券商戶',
@@ -793,7 +739,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       const existingAccounts = await testDb.accounts.toArray();
       const existingEvents = await getInvestmentEvents(testDb);
 
-      // 匯入 1 筆賣出 140 股（應 FIFO 沖銷 buyId1: 100 股 + buyId2: 40 股）與 1 筆同批新買賣
       const csv = buildStandardCsv([
         '2026-02-01,sell,TWD,,,,,,,,2330,台積電,tw_stock,140,700,100,TWD,200,,,,FIFO賣出測試',
         '2026-02-10,buy,TWD,,,,,,,,0050,元大台灣50,tw_etf,100,200,20,TWD,0,,,,同批買入',
@@ -826,7 +771,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       );
       expect(sell0050Event?.allocationMode).toBe('fifo');
 
-      // 執行原子寫入
       const commitRes = await commitBrokerImport({
         accountId,
         previewResult: preview,
@@ -835,7 +779,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       expect(commitRes.success).toBe(true);
       expect(commitRes.importedCount).toBe(3);
 
-      // 重放整個帳務驗證
       const allEvents = await getInvestmentEvents(testDb);
       expect(allEvents).toHaveLength(5);
 
@@ -843,7 +786,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       expect(replay.valid).toBe(true);
       expect(replay.issues).toEqual([]);
 
-      // 驗證 2330 已實現損益：賣出毛額 140*700=98000，扣手續費100與稅200 -> 淨額 97700；成本 100*500 + 40*600 = 74000 -> 已實現損益 23700
       const realized2330 = replay.realizedTrades.find((t) => t.symbol === '2330');
       expect(realized2330).toBeDefined();
       expect(realized2330?.allocationMode).toBe('fifo');
@@ -854,7 +796,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       expect(realized2330?.costBasis).toBeCloseTo(74000, 6);
       expect(realized2330?.realizedPnl).toBeCloseTo(23700, 6);
 
-      // 驗證 0050 剩餘持倉 40 股，與寫入的 buyEventId 正確關聯
       const buy0050 = allEvents.find((ev) => ev.type === 'buy' && ev.symbol === '0050');
       const sell0050 = allEvents.find((ev) => ev.type === 'sell' && ev.symbol === '0050');
       expect(buy0050?.id).toBeDefined();
@@ -906,11 +847,8 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
 
       const csv = [
         'date,type,currency,amount,symbol,assetName,assetType,quantity,unitPrice,fee,feeCurrency,tax,note',
-        // 第 0 列：同日同金額同標的但為 ipo（相較既有 market 買入）-> 不可誤判重複
         '2026-03-10,ipo,TWD,,9901,測試新股,tw_stock,1000,20,0,TWD,0,IPO申購',
-        // 第 1 列：同日同金額同標的但為 securities_lending（相較既有 dividend）-> 不可誤判重複
         '2026-03-15,securities_lending,TWD,500,9902,測試ETF,,,,0,TWD,,借券費收入',
-        // 第 2 列：完全相同之一般 dividend（對照驗證：真的重複才應標記 isDuplicate: true）
         '2026-03-15,dividend,TWD,500,9902,測試ETF,,,,0,TWD,,重複配息',
       ].join('\n');
 
@@ -950,7 +888,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
           },
           testDb,
         );
-        // 預先換匯取得 500 USD 供外幣出金重放檢核
         await addInvestmentEvent(
           {
             accountId,
@@ -976,7 +913,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
           '2026-03-06,withdraw,USD,100,3200,expense,餐飲,測試電支,行動支付消費,測試消費第二筆',
         ].join('\n');
 
-        // 1. 缺分類時應標記 valid: false 阻擋寫入
         const previewMissingCat = await previewBrokerImport({
           pluginId: 'sand_dollar_csv',
           rawData: csv,
@@ -991,7 +927,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         } as Parameters<typeof previewBrokerImport>[0]);
         expect(previewMissingCat.valid).toBe(false);
 
-        // 2. 缺支付方式時應標記 valid: false 阻擋寫入
         const previewMissingPm = await previewBrokerImport({
           pluginId: 'sand_dollar_csv',
           rawData: csv,
@@ -1006,7 +941,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         } as Parameters<typeof previewBrokerImport>[0]);
         expect(previewMissingPm.valid).toBe(false);
 
-        // 3. 補齊 dailySyncDefaults 後應通過預覽並可雙寫
         const previewValid = await previewBrokerImport({
           pluginId: 'sand_dollar_csv',
           rawData: csv,
@@ -1100,7 +1034,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         expect(baselineCommit.success).toBe(true);
         expect(await isolatedDailyDb.expenses.toArray()).toHaveLength(1);
 
-        // 再進行含同步出金與第 2 筆異常失敗之批次匯入
         const afterBaselineEvents = await getInvestmentEvents(testDb);
         const failCsv = [
           'date,type,currency,amount,dailySyncType,dailyCategory,dailyPaymentMethod,dailyMerchant,note',
@@ -1117,7 +1050,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         });
         expect(failPreview.valid).toBe(true);
 
-        // 模擬投資庫寫入第 2 筆事件時發生非預期寫入異常，觸發交易回滾與日常端補償刪除
         const originalAdd = testDb.events.add.bind(testDb.events);
         let callCount = 0;
         vi.spyOn(testDb.events, 'add').mockImplementation(async (item, key) => {
@@ -1136,7 +1068,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         } as Parameters<typeof commitBrokerImport>[0]);
 
         expect(commitRes.success).toBe(false);
-        // 投資庫維持僅有基準 1 筆事件，日常庫維持僅有基準 1 筆支出（絕不留孤兒支出）
         expect(await getInvestmentEvents(testDb)).toHaveLength(1);
         expect(await isolatedDailyDb.expenses.toArray()).toHaveLength(1);
       } finally {
@@ -1145,9 +1076,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
     });
   });
 
-  // ============================================================================
-  // 4. 匯入精靈互動元件（InvestmentImportWizardModal.vue）
-  // ============================================================================
   describe('4. 匯入精靈元件互動驗證 (InvestmentImportWizardModal.vue)', () => {
     it('完成 3 步驟後若買入超過可用餘額應允許寫入並保留負現金；若賣出超賣 (OVERSOLD_LOT) 則顯示超賣警示且寫入按鈕為 disabled', async () => {
       const accountId = await addInvestmentAccount(
@@ -1162,7 +1090,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       );
       const accounts = await investmentDb.accounts.toArray();
 
-      // 子情境 1：買入金額 50,000 超過可用 10,000 -> 允許預覽與寫入，重放餘額 -40,000
       const mountBuy = mountWizardModal({ accounts });
       activeCleanups.push(mountBuy.cleanup);
       await flushAsync();
@@ -1191,7 +1118,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       const replayBuy = replayLedger(accounts, eventsAfterBuy);
       expect(replayBuy.accountStates[accountId].cashPools.TWD.balance).toBe(-40000);
 
-      // 子情境 2：賣出超過可用庫存（200 股 > 已持有 100 股）-> 顯示超賣警示且寫入按鈕為 disabled
       const mountOversell = mountWizardModal({ accounts });
       activeCleanups.push(mountOversell.cleanup);
       await flushAsync();
@@ -1213,7 +1139,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       expect(commitBtnSell, '預覽階段應呈現確認寫入按鈕').not.toBeNull();
       expect(commitBtnSell!.disabled, '超賣紅燈時寫入按鈕必須為 disabled').toBe(true);
 
-      // 確認未寫入超賣事件
       expect(await getInvestmentEvents(investmentDb)).toHaveLength(1);
     });
 
@@ -1229,7 +1154,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         investmentDb,
       );
 
-      // 既有買進事件
       await addInvestmentEvent(
         {
           accountId,
@@ -1256,7 +1180,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
 
       const fileInput = await advanceWizardToUploadStep(container, accountId);
 
-      // 1 筆重複列 + 1 筆新買進列
       const csvText = [
         'date,type,currency,symbol,assetName,assetType,quantity,unitPrice,fee,feeCurrency,tax,note',
         '2026-01-10,buy,TWD,0050,元大台灣50,tw_etf,100,180,0,TWD,0,疑似重複列',
@@ -1266,13 +1189,11 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       dispatchFileUpload(fileInput, file);
       await flushAsync(100);
 
-      // 預覽應該偵測到疑似重複列並顯示切換強制匯入之核取方塊
       const duplicateCheckbox = (container.querySelector('[data-testid="toggle-force-duplicate-0"]') ||
         container.querySelector('input[type="checkbox"]')) as HTMLInputElement | null;
       expect(duplicateCheckbox, '存在疑似重複列時應提供切換強制匯入核取方塊').not.toBeNull();
       expect(duplicateCheckbox!.checked).toBe(false);
 
-      // 勾選強制匯入該重複列
       duplicateCheckbox!.checked = true;
       duplicateCheckbox!.dispatchEvent(new Event('change', { bubbles: true }));
       await flushAsync(100);
@@ -1286,11 +1207,9 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       commitBtn!.click();
       await flushAsync(120);
 
-      // 驗證資料庫已寫入這 2 筆（既有 1 筆 + 強匯 1 筆 + 新買 1 筆 = 3 筆）
       const finalEvents = await getInvestmentEvents(investmentDb);
       expect(finalEvents).toHaveLength(3);
 
-      // 驗證顯示完成摘要並 emit imported
       expect(container.textContent).toMatch(/成功|完成|已匯入/);
       expect(emitted.imported.length).toBeGreaterThanOrEqual(1);
     });
@@ -1307,7 +1226,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         investmentDb,
       );
 
-      // 預先建立買進持倉，讓賣出列可以合法通過帳務檢核
       await addInvestmentEvent(
         {
           accountId,
@@ -1334,7 +1252,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
 
       const fileInput = await advanceWizardToUploadStep(container, accountId);
 
-      // 上傳同時包含買進列與賣出列的 CSV
       const csvText = [
         'date,type,currency,symbol,assetName,assetType,quantity,unitPrice,fee,feeCurrency,tax,note',
         '2026-02-01,buy,TWD,0050,元大台灣50,tw_etf,100,180,0,TWD,0,一般買進',
@@ -1344,7 +1261,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       dispatchFileUpload(fileInput, file);
       await flushAsync(100);
 
-      // 預覽列表應呈現 2 筆交易列，且在賣出列明確標註「FIFO 預設配對」提示文字或徽章
       const previewItems = Array.from(container.querySelectorAll('ul li'));
       const buyRow = previewItems.find(
         (li) => li.textContent?.includes('0050') && li.textContent?.includes('買進'),
@@ -1435,7 +1351,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
 
       const fileInput = await advanceWizardToUploadStep(container, accountId);
 
-      // 兩筆出金：第一筆預先帶入 dailyMerchant「早餐店」，第二筆全部留空待逐筆就地新增
       const csvText = [
         'date,type,currency,amount,dailySyncType,dailyCategory,dailyPaymentMethod,dailyMerchant,note',
         '2026-03-10,withdraw,TWD,1500,expense,,,早餐店,測試消費同步1',
@@ -1447,13 +1362,11 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       );
       await flushAsync(140);
 
-      // 不應存在上方批次設定區塊，且逐筆設定應獨立於預覽明細列表 (ul.divide-y) 之外
       expect(container.querySelector('[data-testid="batch-daily-sync-section"]')).toBeNull();
       const dailySyncPanel = container.querySelector('[data-testid="daily-sync-rows-panel"]');
       expect(dailySyncPanel, '應顯示獨立的逐筆日常同步設定區塊').not.toBeNull();
       expect(container.querySelector('ul.divide-y [data-testid="row-daily-sync-0"]')).toBeNull();
 
-      // 獨立區塊內應顯示逐筆設定，且自動帶入第一筆的 dailyMerchant「早餐店」
       const row0Sync = dailySyncPanel!.querySelector('[data-testid="row-daily-sync-0"]');
       const row1Sync = dailySyncPanel!.querySelector('[data-testid="row-daily-sync-1"]');
       expect(row0Sync).not.toBeNull();
@@ -1475,20 +1388,17 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       expect(commitBtn).not.toBeNull();
       expect(commitBtn!.disabled, '未完成所有同步列設定前，確認匯入必須為 disabled').toBe(true);
 
-      // 測試「全不選」：全部取消同步至日常後應解除日常必填阻擋
       const deselectAllBtn = container.querySelector<HTMLButtonElement>('[data-testid="btn-daily-sync-deselect-all"]')!;
       deselectAllBtn.click();
       await flushAsync(100);
       expect(commitBtn!.disabled, '全不選（皆不同步至日常）後應允許只寫入投資帳本').toBe(false);
       expect(container.querySelector('[data-testid="row-daily-sync-0"]')?.textContent).toContain('不同步至日常');
 
-      // 測試「全選」：恢復全部勾選同步
       const selectAllBtn = container.querySelector<HTMLButtonElement>('[data-testid="btn-daily-sync-select-all"]')!;
       selectAllBtn.click();
       await flushAsync(100);
       expect(commitBtn!.disabled, '全選恢復後未填必填項應再度阻擋').toBe(true);
 
-      // 第一筆選既有分類「餐飲」與支付方式「測試電支」
       const row0CatAfter = container.querySelector<HTMLSelectElement>('[data-testid="row-daily-category-0"]')!;
       const row0PayAfter = container.querySelector<HTMLSelectElement>('[data-testid="row-daily-payment-method-0"]')!;
       row0CatAfter.value = '餐飲';
@@ -1498,7 +1408,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       row0PayAfter.dispatchEvent(new Event('change', { bubbles: true }));
       await flushAsync(80);
 
-      // 第二筆先就地「+ 新增分類...」與「+ 新增支付方式...」，隨後再測試個別取消同步至日常
       const row1CatSelect = container.querySelector<HTMLSelectElement>('[data-testid="row-daily-category-1"]')!;
       row1CatSelect.value = '__add_new__';
       row1CatSelect.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1525,7 +1434,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
 
       expect(commitBtn!.disabled, '兩筆皆完成逐筆設定後，確認匯入應轉為 enabled').toBe(false);
 
-      // 個別取消第二筆同步至日常（僅第一筆雙寫日常，第二筆只寫入投資）
       const row1Toggle = container.querySelector<HTMLInputElement>('[data-testid="row-daily-sync-toggle-1"]')!;
       row1Toggle.checked = false;
       row1Toggle.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1579,14 +1487,10 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
     });
   });
 
-  // ============================================================================
-  // 5. PR 5：國泰證券（台股歷史成交明細 CSV）外掛、管線與精靈互動擴充
-  // ============================================================================
   describe('5. 國泰證券（台股歷史成交明細 CSV）匯入流程完整行為驗證', () => {
     const CATHAY_HEADER =
       '股名,日期,成交股數,淨收付金額,買賣別,成交價,成本,手續費,交易稅,稅款,融資金額,利息,借券費,委託書號,幣別';
 
-    /** 輔助：使用 Vite import.meta.glob 安全取得國泰外掛（確保 Red 階段既有測試不因缺檔崩潰） */
     const pluginModuleLoaders = import.meta.glob<{
       cathaySecTwCsvPlugin?: {
         id: string;
@@ -1630,7 +1534,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
       return fn as (name: string) => string;
     }
 
-    /** 輔助：建立含響應式 isOpen 控制的精靈掛載器，供測試同一實例關閉與重開狀態清空 */
     function mountControllableWizardModal(props: Record<string, unknown> = {}) {
       const container = document.createElement('div');
       document.body.appendChild(container);
@@ -1745,7 +1648,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
           [normalizeName('範例電子'), '9901'],
         ]);
 
-        // 1. 買賣別映射：現股買/零股買/定股買/定期定額買 -> buy (market)；現股賣/零股賣 -> sell
         const mappingCsv = [
           CATHAY_HEADER,
           '範例電子,2026/01/05,100,-10014,現股買,100,10000,14,0,0,0,0,0,MAP001,TWD',
@@ -1776,7 +1678,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
           });
         }
 
-        // 2. 零股成本尾差：33 股、成交價 30.3、成本 1000、手續費 1、淨收付 -1001、委託書號 ORDER98765
         const oddLotEvent = parsed.rows[1].event!;
         expect(oddLotEvent.unitPrice as number).toBeCloseTo(1000 / 33, 6);
         expect(String(oddLotEvent.note ?? '')).toContain('30.3');
@@ -1854,15 +1755,10 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
 
         const csv = [
           CATHAY_HEADER,
-          // 全形空白 + 臺/台異體字 + 空白
           '\u3000臺積電範例 ,2026/03/01,100,-10014,現股買,100,10000,14,0,0,0,0,0,A0001,TWD',
-          // 同 date|symbol|orderNo -> 應產生相同 externalRefHash
           '台積電範例,2026/03/01,100,-10014,現股買,100,10000,14,0,0,0,0,0,A0001,TWD',
-          // 不同委託書號 A0002 -> 應產生不同 externalRefHash
           '台積電範例,2026/03/01,100,-10014,現股買,100,10000,14,0,0,0,0,0,A0002,TWD',
-          // 英文大小寫差異 + 全形空白
           '範例etf\u3000,2026/03/02,200,-4006,現股買,20,4000,6,0,0,0,0,0,B0001,TWD',
-          // 未命中股名（兩列空白差異但正規化同值 -> 應去重彙整 rowCount: 2）
           '未知範例股,2026/03/03,50,-2503,現股買,50,2500,3,0,0,0,0,0,U0001,TWD',
           ' 未知範例股\u3000,2026/03/04,50,-2503,現股買,50,2500,3,0,0,0,0,0,U0002,TWD',
         ].join('\n');
@@ -1888,7 +1784,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         expect(String(parsed.rows[2].event?.note ?? '')).not.toContain('A0002');
         expect(String(parsed.rows[3].event?.note ?? '')).not.toContain('B0001');
 
-        // 未命中股名於列標記錯誤且去重彙整至 unresolvedSymbols
         expect(parsed.rows[4].errors.length).toBeGreaterThan(0);
         expect(parsed.rows[5].errors.length).toBeGreaterThan(0);
         expect(parsed.unresolvedSymbols).toEqual([
@@ -1951,7 +1846,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         expect(commit1.success).toBe(true);
         expect(commit1.importedCount).toBe(2);
 
-        // 第二次匯入完全相同 CSV：100% 命中 isDuplicate: true 並自動略過
         const existingAfterCommit = await getInvestmentEvents(testDb);
         const preview2 = await previewBrokerImport({
           pluginId: 'cathay_sec_tw_csv',
@@ -1993,7 +1887,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
           '範例科技ETF,2026/06/20,400,11947,現股賣,30,12000,17,36,0,0,0,0,SPLIT002,TWD',
         ].join('\n');
 
-        // 未加入分割事件前：賣出 400 股 > 買入 100 股 -> 必觸發 OVERSOLD_LOT
         const withoutSplit = await previewBrokerImport({
           pluginId: 'cathay_sec_tw_csv',
           rawData: csv,
@@ -2006,7 +1899,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         expect(withoutSplit.valid).toBe(false);
         expect(withoutSplit.ledgerIssues.some((issue) => issue.code === 'OVERSOLD_LOT')).toBe(true);
 
-        // 傳入 extraEvents（1 拆 4 分割）與額外 symbolsToUpsert -> 解開超賣並同步寫入
         const withSplit = await previewBrokerImport({
           pluginId: 'cathay_sec_tw_csv',
           rawData: csv,
@@ -2051,7 +1943,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         expect(splitEvent?.ratioNumerator).toBe(4);
         expect(splitEvent?.ratioDenominator).toBe(1);
 
-        // 驗證 testDb.symbols 已自動 upsert 匯入事件標的 (00999) 與 symbolsToUpsert (8802)
         const savedSymbols = await testDb.symbols.toArray();
         expect(savedSymbols.some((s) => s.symbol === '00999')).toBe(true);
         const sym8802 = savedSymbols.find((s) => s.symbol === '8802');
@@ -2084,7 +1975,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
           statusKind: 'ok',
           message: '',
           splits: [
-            // 早於首次買入 2025-02-03：應自動被過濾不顯示
             {
               symbol: '00999',
               date: '2024-01-10',
@@ -2092,7 +1982,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
               ratioNumerator: 2,
               ratioDenominator: 1,
             },
-            // 晚於首次買入：應顯示並預設勾選以解開 2026-06-20 賣出 400 股超賣
             {
               symbol: '00999',
               date: '2026-06-11',
@@ -2139,12 +2028,10 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
 
         expect(dirSpy).toHaveBeenCalled();
 
-        // 3. 顯示非阻斷警告橫幅
         const warningsBanner = mountRes.container.querySelector('[data-testid="import-warnings-banner"]');
         expect(warningsBanner, '應顯示截斷非阻斷警告橫幅').not.toBeNull();
         expect(warningsBanner!.textContent).toMatch(/50|截斷|分批|上限|部分/);
 
-        // 4. 顯示未對應標的補填區塊並補填 '9901' 後重算，未對應錯誤消失
         const unresolvedInput = mountRes.container.querySelector(
           '[data-testid^="unresolved-symbol-input-"]',
         ) as HTMLInputElement | null;
@@ -2169,7 +2056,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
           '補填後未對應輸入區塊或錯誤應消失',
         ).toBeNull();
 
-        // 5. 驗證 fetchMarketSplits 僅傳送去識別化欄位 { symbol, assetType, market }（絕不傳日期或股數）
         expect(splitsSpy).toHaveBeenCalled();
         for (const call of splitsSpy.mock.calls) {
           const arg = call[0] as { symbols?: Array<Record<string, unknown>>; assets?: Array<Record<string, unknown>> };
@@ -2183,7 +2069,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
           }
         }
 
-        // 分割建議面板僅顯示 2026-06-11，不顯示 2024-01-10，預設勾選並解除超賣使 confirmBtn.disabled === false
         const splitsPanel = mountRes.container.querySelector('[data-testid="split-suggestions-panel"]');
         expect(splitsPanel, '應顯示分割建議面板').not.toBeNull();
         expect(splitsPanel!.textContent).toContain('2026-06-11');
@@ -2196,7 +2081,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         expect(confirmBtn).not.toBeNull();
         expect(confirmBtn!.disabled, '套用建議分割後應解除超賣並允許確認匯入').toBe(false);
 
-        // 6. 取消勾選建議分割 -> 恢復超賣阻擋；再重新勾選並微調分子/分母數值後正常重算
         const splitCheckbox = splitsPanel!.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
         expect(splitCheckbox, '分割建議項目應包含勾選方塊').not.toBeNull();
         expect(splitCheckbox!.checked).toBe(true);
@@ -2207,7 +2091,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         expect(confirmBtn!.disabled, '取消勾選建議分割後應恢復超賣阻擋').toBe(true);
         expect(mountRes.container.textContent).toMatch(/超賣|OVERSOLD_LOT/);
 
-        // 重新勾選並調整分子與分母數值（先改為 2/1 仍不足，再改回 4/1 重算成功）
         splitCheckbox!.checked = true;
         splitCheckbox!.dispatchEvent(new Event('change', { bubbles: true }));
         await flushAsync(100);
@@ -2231,7 +2114,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         await flushAsync(120);
         expect(confirmBtn!.disabled, '調回分子 4 分母 1 後應正常重算並解開超賣').toBe(false);
 
-        // 預覽清單篩選按鈕（僅錯誤與重複 / 全部）
         const filterIssuesBtn = mountRes.container.querySelector(
           '[data-testid="preview-filter-issues"]',
         ) as HTMLButtonElement | null;
@@ -2252,12 +2134,11 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         const allRowsAfterFilter = mountRes.container.querySelectorAll('ul.divide-y > li');
         expect(allRowsAfterFilter.length).toBe(3);
 
-        // 7. 確認匯入原子寫入，檢查 events、symbols 與 fileInput 清空
         confirmBtn!.click();
         await flushAsync(140);
 
         const committedEvents = await getInvestmentEvents(investmentDb);
-        expect(committedEvents).toHaveLength(4); // 3 筆 CSV 交易 + 1 筆 2026-06-11 分割
+        expect(committedEvents).toHaveLength(4);
         expect(
           committedEvents.some(
             (e) => e.type === 'corporate_action' && e.actionKind === 'split' && e.symbol === '00999',
@@ -2270,7 +2151,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
 
         expect(fileInput.value).toBe('');
 
-        // 關閉並重新開啟同一精靈實例後，不殘留舊檔名或預覽列
         await mountRes.setOpen(false);
         await mountRes.setOpen(true);
 
@@ -2328,7 +2208,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
 
         expect(mountRes.container.textContent).toContain('unsaved-close.csv');
 
-        // 未寫入直接關閉（觸發關閉按鈕）再重新開啟
         const closeBtn = mountRes.container.querySelector('[data-testid="wizard-close-btn"]') as HTMLButtonElement | null;
         if (closeBtn) {
           closeBtn.click();
@@ -2381,7 +2260,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
           },
           investmentDb,
         );
-        // 預先於本機資料庫建立 2025/02/03 買進 100 股，以及 2026-06-11（同日）與 2026-06-05（±14 天內鄰近）之既有分割情境驗證
         await addInvestmentEvent(
           {
             accountId,
@@ -2449,7 +2327,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         confirmBtn!.click();
         await flushAsync(140);
 
-        // 確認同日分割事件不會重複新增（應仍僅有 1 筆 2026-06-11 分割事件）
         const finalEvents = await getInvestmentEvents(investmentDb);
         const splitEvents = finalEvents.filter(
           (e) => e.type === 'corporate_action' && e.actionKind === 'split' && e.symbol === '00999',
@@ -2522,7 +2399,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
           'cathay_sec_tw_csv',
         );
 
-        // 兩檔未對應標的：元大台灣50（分割前買入 1500 股、分割後兩度各賣出 3000 股）與 範例未掛牌B
         const cathayCsv = [
           CATHAY_HEADER,
           '元大台灣50,2025/02/03,1500,-150020,現股買,100,150000,20,0,0,0,0,0,ORD01,TWD',
@@ -2534,7 +2410,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         dispatchFileUpload(fileInput, new File([cathayCsv], 'cathay-multi-unresolved.csv', { type: 'text/csv' }));
         await flushAsync(140);
 
-        // 1. 先補填 元大台灣50 -> 0050（此時 範例未掛牌B 仍未補填）
         const input0050 = mountRes.container.querySelector(
           '[data-testid="unresolved-symbol-input-元大台灣50"]',
         ) as HTMLInputElement | null;
@@ -2551,7 +2426,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         apply0050Btn!.click();
         await flushAsync(140);
 
-        // 驗證：即使還有其他未對應標的，0050 仍立即觸發分割查詢、顯示建議且解除 OVERSOLD_LOT
         expect(splitsSpy).toHaveBeenCalled();
         const splitsPanel = mountRes.container.querySelector('[data-testid="split-suggestions-panel"]');
         expect(splitsPanel, '補填 0050 後應立即顯示歷史分割建議面板').not.toBeNull();
@@ -2559,7 +2433,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         expect(splitsPanel!.textContent).toContain('2025-06-11');
         expect(mountRes.container.textContent).not.toContain('OVERSOLD_LOT');
 
-        // 2. 使用者微調 0050 分割比例（例如分子調整為 5），再補填第二檔 範例未掛牌B
         const ratioInputs = Array.from(splitsPanel!.querySelectorAll<HTMLInputElement>('input[type="number"]'));
         expect(ratioInputs.length).toBeGreaterThanOrEqual(2);
         ratioInputs[0].value = '5';
@@ -2583,7 +2456,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         applyBBtn!.click();
         await flushAsync(140);
 
-        // 驗證先前微調的分子 5 仍被保留且可成功寫入
         const updatedRatioInputs = Array.from(
           mountRes.container
             .querySelector('[data-testid="split-suggestions-panel"]')!
@@ -2669,13 +2541,11 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         dispatchFileUpload(fileInput, new File([csv], 'cathay-split-error-retry.csv', { type: 'text/csv' }));
         await flushAsync(140);
 
-        // 首次查詢 0050 失敗，應顯示含 0050 之非阻斷提醒訊息
         const splitsPanel = mountRes.container.querySelector('[data-testid="split-suggestions-panel"]');
         expect(splitsPanel, '查詢回傳 errors 時應顯示建議面板與非阻斷提醒').not.toBeNull();
         expect(splitsPanel!.textContent).toContain('0050');
         expect(splitsPanel!.textContent).toMatch(/無法取得|手動補登/);
 
-        // 補填另一檔未對應標的後重試，不應被前次失敗簽章鎖死，應能順利取得 0050 分割建議並解除超賣
         const inputC = mountRes.container.querySelector(
           '[data-testid="unresolved-symbol-input-範例未掛牌C"]',
         ) as HTMLInputElement | null;
@@ -2722,7 +2592,6 @@ describe('券商匯入管線與匯入精靈行為驗證 (importPipeline.spec.ts)
         activeCleanups.push(mountRes.cleanup);
         await flushAsync(80);
 
-        // 步驟 1、2 不應提前出現 Access 登入提示
         expect(mountRes.container.querySelector('[data-testid="import-access-auth-prompt"]')).toBeNull();
 
         await advanceWizardToUploadStep(

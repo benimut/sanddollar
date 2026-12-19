@@ -1,13 +1,3 @@
-/**
- * @file marketChartEngine.ts
- * @description 本地快取市場行情之圖表與表格純函式運算引擎
- *
- * 核心職責：
- * 1. 整合本地備份之追蹤清單、股價快照與匯率快照，產生可選標的清單並將 Prefer 標的置頂。
- * 2. 計算單一標的區間價格時間序列、較前日漲跌與統計摘要（最新價、最高、最低、區間漲跌幅）。
- * 3. 從本地投資事件萃取買入／賣出時間點與實際交易金額，供單一標的走勢圖疊加標記。
- * 4. 計算多標的基準日正規化漲跌幅（%）比較序列與統計對比表。
- */
 
 import type {
   InvestmentEvent,
@@ -17,32 +7,20 @@ import type {
 } from '@/types/investment';
 import { naturalCompare } from '@/utils/sort';
 
-/** 可選市場標的類型 */
 export type MarketTargetKind = 'asset' | 'fx';
 
-/** 可選市場標的摘要項目 */
 export interface SelectableMarketTarget {
-  /** 唯一識別鍵（一般標的為 symbol，匯率為 FX:BASE/QUOTE） */
   key: string;
-  /** 類型：asset 或 fx */
   kind: MarketTargetKind;
-  /** 標的代號或基礎幣別 */
   symbol: string;
-  /** 顯示名稱 */
   name: string;
-  /** 計價幣別 */
   currency: string;
-  /** 是否為使用者 Prefer 標記 */
   isPreferred: boolean;
-  /** 最新一筆收盤價／匯率 */
   latestPrice: number | null;
-  /** 最新日期（YYYY-MM-DD） */
   latestDate: string | null;
-  /** 本地備份總筆數 */
   pointCount: number;
 }
 
-/** 單一標的價格歷史資料點（依日期升冪） */
 export interface MarketPricePoint {
   date: string;
   price: number;
@@ -52,7 +30,6 @@ export interface MarketPricePoint {
   diffPercentFromPrevious: number | null;
 }
 
-/** 單一標的區間統計摘要 */
 export interface SingleTargetSummary {
   pointCount: number;
   latestPrice: number | null;
@@ -66,14 +43,12 @@ export interface SingleTargetSummary {
   changePercent: number | null;
 }
 
-/** 單一標的走勢結果 */
 export interface SingleTargetSeriesResult {
   targetKey: string;
   points: MarketPricePoint[];
   summary: SingleTargetSummary;
 }
 
-/** 單筆買賣交易標記明細 */
 export interface TradeMarkerDetail {
   eventId?: number;
   side: 'buy' | 'sell';
@@ -82,31 +57,25 @@ export interface TradeMarkerDetail {
   unitPrice: number;
   fee: number;
   tax: number;
-  /** 實際交易金額（買入＝成交價金＋手續費；賣出＝成交價金－手續費－稅費） */
   actualAmount: number;
   currency: string;
 }
 
-/** 圖表單日彙整交易標記點 */
 export interface ChartTradeMarkerPoint {
   date: string;
   side: 'buy' | 'sell';
-  /** 圖表 Y 軸落點（優先對齊當日收盤價，若當日無快照則取交易平均單價） */
   yValue: number;
   totalActualAmount: number;
   totalQuantity: number;
   trades: TradeMarkerDetail[];
 }
 
-/** 多標的比較單一線段資料 */
 export interface MultiTargetSeriesItem {
   targetKey: string;
   basePrice: number | null;
-  /** 與聯集日期陣列一一對應的基準日漲跌幅（%），無資料為 null */
   percentValues: Array<number | null>;
 }
 
-/** 多標的比較表格列 */
 export interface MultiTargetComparisonRow {
   targetKey: string;
   latestPrice: number | null;
@@ -118,16 +87,12 @@ export interface MultiTargetComparisonRow {
   pointCount: number;
 }
 
-/** 多標的比較運算結果 */
 export interface MultiTargetComparisonResult {
   dates: string[];
   series: MultiTargetSeriesItem[];
   rows: MultiTargetComparisonRow[];
 }
 
-/**
- * 判斷目標鍵是否為匯率格式（FX:USD/TWD）
- */
 export function parseFxTargetKey(
   targetKey: string,
 ): { baseCurrency: string; quoteCurrency: string } | null {
@@ -141,9 +106,6 @@ export function parseFxTargetKey(
   return { baseCurrency, quoteCurrency };
 }
 
-/**
- * 整合同步追蹤清單、股價快照與匯率快照，產生可選標的清單並將 Prefer 標的置頂
- */
 export function buildSelectableMarketTargets(
   trackedAssets: readonly TrackedAssetCacheRecord[],
   priceSnapshots: readonly MarketPriceSnapshot[],
@@ -158,7 +120,6 @@ export function buildSelectableMarketTargets(
     }
   }
 
-  // 依 symbol 彙整價格快照統計
   const priceStatsMap = new Map<
     string,
     { count: number; latestPrice: number; latestDate: string; currency: string }
@@ -207,7 +168,6 @@ export function buildSelectableMarketTargets(
     });
   }
 
-  // 彙整匯率快照
   const fxStatsMap = new Map<
     string,
     { baseCurrency: string; quoteCurrency: string; count: number; latestRate: number; latestDate: string }
@@ -260,9 +220,6 @@ export function buildSelectableMarketTargets(
   });
 }
 
-/**
- * 依目標鍵萃取原始價格資料點並依日期升冪排序（內部共用）
- */
 function extractRawPointsForTarget(
   priceSnapshots: readonly MarketPriceSnapshot[],
   fxSnapshots: readonly MarketFxSnapshot[],
@@ -323,9 +280,6 @@ function extractRawPointsForTarget(
   return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
 }
 
-/**
- * 計算單一標的於指定區間之價格走勢與統計摘要
- */
 export function buildSingleTargetPriceSeries(
   priceSnapshots: readonly MarketPriceSnapshot[],
   fxSnapshots: readonly MarketFxSnapshot[],
@@ -416,9 +370,6 @@ export function buildSingleTargetPriceSeries(
   };
 }
 
-/**
- * 從本地投資事件萃取指定標的於區間內的買入／賣出標記點與實際交易金額
- */
 export function extractTradeMarkersForSymbol(
   events: readonly InvestmentEvent[],
   targetKey: string,
@@ -508,9 +459,6 @@ export function extractTradeMarkersForSymbol(
   };
 }
 
-/**
- * 計算多標的於指定區間之基準日漲跌幅（%）比較序列與統計比較表
- */
 export function buildMultiTargetComparisonSeries(
   priceSnapshots: readonly MarketPriceSnapshot[],
   fxSnapshots: readonly MarketFxSnapshot[],

@@ -1,9 +1,3 @@
-/**
- * @file backup.ts
- * @description Sanddollar 本機 JSON 資料備份與合併匯入工具模組
- * 支援純本地匯出 (exportBackupData)、匯入前差異預覽 (previewBackupImport) 與嚴謹格式驗證合併匯入 (importBackupData)。
- * 匯入一律採用安全合併 (merge) 模式，保留系統既有資料並自動比對去重，確保資料不遺失且不重複寫入。
- */
 
 import type { Table } from 'dexie';
 import { TrackerDatabase, db, ensureAllPreferredDefaults, clearMerchantItemsCache } from '@/db';
@@ -33,9 +27,6 @@ export type {
   ImportBackupResult,
 };
 
-/**
- * 建立全零的 8 表筆數統計物件
- */
 function createEmptyTableCounts(): BackupTableCounts {
   return {
     expenses: 0,
@@ -49,9 +40,6 @@ function createEmptyTableCounts(): BackupTableCounts {
   };
 }
 
-/**
- * 計算 8 表筆數統計總和
- */
 function sumTableCounts(counts: BackupTableCounts): number {
   return (
     counts.expenses +
@@ -65,23 +53,14 @@ function sumTableCounts(counts: BackupTableCounts): number {
   );
 }
 
-/**
- * 字串欄位正規化（非字串回傳空字串，字串執行 trim）
- */
 function normalizeString(val: unknown): string {
   return typeof val === 'string' ? val.trim() : '';
 }
 
-/**
- * 數值欄位正規化（非合法有限數值回傳 null）
- */
 function normalizeNullableNumber(val: unknown): number | null {
   return typeof val === 'number' && !Number.isNaN(val) ? val : null;
 }
 
-/**
- * 建立支出記錄之正規化內容指紋（忽略主鍵 id、updatedAt 與品項隨機 item.id）
- */
 function buildExpenseFingerprint(record: ExpenseRecord): string {
   const normalizedItems = Array.isArray(record.items)
     ? record.items.map((item) => ({
@@ -113,9 +92,6 @@ function buildExpenseFingerprint(record: ExpenseRecord): string {
   });
 }
 
-/**
- * 建立收入記錄之正規化內容指紋（忽略主鍵 id 與 updatedAt）
- */
 function buildIncomeFingerprint(record: IncomeRecord): string {
   return JSON.stringify({
     date: normalizeString(record.date),
@@ -132,9 +108,6 @@ function buildIncomeFingerprint(record: IncomeRecord): string {
   });
 }
 
-/**
- * 建立每月回饋記錄之正規化內容指紋（忽略主鍵 id）
- */
 function buildRewardFingerprint(record: MonthlyReward): string {
   return JSON.stringify({
     yearMonth: normalizeString(record.yearMonth),
@@ -145,16 +118,10 @@ function buildRewardFingerprint(record: MonthlyReward): string {
   });
 }
 
-/**
- * 建立分類去重鍵值（同類型 + 正規化名稱）
- */
 function buildCategoryKey(record: Pick<CategoryRecord, 'type' | 'name'>): string {
   return `${record.type}::${normalizeString(record.name)}`;
 }
 
-/**
- * 內部解析後之標準化備份結構
- */
 interface NormalizedBackupPayload {
   exportedAt?: string;
   expenses: ExpenseRecord[];
@@ -167,16 +134,9 @@ interface NormalizedBackupPayload {
   merchants: MerchantRecord[];
 }
 
-/**
- * 解析並嚴格驗證 JSON 備份字串之結構、陣列型別與單選預設項目唯一性
- *
- * @param jsonString - 待驗證的 JSON 備份字串
- * @returns 驗證通過時回傳標準化資料，失敗時回傳具體錯誤訊息
- */
 function parseAndValidateBackupPayload(
   jsonString: string
 ): { valid: true; data: NormalizedBackupPayload } | { valid: false; error: string } {
-  // 1. 解析 JSON 字串
   let parsed: unknown;
   try {
     parsed = JSON.parse(jsonString);
@@ -184,7 +144,6 @@ function parseAndValidateBackupPayload(
     return { valid: false, error: '無效的 JSON 字串格式' };
   }
 
-  // 2. 驗證資料結構完整性
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { valid: false, error: '備份資料格式錯誤：根節點必須為物件' };
   }
@@ -246,7 +205,6 @@ function parseAndValidateBackupPayload(
   const rewardSources = Array.isArray(payload.data.rewardSources) ? payload.data.rewardSources : [];
   const merchants = Array.isArray(payload.data.merchants) ? payload.data.merchants : [];
 
-  // 3. 驗證單選預設設定表不可包含多筆 isPreferred: true（店家為多選常用，不限制）
   const preferredExpenseCategories = categories.filter(
     (c) => c && c.type === 'expense' && c.isPreferred === true
   );
@@ -324,7 +282,6 @@ async function computeMergePlan(
   const existingRewardSources = targetDb.rewardSources ? await targetDb.rewardSources.toArray() : [];
   const existingMerchants = targetDb.merchants ? await targetDb.merchants.toArray() : [];
 
-  // 建立既有資料指紋集合（僅包含目前系統資料庫既有記錄）
   const existingExpenseKeys = new Set(existingExpenses.map(buildExpenseFingerprint));
   const existingIncomeKeys = new Set(existingIncomes.map(buildIncomeFingerprint));
   const existingRewardKeys = new Set(existingRewards.map(buildRewardFingerprint));
@@ -334,7 +291,6 @@ async function computeMergePlan(
   const existingRewardSourceKeys = new Set(existingRewardSources.map((r) => normalizeString(r.name)));
   const existingMerchantKeys = new Set(existingMerchants.map((m) => normalizeString(m.name)));
 
-  // 檢查系統既有單選設定表是否已存在預設項目（若已存在，新併入項目不覆蓋原預設）
   const hasPreferredExpenseCategory = existingCategories.some(
     (c) => c.type === 'expense' && c.isPreferred === true
   );
@@ -489,8 +445,6 @@ export async function exportBackupData(dbInstance?: TrackerDatabase): Promise<st
   const rewardSources = targetDb.rewardSources ? await targetDb.rewardSources.toArray() : [];
   const merchants = targetDb.merchants ? await targetDb.merchants.toArray() : [];
 
-  // 若資料庫為全新空資料庫（完全無支出、收入、回饋記錄且無任何自訂分類），匯出之各表格為空陣列；
-  // 若包含任一筆使用者業務數據或自訂分類，則完整匯出所有分類記錄（含預設種子分類與自訂分類）
   const hasUserData =
     expenses.length > 0 ||
     incomes.length > 0 ||
@@ -619,10 +573,8 @@ export async function importBackupData(
       }
     });
 
-    // 確保舊版備份合併後各非空設定清單皆具備預設項目
     await ensureAllPreferredDefaults(targetDb);
 
-    // 若更新了全域預設資料庫之支出記錄，清空店家品項快取以保持推薦清單一致
     if (targetDb === db && plan.toAddCount.expenses > 0) {
       clearMerchantItemsCache();
     }

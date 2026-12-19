@@ -15,7 +15,6 @@ import { useCategories } from '@/composables/useCategories';
  * 6. 資料庫查詢異常時之靜默降級保護
  */
 
-// Mock @/db 模組
 vi.mock('@/db', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/db')>();
   return {
@@ -32,7 +31,6 @@ describe('useCategories Composable 單元測試', () => {
   beforeEach(() => {
     vi.clearAllMocks();
 
-    // 預設 getCategories 模擬回傳
     mockedGetCategories.mockImplementation(async (type?: 'expense' | 'income') => {
       const records = [
         { id: 1, name: '餐飲', type: 'expense' as const, isDefault: true },
@@ -52,7 +50,6 @@ describe('useCategories Composable 單元測試', () => {
       return records.filter((r) => r.type === type);
     });
 
-    // 預設 addCategory 模擬回傳新增 ID
     mockedAddCategory.mockResolvedValue(100);
   });
 
@@ -118,9 +115,7 @@ describe('useCategories Composable 單元測試', () => {
       const { categories, loadCategories } = useCategories('expense', { initialCategories: ['餐飲'] });
       const beforeLength = categories.value.length;
 
-      // 應安全執行不拋出異常
       await expect(loadCategories()).resolves.toBeUndefined();
-      // 分類清單仍維持原狀
       expect(categories.value.length).toBe(beforeLength);
       expect(categories.value).toContain('餐飲');
     });
@@ -194,7 +189,6 @@ describe('useCategories Composable 單元測試', () => {
 
       newCategoryName.value = '展覽門票';
 
-      // 模擬 template 綁定 @click="handleCreateCategory" 時傳遞之 MouseEvent 物件
       const mockClickEvent = new MouseEvent('click', { bubbles: true, cancelable: true });
 
       const result = await handleCreateCategory(mockClickEvent);
@@ -212,7 +206,6 @@ describe('useCategories Composable 單元測試', () => {
     it('輸入全形空白、半形空格、跳位字元 (Tab) 或換行時，應阻止呼叫 addCategory，設定 categoryError 並回傳 null', async () => {
       const { newCategoryName, categoryError, handleCreateCategory } = useCategories('expense');
 
-      // 測試包含純全形空白、跳位字元、多個空格
       const invalidInputs = ['', '   ', '　　', '\t\t', ' \n\t　 '];
 
       for (const input of invalidInputs) {

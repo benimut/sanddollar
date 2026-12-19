@@ -6,7 +6,6 @@ import type { ExpenseRecord, IncomeRecord, MonthlyReward, CategoryRecord } from 
 
 describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
   beforeEach(async () => {
-    // 每個測試前清理預設資料庫所有資料表
     if (db) {
       if (db.expenses) await db.expenses.clear();
       if (db.incomes) await db.incomes.clear();
@@ -137,7 +136,6 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
       expect(parsed).toHaveProperty('version');
       expect(parsed).toHaveProperty('exportedAt');
       expect(typeof parsed.exportedAt).toBe('string');
-      // 驗證 ISO 日期字串格式
       expect(new Date(parsed.exportedAt).toISOString()).toBe(parsed.exportedAt);
 
       // 嚴格單一層級契約：根節點僅允許 version, exportedAt, data，不得含有任何資料表陣列
@@ -149,7 +147,6 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
       expect(parsed).not.toHaveProperty('paymentMethods');
       expect(Object.keys(parsed).sort()).toEqual(['data', 'exportedAt', 'version']);
 
-      // data 節點內必須完整包含四個表格陣列
       expect(Array.isArray(parsed.data.expenses)).toBe(true);
       expect(Array.isArray(parsed.data.incomes)).toBe(true);
       expect(Array.isArray(parsed.data.rewards)).toBe(true);
@@ -161,7 +158,6 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
     });
 
     it('資料庫有支出、收入與回饋時，應能完整將所有資料導出為 JSON', async () => {
-      // 注入資料
       for (const e of mockExpenses) await db.expenses.add(e);
       for (const i of mockIncomes) await db.incomes.add(i);
       for (const r of mockRewards) await db.rewards.add(r);
@@ -169,7 +165,6 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
       const jsonStr = await exportBackupData();
       const parsed = JSON.parse(jsonStr);
 
-      // 驗證根節點無資料表陣列
       expect(parsed).not.toHaveProperty('expenses');
       expect(parsed).not.toHaveProperty('incomes');
       expect(parsed).not.toHaveProperty('rewards');
@@ -181,7 +176,6 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
       expect(parsed.data.rewards).toHaveLength(1);
       expect(Array.isArray(parsed.data.categories)).toBe(true);
 
-      // 驗證明細項與外幣屬性是否完整保留
       expect(parsed.data.expenses[0].merchant).toBe('統一超商');
       expect(parsed.data.expenses[0].items).toHaveLength(3);
       expect(parsed.data.expenses[1].isForeign).toBe(true);
@@ -204,7 +198,6 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
       expect(parsed.data.expenses).toHaveLength(1);
       expect(parsed.data.expenses[0].merchant).toBe('統一超商');
 
-      // 預設 db 應該仍是空的
       const defaultExpenses = await db.expenses.toArray();
       expect(defaultExpenses).toHaveLength(0);
 
@@ -212,7 +205,6 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
     });
 
     it('exportBackupData 匯出 JSON 應包含完整 categories 資料表 (含預設與自訂分類)', async () => {
-      // 確保至少有一筆自訂分類
       await (db as any).categories.add({
         name: '特設自訂分類',
         type: 'expense',
@@ -222,7 +214,6 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
       const jsonStr = await exportBackupData(db);
       const parsed = JSON.parse(jsonStr);
 
-      // 檢查 root 層不含 categories，僅在 data 層包含完整 categories
       expect(parsed.data).toBeDefined();
       expect(Array.isArray(parsed.data.categories)).toBe(true);
       expect(parsed.data.categories.length).toBeGreaterThan(0);
@@ -247,11 +238,10 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
 
       try {
         result = await importBackupData(invalidJson);
-      } catch (err) {
+      } catch {
         errorThrown = true;
       }
 
-      // 滿足「拋出 Error 或回傳 success: false」
       if (!errorThrown) {
         expect(result?.success).toBe(false);
       } else {
@@ -297,7 +287,6 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
 
   describe('importBackupData 純合併 (merge) 行為與去重機制', () => {
     it('匯入備份時一律保留既有資料，並僅追加系統中尚未存在之新資料', async () => {
-      // 寫入原有資料
       await db.expenses.add({
         date: '2026-10-01',
         merchant: '原有支出商店',
@@ -337,7 +326,7 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
       });
 
       const expenses = await db.expenses.toArray();
-      expect(expenses).toHaveLength(3); // 原有 1 筆 + 匯入 2 筆
+      expect(expenses).toHaveLength(3);
       expect(expenses.some((e) => e.merchant === '原有支出商店')).toBe(true);
       expect(expenses.some((e) => e.merchant === '統一超商')).toBe(true);
 
@@ -346,7 +335,6 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
     });
 
     it('匯入資料帶有現存主鍵 id 時，應移除原 id 並自動重新指派，不產生主鍵衝突也不覆蓋既有資料', async () => {
-      // 先加入一筆 id 為 1 的記錄
       const existingId = await db.expenses.add({
         date: '2026-10-01',
         merchant: '既有ID為1的記錄',
@@ -359,7 +347,6 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
       });
       expect(existingId).toBe(1);
 
-      // 備份中也有 id 為 1 的記錄 (mockExpenses[0].id === 1)
       const backupPayload = JSON.stringify({
         version: 1,
         exportedAt: new Date().toISOString(),
@@ -378,11 +365,9 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
       const expenses = await db.expenses.toArray();
       expect(expenses).toHaveLength(2);
 
-      // 原有記錄依然存在
       const original = expenses.find((e) => e.merchant === '既有ID為1的記錄');
       expect(original).toBeDefined();
 
-      // 新匯入的記錄也存在，且兩者 id 不相同
       const imported = expenses.find((e) => e.merchant === '統一超商');
       expect(imported).toBeDefined();
       expect(imported?.id).not.toBe(original?.id);
@@ -402,7 +387,6 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
         },
       });
 
-      // 第一次匯入：全部新增
       const firstRes = await importBackupData(backupPayload);
       expect(firstRes.success).toBe(true);
       expect(firstRes.importedCount).toMatchObject({
@@ -414,7 +398,6 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
         merchants: 1,
       });
 
-      // 第二次匯入同一份備份：全部略過
       const secondRes = await importBackupData(backupPayload);
       expect(secondRes.success).toBe(true);
       expect(secondRes.importedCount).toMatchObject({
@@ -521,7 +504,6 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
       const dupExpense = allCategories.filter((c: CategoryRecord) => c.name === '餐飲食品' && c.type === 'expense');
       expect(dupExpense).toHaveLength(1);
 
-      // 驗證支出分類沒有產生兩個預設項目（保留原有的餐飲食品）
       const preferredExpenseCats = allCategories.filter(
         (c: CategoryRecord) => c.type === 'expense' && c.isPreferred === true
       );
@@ -536,7 +518,6 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
 
   describe('previewBackupImport 匯入前差異預覽 (純唯讀)', () => {
     it('預覽應準確列出將新增之明細與略過重複筆數，且完全不異動資料庫', async () => {
-      // 預先放入一筆支出與一個支付方式
       await db.expenses.add(mockExpenses[0]);
       await db.paymentMethods.add({ name: '悠遊卡', isDefault: false, isPreferred: true });
 
@@ -582,12 +563,10 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
       expect(preview.totalToAdd).toBe(7);
       expect(preview.totalSkipped).toBe(2);
 
-      // 驗證預覽清單只包含真正將加入的項目
       expect(preview.toAdd.expenses).toHaveLength(1);
       expect(preview.toAdd.expenses[0].merchant).toBe('Amazon JP');
       expect(preview.toAdd.paymentMethods.map((p) => p.name)).toEqual(['街口支付']);
 
-      // 驗證資料庫完全未被預覽函式寫入
       expect(await db.expenses.count()).toBe(1);
       expect(await db.incomes.count()).toBe(0);
       expect(await db.rewards.count()).toBe(0);
@@ -746,11 +725,9 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
         expect(importRes.error).toMatch(testCase.expectedPattern);
       }
 
-      // 驗證資料庫完全未被寫入
       expect(await db.categories.count()).toBe(0);
       expect(await db.paymentMethods.count()).toBe(0);
 
-      // 店家 (merchants) 支援多選常用，多筆 isPreferred: true 必須合法通過
       const validMultiMerchantJson = JSON.stringify({
         version: 1,
         exportedAt: new Date().toISOString(),
@@ -824,16 +801,13 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
 
   describe('端到端匯出與合併還原往返 (Roundtrip)', () => {
     it('匯出完整資料庫後，於另一個空資料庫實例合併還原應完全一致，且重複匯入不會產生重複資料', async () => {
-      // 1. 在預設 db 中塞入多筆資料
       for (const e of mockExpenses) await db.expenses.add(e);
       for (const i of mockIncomes) await db.incomes.add(i);
       for (const r of mockRewards) await db.rewards.add(r);
       await (db as any).categories.add({ name: '餐飲食品', type: 'expense', isDefault: true });
 
-      // 2. 匯出
       const backupJson = await exportBackupData(db);
 
-      // 3. 建立目標空資料庫並執行合併還原
       const targetDb = new TrackerDatabase();
       await targetDb.expenses.clear();
       await targetDb.incomes.clear();
@@ -849,7 +823,6 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
         categories: 1,
       });
 
-      // 4. 驗證目標資料庫與原資料
       const restoredExpenses = await targetDb.expenses.toArray();
       const restoredIncomes = await targetDb.incomes.toArray();
       const restoredRewards = await targetDb.rewards.toArray();
@@ -871,7 +844,6 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
       expect(restoredRewards[0].sourceName).toBe('台新黑狗卡回饋');
       expect(restoredRewards[0].amount).toBe(350);
 
-      // 5. 再次匯入同一份備份至 targetDb，所有資料應自動去重略過
       const secondImport = await importBackupData(backupJson, targetDb);
       expect(secondImport.success).toBe(true);
       expect(secondImport.importedCount).toMatchObject({

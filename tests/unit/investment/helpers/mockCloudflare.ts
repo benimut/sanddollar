@@ -1,13 +1,3 @@
-/**
- * @file mockCloudflare.ts
- * @description Cloudflare D1（基於 Node 內建 `node:sqlite` 真實載入 migrations）、KV 與 Edge Cache 的測試替身（Mock）。
- *
- * 設計目標：
- * 1. 使用真 SQLite 引擎與實際 `migrations/0001_init_market_d1.sql`（及可選 `0002_seed_0050_constituents.sql`），
- *    真實驗證所有 SQL 語法、主外鍵約束、LRU 500 軟淘汰條件與 FIFO 回補排序。
- * 2. 完整追蹤 D1 讀寫次數、執行語句清單與錯誤注入開關，以驗證「請求驗證失敗零觸碰 DB」與資安邊界。
- * 3. 提供輕量 KVNamespaceLike 與 Edge Cache API 測試替身，支援統計 `get` / `put` / `match` 次數。
- */
 
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -44,7 +34,6 @@ const MIGRATION_0003_PATH = path.resolve(
   'migrations/0003_seed_market_indices.sql',
 );
 
-/** 將傳入 D1 bind 的型別轉換為 node:sqlite 支援之原始型別 */
 function normalizeSqliteBindValue(val: unknown): SqlitePrimitive {
   if (val === undefined || val === null) return null;
   if (typeof val === 'boolean') return val ? 1 : 0;
@@ -60,40 +49,26 @@ function isReadQuery(sql: string): boolean {
 }
 
 export interface CreateMockD1Options {
-  /** 是否一併套用 0002_seed_0050_constituents.sql（51 檔 pinned 成分股），預設 false */
   seed0050?: boolean;
-  /** 是否一併套用 0003_seed_market_indices.sql（台美日韓 7 檔大盤指數 + 0050），預設 false */
   seedIndices?: boolean;
-  /** 若設定此錯誤，任何查詢或批次寫入皆會拋出該錯誤（模擬 D1 服務異常） */
   failWithError?: Error | null;
 }
 
 export interface MockD1Database extends D1DatabaseLike {
-  /** 底層 SQLite 資料庫實例 */
   sqlite: SqliteDatabaseSync;
-  /** D1 累計讀取查詢次數 */
   readCount: number;
-  /** D1 累計寫入查詢次數 */
   writeCount: number;
-  /** 實際執行之 SQL 語句紀錄 */
   queries: string[];
-  /** 動態設定或清除注入錯誤 */
   setFailWithError(err: Error | null): void;
-  /** 重置讀寫計數器與語句紀錄 */
   resetMetrics(): void;
-  /** 關閉記憶體資料庫連線 */
   close(): void;
 }
 
-/** 內部 PreparedStatement 實作介面，供 batch 直接取用 SQL 與綁定參數 */
 interface InternalPreparedStatement extends D1PreparedStatementLike {
   readonly __sql: string;
   readonly __binds: SqlitePrimitive[];
 }
 
-/**
- * 建立基於 node:sqlite 與真實 migration SQL 的記憶體 Mock D1Database。
- */
 export function createMockD1Database(options?: CreateMockD1Options): MockD1Database {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec('PRAGMA foreign_keys = ON;');
@@ -241,13 +216,9 @@ export function createMockD1Database(options?: CreateMockD1Options): MockD1Datab
 }
 
 export interface MockKvNamespace extends KVNamespaceLike {
-  /** 內部儲存鍵值對映射 */
   store: Map<string, string>;
-  /** KV 累計讀取次數 */
   getCount: number;
-  /** KV 累計寫入次數 */
   putCount: number;
-  /** 重置讀寫計數器 */
   resetMetrics(): void;
 }
 
@@ -293,13 +264,9 @@ export function createMockKvNamespace(initial?: Record<string, unknown>): MockKv
 }
 
 export interface MockEdgeCache extends Cache {
-  /** 內部快取鍵對應之 Response */
   entries: Map<string, Response>;
-  /** 呼叫 match 次數 */
   matchCount: number;
-  /** 呼叫 put 次數 */
   putCount: number;
-  /** 重置讀寫計數器 */
   resetMetrics(): void;
 }
 
