@@ -105,6 +105,27 @@ export default defineConfig({
       '@': path.resolve(__dirname, './src')
     }
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/chart.js') || id.includes('node_modules/vue-chartjs')) {
+            return 'vendor-chart';
+          }
+          if (id.includes('node_modules/dexie')) {
+            return 'vendor-dexie';
+          }
+          if (id.includes('node_modules/jsqr')) {
+            return 'vendor-jsqr';
+          }
+          if (id.includes('node_modules/vue') || id.includes('node_modules/@vue')) {
+            return 'vendor-vue';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
   // @ts-expect-error vitest 配置
   test: {
     globals: true,
