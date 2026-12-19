@@ -16,7 +16,7 @@ import {
   getDistinctIncomeSources,
   addIncomeSource,
 } from '@/db';
-import type { ExpenseRecord, IncomeRecord, MonthlyReward, CategoryRecord } from '@/types';
+import type { ExpenseRecord, IncomeRecord, MonthlyReward } from '@/types';
 
 describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db services)', () => {
   beforeEach(async () => {
