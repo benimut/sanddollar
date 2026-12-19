@@ -19,9 +19,8 @@ import {
   addReward,
   getExpenses,
   getIncomes,
-  getRewards,
 } from '@/db';
-import type { ExpenseRecord, IncomeRecord, MonthlyReward } from '@/types';
+import type { ExpenseRecord, IncomeRecord } from '@/types';
 import { getCurrentMonthString } from '@/utils/date';
 import TransactionList from '@/components/TransactionList.vue';
 import App from '@/App.vue';

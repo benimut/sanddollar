@@ -13,8 +13,6 @@ import { ref, computed, watch, onMounted } from 'vue';
 import {
   addReward,
   updateReward,
-  getRewards,
-  getRewardSourceRecords,
   addRewardSource,
   getDistinctRewardSources,
   getPreferredRewardSource,

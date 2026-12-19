@@ -5,7 +5,7 @@
  * 提供支出 (expenses)、收入 (incomes)、回饋 (rewards) 與分類 (categories) 之 CRUD 與去重查詢。
  */
 
-import Dexie, { type Table, type Transaction } from 'dexie';
+import Dexie, { type Table, type Transaction, type UpdateSpec } from 'dexie';
 import type {
   ExpenseRecord,
   IncomeRecord,
@@ -230,7 +230,9 @@ async function ensurePreferredInRecords<T extends { id?: number; name: string; i
   if (records.some((r) => r.isPreferred === true)) return;
   const first = sortByNameNaturally(records)[0];
   if (first?.id !== undefined) {
-    await table.update(first.id, { isPreferred: true } as any);
+    await table.update(first.id, (obj) => {
+      obj.isPreferred = true;
+    });
   }
 }
 
@@ -253,7 +255,9 @@ async function markPreferredInRecords<T extends { id?: number; isPreferred?: boo
     if (record.id === undefined) continue;
     const shouldBePreferred = record.id === id;
     if (Boolean(record.isPreferred) !== shouldBePreferred) {
-      await table.update(record.id, { isPreferred: shouldBePreferred } as any);
+      await table.update(record.id, (obj) => {
+        obj.isPreferred = shouldBePreferred;
+      });
     }
   }
 }
@@ -642,10 +646,12 @@ async function updateItemAndSyncHistory<
   const oldName = existing.name;
 
   return await db.transaction('rw', [itemTable, historyTable], async () => {
-    await itemTable.update(id, { name: cleanName } as any);
+    await itemTable.update(id, (obj) => {
+      obj.name = cleanName;
+    });
     const histories = await historyTable.where(historyForeignKey as string).equals(oldName).toArray();
     for (const h of histories) {
-      await historyTable.update(h.id!, { [historyForeignKey]: cleanName } as any);
+      await historyTable.update(h.id!, { [historyForeignKey]: cleanName } as UpdateSpec<H>);
     }
     return 1;
   });

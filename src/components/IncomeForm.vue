@@ -18,7 +18,6 @@ import {
   updateIncome,
   getDistinctIncomeSources,
   getPreferredIncomeSource,
-  getIncomeSourceRecords,
   addIncomeSource,
 } from '@/db';
 import { useCategories } from '@/composables/useCategories';
@@ -152,23 +151,6 @@ const effectiveExchangeRate = computed(() => {
 
   // 實質換算匯率：若有手續費則反映等效入帳匯率
   return fAmt > 0 ? (twdAmt + fee) / fAmt : res.effectiveRate;
-});
-
-/**
- * 海外收入換算資訊物件
- */
-const foreignIncomeCalc = computed(() => {
-  if (!isForeignIncome.value) return null;
-  const fAmt = Number(foreignIncomeAmount.value) || 0;
-  const twdAmt = Number(incomeAmount.value) || 0;
-  const fee = calculatedTwdFee.value;
-  const feeRate = twdAmt > 0 && fee > 0 ? fee / twdAmt : 0;
-  const baseCalc = calculateForeignIncome(fAmt, twdAmt, feeRate);
-
-  return {
-    feeAmount: fee,
-    effectiveRate: effectiveExchangeRate.value || baseCalc.effectiveRate,
-  };
 });
 
 const isListsLoaded = ref(false);

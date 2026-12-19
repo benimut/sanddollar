@@ -58,7 +58,6 @@ import SymbolSearchInput from './SymbolSearchInput.vue';
 const {
   pnlScheme,
   setPnlScheme,
-  preferredSymbols,
   togglePreferredSymbol,
   isPreferredSymbol,
 } = useInvestmentPreferences();
