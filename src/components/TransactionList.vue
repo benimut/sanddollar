@@ -1,14 +1,4 @@
 <script setup lang="ts">
-/**
- * @file TransactionList.vue
- * @description 收支明細列表主畫面元件
- *
- * 核心業務職責：
- * 1. 依月份分頁切換呈現當月所有收支（支出、收入、回饋）記錄。
- * 2. 顯示當月財務小計（總支出、總收入、當月結餘）。
- * 3. 每筆明細提供「編輯」與「刪除」功能，即時連動 IndexedDB。
- * 4. 內建就地快速編輯對話框，支援即時修改更新。
- */
 
 import { ref, computed, onMounted, watch } from 'vue';
 import { Pencil, Trash2 } from 'lucide-vue-next';
@@ -41,7 +31,6 @@ const emit = defineEmits<{
   (e: 'edit', target: TransactionEditTarget): void;
 }>();
 
-// 當前選取之月份
 const selectedMonth = ref<string>(props.initialMonth);
 
 watch(
@@ -51,14 +40,12 @@ watch(
   }
 );
 
-// 篩選與搜尋狀態
 const selectedCategory = ref<string>('');
 const selectedPaymentMethod = ref<string>('');
 const searchKeyword = ref<string>('');
 const dbCategories = ref<string[]>([]);
 const dbPaymentMethods = ref<string[]>([]);
 
-// 資料狀態
 const expenses = ref<ExpenseRecord[]>([]);
 const incomes = ref<IncomeRecord[]>([]);
 const rewards = ref<MonthlyReward[]>([]);
@@ -70,12 +57,8 @@ const isPriceHistoryOpen = ref(false);
 const priceHistoryMerchant = ref('');
 const priceHistoryProduct = ref('');
 
-// 當月統計卡片展開／收折狀態（預設收折）
 const isSummaryExpanded = ref(false);
 
-/**
- * 載入所有資料庫記錄與分類、支付方式清單
- */
 async function loadData() {
   isLoading.value = true;
   try {
@@ -100,9 +83,6 @@ onMounted(async () => {
   await loadData();
 });
 
-/**
- * 彙整歷史記錄與資料庫中所有可用之分類名稱（去重清單）
- */
 const filterCategories = computed(() => {
   const set = new Set<string>();
   for (const c of dbCategories.value) {
@@ -121,9 +101,6 @@ const filterCategories = computed(() => {
   return sortStringsNaturally(Array.from(set));
 });
 
-/**
- * 彙整歷史記錄與資料庫中所有可用之支付方式名稱（去重清單）
- */
 const filterPaymentMethods = computed(() => {
   const set = new Set<string>();
   for (const pm of dbPaymentMethods.value) {
@@ -135,27 +112,20 @@ const filterPaymentMethods = computed(() => {
   return sortStringsNaturally(Array.from(set));
 });
 
-/**
- * 當月過濾後之支出清單（結合月份、分類、支付方式與關鍵字搜尋，並依日期及寫入順序降冪排序）
- */
 const currentMonthExpenses = computed(() => {
   return expenses.value
     .filter((e) => {
-      // 1. 月份過濾
       if (!e.date?.startsWith(selectedMonth.value)) return false;
 
-      // 2. 分類過濾
       if (selectedCategory.value) {
         const matchCat = e.items?.some((it) => it.category === selectedCategory.value);
         if (!matchCat) return false;
       }
 
-      // 3. 支付方式過濾
       if (selectedPaymentMethod.value && e.paymentMethod !== selectedPaymentMethod.value) {
         return false;
       }
 
-      // 4. 關鍵字搜尋 (店家、品項、備註)
       if (searchKeyword.value.trim()) {
         const kw = searchKeyword.value.trim().toLowerCase();
         const matchMerchant = e.merchant?.toLowerCase().includes(kw);
@@ -169,24 +139,17 @@ const currentMonthExpenses = computed(() => {
     .sort(compareByDateAndCreatedDesc);
 });
 
-/**
- * 當月過濾後之收入清單（結合月份、分類、支付方式與關鍵字搜尋，並依日期及寫入順序降冪排序）
- */
 const currentMonthIncomes = computed(() => {
   return incomes.value
     .filter((i) => {
-      // 1. 月份過濾
       if (!i.date?.startsWith(selectedMonth.value)) return false;
 
-      // 2. 分類過濾
       if (selectedCategory.value && i.category !== selectedCategory.value) {
         return false;
       }
 
-      // 3. 支付方式過濾 (收入無特定支付方式，若有選擇特定支付方式則排除)
       if (selectedPaymentMethod.value) return false;
 
-      // 4. 關鍵字搜尋 (來源、分類、備註)
       if (searchKeyword.value.trim()) {
         const kw = searchKeyword.value.trim().toLowerCase();
         const matchSource = i.source?.toLowerCase().includes(kw);
@@ -200,22 +163,15 @@ const currentMonthIncomes = computed(() => {
     .sort(compareByDateAndCreatedDesc);
 });
 
-/**
- * 當月過濾後之回饋清單（結合月份、分類、支付方式與關鍵字搜尋，並依年月及寫入順序降冪排序）
- */
 const currentMonthRewards = computed(() => {
   return rewards.value
     .filter((r) => {
-      // 1. 月份過濾
       if (!r.yearMonth?.startsWith(selectedMonth.value)) return false;
 
-      // 2. 分類過濾 (回饋無特定分類，若有選擇特定分類則排除)
       if (selectedCategory.value) return false;
 
-      // 3. 支付方式過濾 (回饋無特定支付方式，若有選擇特定支付方式則排除)
       if (selectedPaymentMethod.value) return false;
 
-      // 4. 關鍵字搜尋 (來源、備註)
       if (searchKeyword.value.trim()) {
         const kw = searchKeyword.value.trim().toLowerCase();
         const matchSource = r.sourceName?.toLowerCase().includes(kw);
@@ -228,10 +184,6 @@ const currentMonthRewards = computed(() => {
     .sort(compareByDateAndCreatedDesc);
 });
 
-/**
- * 當月總支出
- * 若有篩選特定分類，僅累加命中該分類之品項小計金額；未篩選特定分類時依每筆總額累加
- */
 const totalExpense = computed(() => {
   if (selectedCategory.value) {
     return currentMonthExpenses.value.reduce((sum, e) => {
@@ -250,39 +202,24 @@ const totalExpense = computed(() => {
   return currentMonthExpenses.value.reduce((sum, e) => sum + (e.totalAmount || 0), 0);
 });
 
-/**
- * 當月總收入 (含回饋)
- */
 const totalIncome = computed(() => {
   const incSum = currentMonthIncomes.value.reduce((sum, i) => sum + (i.amount || 0), 0);
   const rewSum = currentMonthRewards.value.reduce((sum, r) => sum + (r.amount || 0), 0);
   return incSum + rewSum;
 });
 
-/**
- * 當月結餘
- */
 const monthBalance = computed(() => {
   return totalIncome.value - totalExpense.value;
 });
 
-/**
- * 切換至上一個月
- */
 function prevMonth() {
   selectedMonth.value = shiftMonth(selectedMonth.value, -1);
 }
 
-/**
- * 切換至下一個月
- */
 function nextMonth() {
   selectedMonth.value = shiftMonth(selectedMonth.value, 1);
 }
 
-/**
- * 刪除項目
- */
 async function handleDelete(type: 'expense' | 'income' | 'reward', id?: number) {
   if (!id) return;
   const confirmed = window.confirm('確定要刪除此筆記錄嗎？');
@@ -299,9 +236,6 @@ async function handleDelete(type: 'expense' | 'income' | 'reward', id?: number) 
   await loadData();
 }
 
-/**
- * 開啟編輯：發送事件至根層，切換為「記帳」頁籤完整編輯
- */
 function handleEdit(
   type: 'expense' | 'income' | 'reward',
   item: ExpenseRecord | IncomeRecord | MonthlyReward
@@ -331,18 +265,12 @@ function handleViewDetail(
   }
 }
 
-/**
- * 從支出明細點擊商品品項時，開啟同商店同產品之價格趨勢圖表彈窗
- */
 function handleOpenPriceHistory(payload: { merchant: string; productName: string }): void {
   priceHistoryMerchant.value = payload.merchant;
   priceHistoryProduct.value = payload.productName;
   isPriceHistoryOpen.value = true;
 }
 
-/**
- * 統一明細列表渲染項目介面
- */
 interface DisplayTransactionItem {
   key: string;
   type: 'expense' | 'income' | 'reward';
@@ -360,9 +288,6 @@ interface DisplayTransactionItem {
   deleteAriaLabel: string;
 }
 
-/**
- * 彙整當月支出、收入與回饋為統一排版清單，確保欄位對齊與視覺樣式一致
- */
 const displayTransactions = computed<DisplayTransactionItem[]>(() => {
   const expItems: DisplayTransactionItem[] = currentMonthExpenses.value.map((exp) => ({
     key: `exp-${exp.id}`,
@@ -436,9 +361,6 @@ function getDisplayExpenseAmount(exp: ExpenseRecord): number {
   return exp.totalAmount || 0;
 }
 
-/**
- * 格式化金額為千分位字串
- */
 function formatAmount(num: number): string {
   return (Number(num) || 0).toLocaleString();
 }

@@ -1,15 +1,3 @@
-/**
- * @file marketApi.spec.ts
- * @description Sand Dollar 公開行情與匯率 API 用戶端服務（marketApi）行為驗證測試
- *
- * 測試目標（對應 src/investment/utils/marketApi.ts）：
- * 1. syncHeldMarketQuotes：從本機持倉重放自動提取持有標的與非 TWD 外幣、寫入本機快照、透傳部分錯誤與優雅降級。
- * 2. fetchMarketHistory：查詢歷史收盤價與匯率並寫入本機快照，離線／失敗時安全降級。
- * 3. fetchTrackedAssets：取得公開行情追蹤清單，未認證／限流／伺服器異常時優雅降級。
- * 4. updateTrackedAsset：更新單一標的追蹤開關與資料來源模式，並驗證錯誤降級行為。
- * 5. fetchTwSymbolDirectory / clearTwSymbolDirectoryCache：台股名稱對照表查詢與 session 記憶體快取。
- * 6. fetchMarketSplits：去識別化歷史股票分割查詢、自動分批（每批最多 20 檔）與優雅降級。
- */
 
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -35,7 +23,6 @@ import {
   fetchMarketSplits,
 } from '@/investment/utils/marketApi';
 
-/** 建立 JSON 模擬回應 */
 function createJsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -93,7 +80,6 @@ describe('公開行情與匯率用戶端服務 (marketApi)', () => {
         testDb,
       );
 
-      // 買入 2330（目前仍持有）
       await addInvestmentEvent(
         {
           accountId: twAccId,
@@ -113,7 +99,6 @@ describe('公開行情與匯率用戶端服務 (marketApi)', () => {
         testDb,
       );
 
-      // 買入並全數賣出 0050（已清倉，不應送出）
       await addInvestmentEvent(
         {
           accountId: twAccId,
@@ -152,7 +137,6 @@ describe('公開行情與匯率用戶端服務 (marketApi)', () => {
         testDb,
       );
 
-      // 複委託換匯 USD 與 JPY，並買入美股 ETF VOO
       await addInvestmentEvent(
         {
           accountId: usAccId,
@@ -585,7 +569,6 @@ describe('公開行情與匯率用戶端服務 (marketApi)', () => {
         });
       });
 
-      // 首次查詢：應發出 GET /api/market/tw-symbols
       const firstRes = await fetchTwSymbolDirectory({
         fetcher: mockFetcher as unknown as typeof fetch,
       });
@@ -605,7 +588,6 @@ describe('公開行情與匯率用戶端服務 (marketApi)', () => {
       expect(cachedRes.items).toEqual(syntheticItems);
       expect(mockFetcher).toHaveBeenCalledTimes(1);
 
-      // 清除快取後再查詢：應重新請求
       clearTwSymbolDirectoryCache();
       const afterClearRes = await fetchTwSymbolDirectory({
         fetcher: mockFetcher as unknown as typeof fetch,
@@ -613,7 +595,6 @@ describe('公開行情與匯率用戶端服務 (marketApi)', () => {
       expect(afterClearRes.ok).toBe(true);
       expect(mockFetcher).toHaveBeenCalledTimes(2);
 
-      // forceRefresh: true：應略過快取並重新請求
       const forceRes = await fetchTwSymbolDirectory({
         forceRefresh: true,
         fetcher: mockFetcher as unknown as typeof fetch,
@@ -623,7 +604,6 @@ describe('公開行情與匯率用戶端服務 (marketApi)', () => {
     });
 
     it('離線（navigator.onLine = false）或 HTTP 401／500 時安全回傳 { ok: false, statusKind, items: [] } 不拋例外', async () => {
-      // 1. 離線狀態
       vi.stubGlobal('navigator', { onLine: false });
       const offlineFetcher = vi.fn();
       const offlineRes = await fetchTwSymbolDirectory({
@@ -634,7 +614,6 @@ describe('公開行情與匯率用戶端服務 (marketApi)', () => {
       expect(offlineRes.items).toEqual([]);
       expect(offlineFetcher).not.toHaveBeenCalled();
 
-      // 2. HTTP 401 未授權
       vi.stubGlobal('navigator', { onLine: true });
       const unauthFetcher = vi.fn(async () => createJsonResponse({ error: 'Unauthorized' }, 401));
       const unauthRes = await fetchTwSymbolDirectory({
@@ -644,7 +623,6 @@ describe('公開行情與匯率用戶端服務 (marketApi)', () => {
       expect(unauthRes.statusKind).toBe('auth_required');
       expect(unauthRes.items).toEqual([]);
 
-      // 3. HTTP 500 伺服器錯誤
       const serverErrFetcher = vi.fn(async () => createJsonResponse({ error: 'Server Error' }, 500));
       const serverErrRes = await fetchTwSymbolDirectory({
         fetcher: serverErrFetcher as unknown as typeof fetch,
@@ -657,7 +635,6 @@ describe('公開行情與匯率用戶端服務 (marketApi)', () => {
 
   describe('fetchMarketSplits 去識別化歷史股票分割查詢', () => {
     it('傳入超過 20 檔標的（25 檔去重後標的）時，應自動拆分成兩批（20 + 5）呼叫 POST /api/market/splits 並合併所有 splits', async () => {
-      // 建立 26 筆輸入（含 1 筆重複 9901），去重後共 25 檔合成標的
       const symbolsInput = [
         ...Array.from({ length: 25 }, (_, idx) => ({
           symbol: `99${String(idx + 1).padStart(2, '0')}`,
@@ -740,7 +717,6 @@ describe('公開行情與匯率用戶端服務 (marketApi)', () => {
     it('離線或遭遇 HTTP 401／429／500 時安全降級回傳 { ok: false, statusKind, splits: [] } 不拋例外', async () => {
       const sampleSymbols = [{ symbol: '9901', market: 'TWSE' as const }];
 
-      // 1. 離線狀態
       vi.stubGlobal('navigator', { onLine: false });
       const offlineFetcher = vi.fn();
       const offlineRes = await fetchMarketSplits({
@@ -752,7 +728,6 @@ describe('公開行情與匯率用戶端服務 (marketApi)', () => {
       expect(offlineRes.splits).toEqual([]);
       expect(offlineFetcher).not.toHaveBeenCalled();
 
-      // 2. HTTP 401 / 429 / 500
       vi.stubGlobal('navigator', { onLine: true });
       const errorCases: Array<{ status: number; expectedKind: 'auth_required' | 'rate_limited' | 'server_error' }> = [
         { status: 401, expectedKind: 'auth_required' },

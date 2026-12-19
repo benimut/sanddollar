@@ -1,13 +1,4 @@
 <script setup lang="ts">
-/**
- * @file InvestmentCorporateActionForm.vue
- * @description 投資公司行動表單元件（僅支援股票分割 split 與股票反分割 reverse_split）
- *
- * 核心規格限制：
- * 1. 本系統公司行動僅支援「股票分割 (split)」與「股票反分割 (reverse_split)」，嚴禁提供任何現金減資選項。
- * 2. 依帳戶、標的代號與生效日期重放持倉，即時預覽調整前股數與調整後理論股數。
- * 3. 反分割（reverse_split）時提供「畸零股退現金額 (amount)」欄位，儲存後由帳務引擎依比例沖減成本並計入現金池。
- */
 
 import { ref, computed, watch, onMounted, useId } from 'vue';
 import {
@@ -32,11 +23,8 @@ import type {
 
 const props = withDefaults(
   defineProps<{
-    /** 預設選取之投資帳戶 ID */
     initialAccountId?: number;
-    /** 跨頁帶入預填設定 */
     preset?: InvestmentFormPreset;
-    /** 編輯既有公司行動事件 */
     editEvent?: InvestmentEvent | null;
   }>(),
   {},
@@ -56,7 +44,6 @@ const isLoading = ref(false);
 const isSubmitting = ref(false);
 const submitError = ref('');
 
-/** 表單欄位狀態 */
 const accountId = ref<number | ''>('');
 const date = ref<string>(getTodayDateString());
 const symbol = ref<string>('');
@@ -66,7 +53,6 @@ const ratioDenominator = ref<string>('1');
 const cashInLieuAmount = ref<string>('0');
 const note = ref<string>('');
 
-/** 初始化欄位 */
 function initFromProps(): void {
   const ev = props.editEvent;
   if (ev) {
@@ -96,7 +82,6 @@ function initFromProps(): void {
   note.value = '';
 }
 
-/** 載入投資帳戶與所有投資事件 */
 async function loadLedgerData(): Promise<void> {
   isLoading.value = true;
   try {
@@ -126,7 +111,6 @@ watch(
   },
 );
 
-/** 查詢截至該生效日前（同日早於公司行動之事件）該帳戶該標的之持倉資訊 */
 const holdingBeforeAction = computed<{ quantity: number; currency: string }>(() => {
   const cleanSym = symbol.value.trim();
   if (typeof accountId.value !== 'number' || !cleanSym || !date.value) {
@@ -158,7 +142,6 @@ const holdingBeforeAction = computed<{ quantity: number; currency: string }>(() 
   };
 });
 
-/** 該帳戶目前持倉代號提示清單 */
 const availableSymbolHints = computed<string[]>(() => {
   if (typeof accountId.value !== 'number' || !date.value) return [];
   const filtered = allEvents.value.filter(
@@ -186,13 +169,11 @@ const numericCashInLieu = computed(() => {
   return Number.isFinite(n) && n >= 0 ? n : 0;
 });
 
-/** 調整後理論股數預覽 */
 const previewAdjustedShares = computed<number>(() => {
   if (numericNumerator.value <= 0 || numericDenominator.value <= 0) return 0;
   return holdingBeforeAction.value.quantity * (numericNumerator.value / numericDenominator.value);
 });
 
-/** 若反分割且有畸零股退現時之預估整股結果 */
 const previewFinalFlooredShares = computed<number>(() => {
   if (actionKind.value === 'reverse_split' && numericCashInLieu.value > 0) {
     return Math.floor(previewAdjustedShares.value + 1e-10);
@@ -213,7 +194,6 @@ function formatShares(val: number): string {
   return Number(val.toFixed(6)).toString();
 }
 
-/** 儲存公司行動事件 */
 async function handleSubmit(): Promise<void> {
   submitError.value = '';
   if (!canSubmit.value) {

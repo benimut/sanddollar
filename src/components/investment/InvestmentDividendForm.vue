@@ -1,14 +1,4 @@
 <script setup lang="ts">
-/**
- * @file InvestmentDividendForm.vue
- * @description 投資現金股利／配息記帳表單元件
- *
- * 核心職責：
- * 1. 記錄特定標的或帳戶現金股利（支援原幣配息總額與預扣稅費／手續費扣除，計算實領淨額）。
- * 2. 整合 DailySyncSection，預設關閉，開啟後可將實領淨配息單向同步至日常收入帳本（分類初始為空）。
- * 3. 外幣配息開啟同步或編輯既有已同步外幣配息時，強制填寫並驗證台幣等值（twdEquivalent），確保日常帳本寫入台幣等值。
- * 4. 寫入前執行 validateLedgerMutation 檢核，編輯既有已同步事件時連動更新日常收入紀錄。
- */
 
 import { ref, computed, watch, onMounted, useId } from 'vue';
 import { db } from '@/db';
@@ -40,13 +30,9 @@ import DailySyncSection from './DailySyncSection.vue';
 
 const props = withDefaults(
   defineProps<{
-    /** 預設選取之投資帳戶 ID */
     initialAccountId?: number;
-    /** 預設收益事件分類 */
     initialIncomeCategory?: InvestmentIncomeCategory;
-    /** 跨頁帶入預填設定 */
     preset?: InvestmentFormPreset;
-    /** 編輯既有配息事件 */
     editEvent?: InvestmentEvent | null;
   }>(),
   {},
@@ -67,7 +53,6 @@ const isLoading = ref(false);
 const isSubmitting = ref(false);
 const submitError = ref('');
 
-/** 收益分類切換選項 */
 const incomeCategoryOptions: ReadonlyArray<{
   value: InvestmentIncomeCategory;
   label: string;
@@ -77,7 +62,6 @@ const incomeCategoryOptions: ReadonlyArray<{
   { value: 'interest', label: '存款息' },
 ];
 
-/** 表單欄位狀態 */
 const incomeCategory = ref<InvestmentIncomeCategory>('dividend');
 const accountId = ref<number | ''>('');
 const date = ref<string>(getTodayDateString());
@@ -111,7 +95,6 @@ const localSymbolSuggestions = computed(() => {
   return Array.from(map.values());
 });
 
-/** 跨帳本同步狀態 */
 const dailySyncState = ref<DailySyncFormState>({
   enabled: false,
   category: '',
@@ -120,7 +103,6 @@ const dailySyncState = ref<DailySyncFormState>({
 const isDailySyncValid = ref(true);
 const syncedRecordMissing = ref(false);
 
-/** 初始化欄位 */
 async function initFromProps(): Promise<void> {
   const ev = props.editEvent;
   if (ev) {
@@ -178,7 +160,6 @@ async function initFromProps(): Promise<void> {
   syncedRecordMissing.value = false;
 }
 
-/** 載入帳戶、事件與已管理標的字典資料 */
 async function loadLedgerData(): Promise<void> {
   isLoading.value = true;
   try {
@@ -226,15 +207,12 @@ const numericFee = computed(() => {
   return Number.isFinite(n) && n >= 0 ? n : 0;
 });
 
-/** 實領配息淨額 */
 const netDividendAmount = computed(() => Math.max(0, numericGrossAmount.value - numericFee.value));
 
-/** 是否為既有已同步之配息事件（即使日常端紀錄已被刪除仍允許檢視與編輯台幣等值） */
 const isSyncedEditEvent = computed(
   () => isEditMode.value && Boolean(props.editEvent?.syncedDailyType && props.editEvent?.syncedDailyRecordId),
 );
 
-/** 外幣配息開啟同步或編輯既有已同步外幣配息時，強制填寫台幣等值 */
 const requiresTwdEquivalent = computed(
   () => currency.value !== 'TWD' && (dailySyncState.value.enabled || isSyncedEditEvent.value),
 );
@@ -251,7 +229,6 @@ const isTwdEquivalentValid = computed(() => {
   return Number.isFinite(numericTwdEquivalent.value) && numericTwdEquivalent.value > 0;
 });
 
-/** 表單即時檢核錯誤訊息 */
 const validationError = computed<string>(() => {
   if (typeof accountId.value !== 'number' || !date.value) {
     return '請確認投資帳戶與配息日期皆已填寫。';
@@ -278,7 +255,6 @@ function formatMoney(val: number): string {
   return val.toLocaleString('zh-TW', { maximumFractionDigits: 4 });
 }
 
-/** 儲存配息事件並執行同步寫入／更新 */
 async function handleSubmit(): Promise<void> {
   submitError.value = '';
   if (!canSubmit.value) {

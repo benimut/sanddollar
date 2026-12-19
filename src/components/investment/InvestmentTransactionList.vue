@@ -1,16 +1,4 @@
 <script setup lang="ts">
-/**
- * @file InvestmentTransactionList.vue
- * @description 投資明細管理列表元件
- *
- * 核心職責：
- * 1. 提供多維度篩選：投資帳戶下拉、區間快選（近 1 月／近 3 月／近 6 月／近 1 年／今年／全部）與自訂起訖日期、事件類別膠囊與關鍵字搜尋。
- * 2. 結合帳務引擎重放結果呈現：
- *    - 買入紀錄顯示「未賣出股數」。
- *    - 賣出紀錄顯示「已實現損益」、配對標籤（「FIFO 預設」或「指定批次」）。
- * 3. 刪除前執行 validateLedgerMutation 檢核，若會導致後續現金為負或庫存超賣則阻擋刪除並提示衝突日期與缺口。
- * 4. 刪除已同步日常帳本之投資事件時，開啟原生 <dialog> 連動確認視窗（預設勾選一併刪除日常紀錄），確認後安全執行同步刪除。
- */
 
 import { ref, computed, watch, onMounted, useId } from 'vue';
 import {
@@ -41,9 +29,7 @@ import {
 
 const props = withDefaults(
   defineProps<{
-    /** 預設顯示月份（保留向下相容 prop，改版後由區間快選控制） */
     initialMonth?: string;
-    /** 預設是否顯示全部時間 */
     initialShowAllTime?: boolean;
   }>(),
   {
@@ -60,13 +46,11 @@ const uid = useId();
 const deleteDialogTitleId = `inv-delete-dialog-title-${uid}`;
 const deleteDialogRef = ref<HTMLDialogElement | null>(null);
 
-/** 資料與重放結果 */
 const accounts = ref<InvestmentAccount[]>([]);
 const events = ref<InvestmentEvent[]>([]);
 const replayResult = ref<LedgerReplayResult | null>(null);
 const isLoading = ref(false);
 
-/** 篩選條件狀態 */
 type TransactionFilterType = 'all' | InvestmentEventType | 'ipo' | 'securities_lending' | 'interest';
 type QuickRangeKey = 'month' | '3m' | '6m' | '1y' | 'ytd' | 'all';
 
@@ -87,13 +71,11 @@ const selectedAccountId = ref<string>('');
 const selectedType = ref<TransactionFilterType>('all');
 const searchKeyword = ref<string>('');
 
-/** 刪除保護與連動確認彈窗狀態 */
 const deleteBlockedError = ref<string>('');
 const pendingDeleteEvent = ref<InvestmentEvent | null>(null);
 const alsoDeleteSyncedDaily = ref<boolean>(true);
 const isDeleting = ref<boolean>(false);
 
-/** 類別膠囊按鈕清單（支援買入／IPO 申購／配息／借券費／存款息篩選） */
 const typeCapsules: ReadonlyArray<{ value: TransactionFilterType; label: string }> = [
   { value: 'all', label: '全部' },
   { value: 'buy', label: '買入' },
@@ -109,9 +91,6 @@ const typeCapsules: ReadonlyArray<{ value: TransactionFilterType; label: string 
   { value: 'corporate_action', label: '股票分割' },
 ];
 
-/**
- * 取得所有帳戶與事件之最早與最晚日期邊界
- */
 function resolveAllTimeBounds(): { minDate: string; maxDate: string } {
   const nowStr = getTodayDateString();
   const candidates: string[] = [];
@@ -132,9 +111,6 @@ function resolveAllTimeBounds(): { minDate: string; maxDate: string } {
   return { minDate: candidates[0], maxDate };
 }
 
-/**
- * 套用區間快選（近 1 月 / 近 3 月 / 近 6 月 / 近 1 年 / 今年 / 全部）
- */
 function applyQuickRange(range: QuickRangeKey): void {
   activeQuickRange.value = range;
   const nowStr = getTodayDateString();
@@ -160,14 +136,10 @@ function applyQuickRange(range: QuickRangeKey): void {
   }
 }
 
-/**
- * 處理自訂起訖日期輸入變更
- */
 function handleCustomDateChange(): void {
   activeQuickRange.value = 'custom';
 }
 
-/** 載入帳戶、事件並執行全時間軸重放 */
 async function loadData(): Promise<void> {
   isLoading.value = true;
   try {
@@ -201,7 +173,6 @@ watch(
   },
 );
 
-/** 帳戶名稱對照表 */
 const accountNameMap = computed<Map<number, string>>(() => {
   const map = new Map<number, string>();
   for (const acc of accounts.value) {
@@ -212,7 +183,6 @@ const accountNameMap = computed<Map<number, string>>(() => {
   return map;
 });
 
-/** 各買進批次剩餘未沖銷股數映射（buyEventId -> OpenLot） */
 const openLotByBuyId = computed<Map<number, OpenLot>>(() => {
   const map = new Map<number, OpenLot>();
   if (!replayResult.value) return map;
@@ -222,7 +192,6 @@ const openLotByBuyId = computed<Map<number, OpenLot>>(() => {
   return map;
 });
 
-/** 各賣出事件已實現損益映射（sellEventId -> RealizedTrade） */
 const realizedTradeBySellId = computed<Map<number, RealizedTrade>>(() => {
   const map = new Map<number, RealizedTrade>();
   if (!replayResult.value) return map;
@@ -232,7 +201,6 @@ const realizedTradeBySellId = computed<Map<number, RealizedTrade>>(() => {
   return map;
 });
 
-/** 篩選後的投資事件清單（依日期降冪、ID 降冪呈現） */
 const filteredEvents = computed<InvestmentEvent[]>(() => {
   const kw = searchKeyword.value.trim().toLowerCase();
   const targetAccId = selectedAccountId.value ? Number(selectedAccountId.value) : null;
@@ -287,7 +255,6 @@ function formatNumber(val: number | undefined, maxDecimals = 4): string {
   return val.toLocaleString('zh-TW', { maximumFractionDigits: maxDecimals });
 }
 
-/** 取得事件主要金額摘要 */
 function getEventSummaryAmount(ev: InvestmentEvent): string {
   if (ev.type === 'buy' || ev.type === 'sell') {
     const gross = (ev.quantity ?? 0) * (ev.unitPrice ?? 0);
@@ -303,7 +270,6 @@ function getEventSummaryAmount(ev: InvestmentEvent): string {
   return `${ev.currency} ${formatNumber(ev.amount)}`;
 }
 
-/** 開啟原生刪除確認視窗（相容測試環境） */
 function openDeleteDialog(): void {
   const el = deleteDialogRef.value;
   if (!el) return;
@@ -324,10 +290,6 @@ function closeDeleteDialog(): void {
   }
 }
 
-/**
- * 點擊刪除按鈕：先以 validateLedgerMutation 驗證刪除後全時間序完整性
- * 若會破壞歷史資金或持股完整性則立即阻擋並提示衝突日期與缺口
- */
 function handleRequestDelete(ev: InvestmentEvent): void {
   deleteBlockedError.value = '';
   if (ev.id === undefined) return;
@@ -372,7 +334,6 @@ function handleDeleteDialogClose(): void {
   pendingDeleteEvent.value = null;
 }
 
-/** 確認刪除投資事件，並依使用者勾選決定是否一併刪除已同步之日常帳本紀錄 */
 async function handleConfirmDelete(): Promise<void> {
   const target = pendingDeleteEvent.value;
   if (!target || target.id === undefined || isDeleting.value) return;

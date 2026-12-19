@@ -1,17 +1,3 @@
-/**
- * @file worker/market/handlers.ts
- * @description Cloudflare Worker 投資市場行情 API 路由處理與 Cron 排程同步模組（Cloudflare D1 + KV）。
- *
- * 提供端點：
- * - GET /api/market/symbols：自 Cloudflare KV 讀取完整公開代號-名稱對照表（台股全市場 + 美股/基金）
- * - GET /api/market/tw-symbols：向下相容之台股名稱對照表查詢（優先 Edge Cache / KV，免 D1）
- * - GET /api/market/intraday：開盤按需當日 1D 分時波動與即時漲跌幅（Edge Cache 60 秒快取，0 D1/KV 寫入）
- * - POST /api/market/splits：免 D1 之去識別化歷史股票分割查詢
- * - POST /api/market/quotes：自動登記／觸碰持倉（LRU 500 淘汰，0050 pinned 豁免）並以 Cache-Aside 回傳最新報價
- * - POST /api/market/history：查詢指定標的與幣別區間之每日歷史行情與匯率（並刷新 LRU 最近存取時間）
- * - GET /api/market/tracked / PATCH /api/market/tracked/:symbol / POST (405)：公開追蹤清單管理
- * - GET /api/market/sync-status / GET /api/market/backup：輕量比對與依持倉標的過濾之增量同步端點
- */
 
 import {
   createD1MarketStore,
@@ -55,13 +41,11 @@ import {
   type TwMarketExchange,
 } from './providers';
 
-/** Market API 與 Cron 所需的 Worker 環境變數介面 */
 export interface MarketEnv {
   MARKET_DB?: D1DatabaseLike;
   MARKET_KV?: KVNamespaceLike;
 }
 
-/** 供單元測試注入 Mock fetch、時間與 Edge Cache 的依賴選項 */
 export interface MarketHandlerDeps {
   fetcher?: typeof fetch;
   today?: string;
@@ -70,7 +54,6 @@ export interface MarketHandlerDeps {
   forceSync0050?: boolean;
 }
 
-/** 允許的資產類型集合 */
 const VALID_ASSET_TYPES = new Set<MarketAssetType>([
   'tw_stock',
   'tw_etf',
@@ -80,7 +63,6 @@ const VALID_ASSET_TYPES = new Set<MarketAssetType>([
   'index',
 ]);
 
-/** 前端傳入 /api/market/quotes 之單一持倉輸入 */
 interface QuoteAssetInput {
   symbol: string;
   assetName: string;
@@ -88,7 +70,6 @@ interface QuoteAssetInput {
   currency: string;
 }
 
-/** 對齊前端之追蹤清單項目（camelCase） */
 export interface TrackedAssetDto {
   symbol: string;
   assetName: string;
@@ -108,43 +89,30 @@ export interface TrackedAssetDto {
   updatedAt: string;
 }
 
-/** Market API JSON 請求本文體積上限（32 KB） */
 const MAX_MARKET_JSON_BYTES = 32 * 1024;
 
-/** 單次查詢／寫入市場標的數量上限（50 檔） */
 const MAX_QUOTE_ASSETS = 50;
 
-/** 單次查詢外幣幣別數量上限（15 種） */
 const MAX_QUOTE_CURRENCIES = 15;
 
-/** 資產名稱最大寫入長度 */
 const MAX_ASSET_NAME_LENGTH = 80;
 
 /** Cron 排程單檔降級查詢次數上限（保護 Worker 子請求配額） */
 const MAX_CRON_SINGLE_FALLBACKS = 10;
 
-/** 美股／基金單次 Cron 最多查詢檔數（嚴格低於免費版 50 子請求上限） */
 const MAX_CRON_US_FUND_QUOTES = 35;
 
-/** 每日 FIFO 歷史回補排程單次最多處理標的數 */
 const MAX_CRON_BACKFILL_BATCH = 5;
 
-/** 歷史回補起始日期（2020 年起） */
 const BACKFILL_START_DATE = '2020-01-01';
 
-/** 台股名稱對照表 Edge Cache 固定去識別化鍵值 */
 const TW_SYMBOLS_CACHE_KEY = 'https://market-cache.internal/api/market/tw-symbols/v1';
 
-/** 嚴格的三碼大寫 ISO 幣別代碼正規表示式 */
 const STRICT_CURRENCY_CODE_REGEX = /^[A-Z]{3}$/;
 
-/** 嚴格的增量備份 ISO 8601 日期／時間戳記正規表示式 */
 const STRICT_SINCE_ISO_REGEX =
   /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2}))?$/;
 
-/**
- * 建構標準 JSON 回應並附上基礎安全與快取控制標頭。
- */
 function jsonResponse(payload: unknown, status = 200, cacheControl = 'no-store'): Response {
   return new Response(JSON.stringify(payload), {
     status,
@@ -156,9 +124,6 @@ function jsonResponse(payload: unknown, status = 200, cacheControl = 'no-store')
   });
 }
 
-/**
- * 將資料庫追蹤列轉換為前端所需的 camelCase DTO。
- */
 function toTrackedAssetDto(row: MarketTrackedAssetRow): TrackedAssetDto {
   return {
     symbol: row.symbol,
@@ -180,9 +145,6 @@ function toTrackedAssetDto(row: MarketTrackedAssetRow): TrackedAssetDto {
   };
 }
 
-/**
- * 將資料庫每日收盤價列轉換為統一 API 輸出格式。
- */
 function toPriceDto(row: MarketDailyPriceRow) {
   return {
     symbol: row.symbol,
@@ -193,9 +155,6 @@ function toPriceDto(row: MarketDailyPriceRow) {
   };
 }
 
-/**
- * 將資料庫每日匯率列轉換為統一 API 輸出格式。
- */
 function toFxDto(row: MarketDailyFxRow) {
   return {
     baseCurrency: row.base_currency,
@@ -206,9 +165,6 @@ function toFxDto(row: MarketDailyFxRow) {
   };
 }
 
-/**
- * 將例外物件安全轉換為 HTTP 錯誤回應（5xx 對外收斂為通用安全訊息）。
- */
 function buildSafeErrorResponse(err: unknown): Response {
   const rawMessage = err instanceof Error ? err.message : String(err || '市場行情服務異常');
   const safeMessage = rawMessage.slice(0, 240) || '市場行情服務異常';
@@ -223,9 +179,6 @@ function buildSafeErrorResponse(err: unknown): Response {
   return jsonResponse({ error: safeMessage }, status);
 }
 
-/**
- * 安全解析 JSON 請求本文；檢查 32 KB 體積上限，超限回傳 413、無效時回傳 400 Response。
- */
 async function parseJsonObjectBody(
   request: Request
 ): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; response: Response }> {
@@ -264,16 +217,10 @@ async function parseJsonObjectBody(
   }
 }
 
-/**
- * 驗證幣別代碼是否符合嚴格 3 碼大寫英文字母格式
- */
 function isValidCurrencyCode(code: string): boolean {
   return STRICT_CURRENCY_CODE_REGEX.test(code);
 }
 
-/**
- * 統一檢核單次查詢之標的與外幣數量上限，超限時回傳 HTTP 400 JSON 回應
- */
 function validateQueryBatchLimits(assetCount: number, currencyCount: number): Response | null {
   if (assetCount > MAX_QUOTE_ASSETS) {
     return jsonResponse({ error: `單次查詢標的數量不可超過 ${MAX_QUOTE_ASSETS} 檔` }, 400);
@@ -284,9 +231,6 @@ function validateQueryBatchLimits(assetCount: number, currencyCount: number): Re
   return null;
 }
 
-/**
- * 清洗 /api/market/quotes 傳入的持倉標的清單，依 symbol 去重並強制驗證代碼與幣別白名單。
- */
 function sanitizeQuoteAssets(raw: unknown): QuoteAssetInput[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -322,9 +266,6 @@ function sanitizeQuoteAssets(raw: unknown): QuoteAssetInput[] {
   return result;
 }
 
-/**
- * 清洗並去重外幣幣別代碼清單（僅允許 3 碼大寫英文字母並排除 TWD）。
- */
 function sanitizeCurrencyList(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -377,7 +318,6 @@ async function handleMarketQuotes(
   const fxOut: Array<ReturnType<typeof toFxDto>> = [];
   const errorsOut: Array<{ symbol?: string; baseCurrency?: string; error: string }> = [];
 
-  // 1. 處理資產報價
   if (assets.length > 0) {
     const trackedRows = await store.registerOrTouchTrackedAssets(
       assets.map((a) => ({
@@ -416,14 +356,12 @@ async function handleMarketQuotes(
       const isActive = tracked ? tracked.is_active : true;
       const providerHint = (tracked?.provider_hint || 'auto') as ProviderHint;
 
-      // 情況 A：今日快取命中 → 直接回傳，不呼叫外部報價源
       const todayCached = todayPriceMap.get(asset.symbol);
       if (todayCached) {
         pricesOut.push(toPriceDto(todayCached));
         continue;
       }
 
-      // 情況 B：手動模式或已停用 → 絕不呼叫外部報價源，僅回傳現有最新快取
       if (!isActive || providerHint === 'manual_only') {
         const latestCached = latestPriceMap.get(asset.symbol);
         if (latestCached) {
@@ -432,7 +370,6 @@ async function handleMarketQuotes(
         continue;
       }
 
-      // 情況 C：快取未命中且允許自動抓取 → 呼叫外部公開來源並寫回 D1 與 KV（不帶入自訂名稱）
       const quoteRes = await fetchMarketQuote(
         {
           symbol: asset.symbol,
@@ -504,7 +441,6 @@ async function handleMarketQuotes(
     }
   }
 
-  // 2. 處理外幣匯率（對 TWD）
   if (currencies.length > 0) {
     const cachedFxRows = await store.getDailyFx({
       baseCurrencies: currencies,
@@ -567,9 +503,6 @@ async function handleMarketQuotes(
   return jsonResponse({ prices: pricesOut, fx: fxOut, errors: errorsOut }, 200);
 }
 
-/**
- * 驗證是否為嚴格的 YYYY-MM-DD 真實曆法日期
- */
 function isValidIsoCalendarDate(raw: string): boolean {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
   if (!match) return false;
@@ -585,9 +518,6 @@ function isValidIsoCalendarDate(raw: string): boolean {
   );
 }
 
-/**
- * 嚴格解析並驗證 /api/market/history 的標的代碼陣列
- */
 function parseStrictHistorySymbols(
   raw: unknown
 ): { ok: true; symbols: string[] } | { ok: false; error: string } {
@@ -613,9 +543,6 @@ function parseStrictHistorySymbols(
   return { ok: true, symbols };
 }
 
-/**
- * 嚴格解析並驗證 /api/market/history 的外幣代碼陣列（僅接受 3 碼大寫英文字母，並排除 TWD）
- */
 function parseStrictHistoryCurrencies(
   raw: unknown
 ): { ok: true; currencies: string[] } | { ok: false; error: string } {
@@ -745,7 +672,6 @@ async function handleMarketTracked(
 ): Promise<Response> {
   const pathname = url.pathname.replace(/\/+$/, '');
 
-  // 路徑 1：/api/market/tracked（僅支援 GET）
   if (pathname === '/api/market/tracked') {
     if (request.method === 'GET') {
       const rows = await store.getTrackedAssets();
@@ -757,7 +683,6 @@ async function handleMarketTracked(
     );
   }
 
-  // 路徑 2：/api/market/tracked/:symbol（已停用 PATCH 修改，一律回傳 405 防止舊版前端誤用）
   if (pathname.startsWith('/api/market/tracked/')) {
     return jsonResponse(
       { error: '已停用追蹤標的狀態手動修改，請由系統 LRU 機制自動管理。' },
@@ -768,9 +693,6 @@ async function handleMarketTracked(
   return jsonResponse({ error: '找不到對應的追蹤清單 API 路徑' }, 404);
 }
 
-/**
- * 處理 GET /api/market/sync-status：最小化查詢三張表之全域最新 updated_at 與總筆數。
- */
 async function handleMarketSyncStatus(
   request: Request,
   store: ReturnType<typeof createD1MarketStore>
@@ -798,9 +720,6 @@ async function handleMarketSyncStatus(
   );
 }
 
-/**
- * 嚴格驗證並正規化選填的 ISO 8601 時間戳記查詢參數
- */
 function parseStrictSinceParam(
   raw: string | null
 ): { ok: true; value: string | undefined } | { ok: false } {
@@ -822,9 +741,6 @@ function parseStrictSinceParam(
   return { ok: true, value: normalizedValue };
 }
 
-/**
- * 解析逗號分隔的查詢標的參數並執行白名單與筆數上限驗證。
- */
 function parseCommaSymbolsParam(
   raw: string | null
 ): { ok: true; symbols: string[] | undefined } | { ok: false; error: string } {
@@ -850,9 +766,6 @@ function parseCommaSymbolsParam(
   return { ok: true, symbols };
 }
 
-/**
- * 解析逗號分隔的查詢外幣參數並執行白名單與筆數上限驗證。
- */
 function parseCommaCurrenciesParam(
   raw: string | null
 ): { ok: true; currencies: string[] | undefined } | { ok: false; error: string } {
@@ -878,9 +791,6 @@ function parseCommaCurrenciesParam(
   return { ok: true, currencies };
 }
 
-/**
- * 處理 GET /api/market/backup：支援增量比對、指定持倉標的過濾（symbols/currencies）與 latestOnly=1 最小化同步。
- */
 async function handleMarketBackup(
   request: Request,
   url: URL,
@@ -960,10 +870,8 @@ async function handleMarketBackup(
   );
 }
 
-/** /api/market/splits 請求本文位元組大小上限（16 KB） */
 const MAX_SPLITS_BODY_BYTES = 16 * 1024;
 
-/** /api/market/splits 單次去重後查詢標的上限（20 檔） */
 const MAX_SPLITS_SYMBOLS = 20;
 
 /**
@@ -1078,10 +986,6 @@ async function handleMarketTwSymbols(
   return jsonResponse(responsePayload, 200, cacheControl);
 }
 
-/**
- * 處理 GET /api/market/intraday（免 D1、免 KV）：
- * 盤中按需查詢單一標的當日分時走勢與即時漲跌幅，並以 Edge Cache 快取 60 秒（零資料庫寫入成本）。
- */
 async function handleMarketIntraday(
   request: Request,
   url: URL,
@@ -1178,10 +1082,6 @@ async function handleMarketIntraday(
   return jsonResponse(responsePayload, 200, 'private, max-age=60');
 }
 
-/**
- * 處理 POST /api/market/splits（免 D1）：
- * 嚴格驗證位元組上限（<= 16 KB）、標的數量上限（<= 20 檔）與代碼白名單，執行去識別化歷史分割查詢。
- */
 async function handleMarketSplits(
   request: Request,
   deps?: MarketHandlerDeps
@@ -1337,9 +1237,6 @@ async function handleMarketSplits(
   return jsonResponse(responsePayload, 200);
 }
 
-/**
- * /api/market/* 路由總進入點。
- */
 export async function handleMarketRequest(
   request: Request,
   env: MarketEnv,
@@ -1348,7 +1245,6 @@ export async function handleMarketRequest(
 ): Promise<Response> {
   const pathname = url.pathname.replace(/\/+$/, '');
 
-  // 免依賴 D1 之公開市場資料端點，於驗證 D1 綁定前優先處理
   if (pathname === '/api/market/symbols') {
     try {
       return await handleMarketSymbols(request, env, deps);
@@ -1420,28 +1316,18 @@ export async function handleMarketRequest(
   }
 }
 
-/**
- * 判斷指定日期（YYYY-MM-DD）是否為星期一（用以每週嘗試刷新 0050 成分股清單）。
- */
 function isMondayDate(dateStr: string): boolean {
   const parsed = Date.parse(`${dateStr}T00:00:00Z`);
   if (!Number.isFinite(parsed)) return false;
   return new Date(parsed).getUTCDay() === 1;
 }
 
-/**
- * 執行每日 FIFO 歷史價格回補排程（`0 18 * * *`，每天台北 02:00）：
- * 1. 先檢查追蹤清單出現過的外幣與 USD 是否已補齊 2020-01-01 至今歷史匯率（單次最多補 1 種外幣）。
- * 2. 依 FIFO 順序取出前 5 檔待回補標的，逐檔隔離抓取 2020-01-01 至今原始收盤價並以 `INSERT OR IGNORE` 寫入 D1。
- * 3. 單檔失敗不影響其餘標的，失敗次數加 1 並自動退排至未失敗標的之後；連續失敗 3 次則標為 `failed`。
- */
 async function runDailyFifoBackfillCron(
   store: ReturnType<typeof createD1MarketStore>,
   today: string,
   nowIso: string,
   fetcher?: typeof fetch
 ): Promise<void> {
-  // 1. 外幣歷史匯率補齊（確保 USD 及活躍持倉外幣具備 2020 年起歷史匯率）
   const allTracked = await store.getTrackedAssets({ isActive: true });
   const foreignCurrencies = Array.from(
     new Set([
@@ -1482,7 +1368,6 @@ async function runDailyFifoBackfillCron(
     }
   }
 
-  // 2. FIFO 取前 5 檔標的進行 2020-01-01 至今原始收盤價回補
   const batch = await store.getNextBackfillBatch(MAX_CRON_BACKFILL_BATCH);
   for (const asset of batch) {
     if (!VALID_ASSET_TYPES.has(asset.asset_type as MarketAssetType)) {
@@ -1558,7 +1443,6 @@ export async function runMarketCronSync(
   const fetcher = deps?.fetcher;
 
   try {
-    // 排程 3：每日 FIFO 前 5 檔 2020 歷史價格回補
     if (cron === '0 18 * * *') {
       await runDailyFifoBackfillCron(store, today, nowIso, fetcher);
       return;
@@ -1567,7 +1451,6 @@ export async function runMarketCronSync(
     const isTwCron = cron === '0 7 * * 1-5';
     const isUsFundCron = cron === '30 22 * * 1-5';
 
-    // 排程 1 週一順帶嘗試從公開來源同步最新 0050 成分股清單（失敗安全略過不覆寫）
     if (isTwCron && (deps?.forceSync0050 || isMondayDate(today))) {
       const c0050 = await fetch0050ConstituentsFromPublicSource({ fetcher });
       if (c0050.ok) {
@@ -1601,7 +1484,6 @@ export async function runMarketCronSync(
       return true;
     });
 
-    // 美股／基金場無批次 API，依 last_fetched_date 最舊優先排序並截斷為 35 檔以保護 Worker 50 子請求上限
     if (isUsFundCron) {
       targetAssets = [...targetAssets]
         .sort((a, b) => {
@@ -1751,7 +1633,6 @@ export async function runMarketCronSync(
       await mergeDiscoveredSymbolsIntoKv(env.MARKET_KV, discoveredForKv, nowIso);
     }
 
-    // 僅台灣下午場（0 7 * * 1-5）或通用排程同步啟用外幣匯率（至少保底包含 USD）
     if (isTwCron || !isUsFundCron) {
       const activeForeignCurrencies = Array.from(
         new Set([

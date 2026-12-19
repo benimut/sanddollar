@@ -1,16 +1,3 @@
-/**
- * @file marketApi.ts
- * @description Sand Dollar 公開市場行情與匯率 API 用戶端服務（Cloudflare D1 + KV）
- *
- * 核心職責：
- * 1. syncHeldMarketQuotes：自本機投資帳務提取目前持有標的與外幣，呼叫 POST /api/market/quotes 同步最新報價與匯率並寫入本機快照。
- * 2. fetchMarketHistory：呼叫 POST /api/market/history 按需補抓區間歷史收盤價與匯率並寫入本機快照。
- * 3. fetchMarketIntraday：呼叫 GET /api/market/intraday 取得盤中當日 1D 分時波動與即時漲跌幅。
- * 4. fetchTrackedAssets：唯讀查詢 Cloudflare D1 公開行情追蹤清單。
- * 5. fetchSymbolDirectory / fetchTwSymbolDirectory：查詢與快取 Cloudflare KV 公開代號-名稱對照表。
- * 6. fetchMarketSplits：去識別化歷史股票分割查詢（自動分批每批最多 20 檔）。
- * 7. 複用 cloudflareApi.ts 分級錯誤分類，於離線、未登入、HTTP 429 免費額度上限或伺服器異常時優雅降級，絕不拋出未捕捉例外阻斷主流程。
- */
 
 import {
   classifyCloudflareJsonResponse,
@@ -42,7 +29,6 @@ import type {
   SymbolDirectoryItem,
 } from '@/types/investment';
 
-/** 行情 API 執行狀態分類 */
 export type MarketApiStatusKind =
   | 'ok'
   | 'offline'
@@ -52,7 +38,6 @@ export type MarketApiStatusKind =
   | 'client_error'
   | 'network_error';
 
-/** 傳送至 /api/market/quotes 之單一標的資訊 */
 export interface MarketQuoteAssetInput {
   symbol: string;
   assetName: string;
@@ -60,7 +45,6 @@ export interface MarketQuoteAssetInput {
   currency: string;
 }
 
-/** 後端回傳之單筆股價／淨值報價 */
 export interface MarketQuotePriceItem {
   symbol: string;
   date: string;
@@ -69,7 +53,6 @@ export interface MarketQuotePriceItem {
   source: string;
 }
 
-/** 後端回傳之單筆外幣對台幣匯率 */
 export interface MarketQuoteFxItem {
   baseCurrency: string;
   quoteCurrency: string;
@@ -78,14 +61,12 @@ export interface MarketQuoteFxItem {
   source: string;
 }
 
-/** 單一標的或幣別於行情抓取時產生的非阻斷錯誤 */
 export interface MarketQuoteErrorItem {
   symbol?: string;
   baseCurrency?: string;
   error: string;
 }
 
-/** 公開行情追蹤清單項目（camelCase，對應後端 TrackedAssetDto） */
 export interface TrackedAssetItem {
   symbol: string;
   assetName: string;
@@ -104,19 +85,13 @@ export interface TrackedAssetItem {
   updatedAt: string;
 }
 
-/** syncHeldMarketQuotes 呼叫選項 */
 export interface SyncHeldMarketQuotesOptions {
-  /** 指定欲同步之持倉標的（未傳入時自動從本機持倉重放提取） */
   assets?: MarketQuoteAssetInput[];
-  /** 指定欲同步之外幣幣別（未傳入時自動從本機外幣池與外幣持倉提取） */
   currencies?: string[];
-  /** 選填資料庫實例，預設使用 investmentDb */
   dbInstance?: InvestmentDatabase;
-  /** 選填 fetch 實作（供測試注入） */
   fetcher?: typeof fetch;
 }
 
-/** syncHeldMarketQuotes 回傳結果 */
 export interface SyncHeldMarketQuotesResult {
   ok: boolean;
   statusKind: MarketApiStatusKind;
@@ -126,7 +101,6 @@ export interface SyncHeldMarketQuotesResult {
   errors: MarketQuoteErrorItem[];
 }
 
-/** fetchMarketHistory 呼叫選項 */
 export interface FetchMarketHistoryOptions {
   symbols?: string[];
   currencies?: string[];
@@ -136,7 +110,6 @@ export interface FetchMarketHistoryOptions {
   fetcher?: typeof fetch;
 }
 
-/** fetchMarketHistory 回傳結果 */
 export interface FetchMarketHistoryResult {
   ok: boolean;
   statusKind: MarketApiStatusKind;
@@ -145,7 +118,6 @@ export interface FetchMarketHistoryResult {
   fx: MarketQuoteFxItem[];
 }
 
-/** fetchTrackedAssets 回傳結果 */
 export interface FetchTrackedAssetsResult {
   ok: boolean;
   statusKind: MarketApiStatusKind;
@@ -153,11 +125,9 @@ export interface FetchTrackedAssetsResult {
   items: TrackedAssetItem[];
 }
 
-/** 離線狀態統一友善提示 */
 const MARKET_OFFLINE_MESSAGE =
   '目前處於離線狀態，無法連線至公開行情服務，將持續顯示本機快取資料。';
 
-/** 未認證／授權過期統一友善提示 */
 const MARKET_AUTH_REQUIRED_MESSAGE =
   '尚未通過 Cloudflare Access 登入或授權已過期，請重新登入後再同步最新公開行情。';
 
@@ -286,9 +256,6 @@ async function persistMarketSnapshots(
   }
 }
 
-/**
- * 正規化幣別代碼清單：大寫、去重並自動排除基礎幣別 TWD
- */
 function normalizeForeignCurrencies(raw: string[]): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
@@ -303,9 +270,6 @@ function normalizeForeignCurrencies(raw: string[]): string[] {
   return result;
 }
 
-/**
- * 自本機帳務重放自動提取目前仍持有之標的清單（排除已清倉標的）與非 TWD 外幣清單
- */
 export async function extractHeldAssetsAndCurrencies(
   dbInstance: InvestmentDatabase = investmentDb,
 ): Promise<{
@@ -346,7 +310,6 @@ export async function extractHeldAssetsAndCurrencies(
   for (const accState of Object.values(replay.accountStates)) {
     for (const pool of Object.values(accState.cashPools)) {
       const code = pool.currency.trim().toUpperCase();
-      // 外幣池即使為負餘額仍須同步最新匯率，以便正確折算負現金約當台幣價值
       if (code && code !== 'TWD' && Math.abs(pool.balance) > LEDGER_EPSILON) {
         currencySet.add(code);
       }
@@ -359,12 +322,6 @@ export async function extractHeldAssetsAndCurrencies(
   };
 }
 
-/**
- * 同步目前持有標的與外幣之最新公開報價與匯率至本機快照
- *
- * - 未傳入 assets 或 currencies 時，自動從本機帳務重放提取目前未清倉持倉與非 TWD 外幣。
- * - 若無任何持有標的且無外幣需求，安全回傳空成功結果且不發送網路請求。
- */
 export async function syncHeldMarketQuotes(
   options: SyncHeldMarketQuotesOptions = {},
 ): Promise<SyncHeldMarketQuotesResult> {
@@ -433,9 +390,6 @@ export async function syncHeldMarketQuotes(
   };
 }
 
-/**
- * 查詢指定標的與幣別區間之每日歷史行情與匯率並寫入本機快照
- */
 export async function fetchMarketHistory(
   options: FetchMarketHistoryOptions,
 ): Promise<FetchMarketHistoryResult> {
@@ -493,9 +447,6 @@ export async function fetchMarketHistory(
   };
 }
 
-/**
- * 查詢已由持倉自動登記的公開行情追蹤清單（GET /api/market/tracked）
- */
 export async function fetchTrackedAssets(
   options: { fetcher?: typeof fetch } = {},
 ): Promise<FetchTrackedAssetsResult> {
@@ -521,10 +472,8 @@ export async function fetchTrackedAssets(
   };
 }
 
-/** 備份同步結果模式 */
 export type MarketBackupSyncMode = 'up_to_date' | 'incremental' | 'full' | 'skipped';
 
-/** 備份同步檢查回傳結果 */
 export interface MarketBackupSyncResult {
   ok: boolean;
   statusKind: MarketApiStatusKind;
@@ -756,7 +705,6 @@ export async function checkAndSyncMarketBackup(
     ) {
       queryParams.set('skipPrices', '1');
     } else if (!symbolsChanged && localMeta.pricesUpdatedAt) {
-      // 僅在相關標的指紋未變時才套用 sincePrices，若剛新增持倉則完整拉取該批標的歷史
       queryParams.set('sincePrices', localMeta.pricesUpdatedAt);
     }
 
@@ -823,9 +771,6 @@ export async function checkAndSyncMarketBackup(
   };
 }
 
-/**
- * 強制拉取使用者相關標的之雲端行情快取並覆寫本機遠端快取（保留本機手動改價紀錄）
- */
 export async function forceFullMarketBackup(
   options: { dbInstance?: InvestmentDatabase; fetcher?: typeof fetch } = {},
 ): Promise<MarketBackupSyncResult> {
@@ -893,7 +838,6 @@ export async function forceFullMarketBackup(
   };
 }
 
-/** 台股名稱對照表單一掛牌條目 */
 export interface TwSymbolDirectoryItem {
   symbol: string;
   name: string;
@@ -901,15 +845,11 @@ export interface TwSymbolDirectoryItem {
   market: 'TWSE' | 'TPEx';
 }
 
-/** fetchTwSymbolDirectory / fetchSymbolDirectory 呼叫選項 */
 export interface FetchTwSymbolDirectoryOptions {
-  /** 是否強制略過 session 記憶體快取重新抓取 */
   forceRefresh?: boolean;
-  /** 選填 fetch 實作（供測試注入） */
   fetcher?: typeof fetch;
 }
 
-/** fetchTwSymbolDirectory 回傳結果 */
 export interface FetchTwSymbolDirectoryResult {
   ok: boolean;
   statusKind: MarketApiStatusKind;
@@ -918,7 +858,6 @@ export interface FetchTwSymbolDirectoryResult {
   errors: string[];
 }
 
-/** fetchSymbolDirectory 回傳結果（含台股、美股與已追蹤基金） */
 export interface FetchSymbolDirectoryResult {
   ok: boolean;
   statusKind: MarketApiStatusKind;
@@ -928,7 +867,6 @@ export interface FetchSymbolDirectoryResult {
   errors: string[];
 }
 
-/** fetchMarketIntraday 呼叫選項 */
 export interface FetchMarketIntradayOptions {
   symbol: string;
   assetType?: InvestmentAssetType;
@@ -936,7 +874,6 @@ export interface FetchMarketIntradayOptions {
   fetcher?: typeof fetch;
 }
 
-/** fetchMarketIntraday 回傳結果 */
 export interface FetchMarketIntradayResult {
   ok: boolean;
   statusKind: MarketApiStatusKind;
@@ -944,14 +881,12 @@ export interface FetchMarketIntradayResult {
   data: MarketIntradayResponseDto | null;
 }
 
-/** 歷史股票分割查詢之去識別化標的輸入 */
 export interface SplitLookupAssetInput {
   symbol: string;
   market?: 'TWSE' | 'TPEx';
   assetType?: InvestmentAssetType;
 }
 
-/** 單筆股票分割／反分割事件 DTO */
 export interface MarketSplitEventDto {
   symbol: string;
   date: string;
@@ -960,17 +895,12 @@ export interface MarketSplitEventDto {
   ratioDenominator: number;
 }
 
-/** fetchMarketSplits 呼叫選項 */
 export interface FetchMarketSplitsOptions {
-  /** 欲查詢之去識別化標的清單 */
   symbols?: SplitLookupAssetInput[];
-  /** 欲查詢之去識別化標的清單（別名，與 symbols 合併去重） */
   assets?: SplitLookupAssetInput[];
-  /** 選填 fetch 實作（供測試注入） */
   fetcher?: typeof fetch;
 }
 
-/** fetchMarketSplits 回傳結果 */
 export interface FetchMarketSplitsResult {
   ok: boolean;
   statusKind: MarketApiStatusKind;
@@ -979,7 +909,6 @@ export interface FetchMarketSplitsResult {
   errors: Array<{ symbol: string; error: string }>;
 }
 
-/** /api/market/splits 單批請求標的數量上限 */
 const MARKET_SPLITS_BATCH_SIZE = 20;
 
 /** Cloudflare KV 公開代號名稱對照表之 session 記憶體快取 */
@@ -989,7 +918,6 @@ let symbolDirectorySessionCache: {
   errors: string[];
 } | null = null;
 
-/** 台股名稱對照表之 session 記憶體快取 */
 let twSymbolDirectorySessionCache: {
   items: TwSymbolDirectoryItem[];
   errors: string[];
@@ -1002,9 +930,6 @@ export function clearSymbolDirectoryCache(): void {
   symbolDirectorySessionCache = null;
 }
 
-/**
- * 清除台股名稱對照表之 session 記憶體快取（供手動重新整理或測試重置使用）
- */
 export function clearTwSymbolDirectoryCache(): void {
   twSymbolDirectorySessionCache = null;
   symbolDirectorySessionCache = null;
@@ -1136,9 +1061,6 @@ export async function fetchTwSymbolDirectory(
   };
 }
 
-/**
- * 按需查詢盤中當日 1D 分時波動與即時漲跌幅（GET /api/market/intraday，由後端 Edge Cache 快取 60 秒）。
- */
 export async function fetchMarketIntraday(
   options: FetchMarketIntradayOptions,
 ): Promise<FetchMarketIntradayResult> {

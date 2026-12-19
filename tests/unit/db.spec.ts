@@ -20,7 +20,6 @@ import type { ExpenseRecord, IncomeRecord, MonthlyReward } from '@/types';
 
 describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db services)', () => {
   beforeEach(async () => {
-    // 每個測試前清理資料庫，確保測試環境獨立
     if (db) {
       if (db.expenses) await db.expenses.clear();
       if (db.incomes) await db.incomes.clear();
@@ -235,11 +234,9 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
 
   describe('歷史店家與商品快速關聯查詢 (Autocomplete & History Linking)', () => {
     it('getDistinctMerchants 應回傳不重複之歷史店家清單', async () => {
-      // 尚無記錄時應回傳空陣列
       const emptyMerchants = await getDistinctMerchants();
       expect(emptyMerchants).toEqual([]);
 
-      // 建立多筆消費，包含重複的店家
       await addExpense({
         date: '2026-11-01',
         merchant: '7-ELEVEN',
@@ -272,7 +269,6 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
       });
 
       const merchants = await getDistinctMerchants();
-      // 設定表尚未加入店家時回傳空陣列；加入店家後應去重並依自然排序回傳
       expect(merchants).toEqual([]);
       await db.merchants.bulkAdd([
         { name: '7-ELEVEN', isDefault: false },
@@ -285,11 +281,9 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
     });
 
     it('getItemsByMerchant 應回傳特定店家歷史購買過之商品，並依品名去重且排除純折扣項', async () => {
-      // 若無該店家記錄，應回傳空陣列
       const noItems = await getItemsByMerchant('不存在的店家');
       expect(noItems).toEqual([]);
 
-      // 新增店家 A 消費記錄 1
       await addExpense({
         date: '2026-11-01',
         merchant: '星巴克',
@@ -320,7 +314,6 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
         updatedAt: 1,
       });
 
-      // 新增店家 A 消費記錄 2 (再次購買同品名商品，以及獨立折扣項目)
       await addExpense({
         date: '2026-11-03',
         merchant: '星巴克',
@@ -351,7 +344,6 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
         updatedAt: 2,
       });
 
-      // 新增另一店家 B 的消費記錄，確認不會混入
       await addExpense({
         date: '2026-11-04',
         merchant: '麥當勞',
@@ -375,7 +367,6 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
 
       const starbucksItems = await getItemsByMerchant('星巴克');
 
-      // 應僅回傳「那堤 (特大杯)」與「巧克力可麗露」2 樣商品（品名去重，且不含自備環保杯折扣）
       expect(starbucksItems.length).toBe(2);
 
       const itemNames = starbucksItems.map((item) => item.name);
@@ -384,7 +375,6 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
       expect(itemNames).not.toContain('自備環保杯折扣');
       expect(itemNames).not.toContain('麥香雞套餐');
 
-      // 檢查結構符合 { name, unitPrice, category }
       const latte = starbucksItems.find((item) => item.name === '那堤 (特大杯)');
       expect(latte).toBeDefined();
       expect(latte?.unitPrice).toBe(150);
@@ -422,14 +412,12 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
       const getCategories = (dbModule as any).getCategories;
       expect((db as any).categories).toBeDefined();
 
-      // 新增自訂支出分類
       await (db as any).categories.add({
         name: '寵物毛孩',
         type: 'expense',
         isDefault: false,
       });
 
-      // 新增自訂收入分類
       await (db as any).categories.add({
         name: '股利分紅',
         type: 'income',
@@ -471,7 +459,6 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
     });
 
     it('同類型下重複新增相同名稱時，應拋出已存在錯誤並防止重複寫入', async () => {
-      // 先建立「餐飲」支出分類
       await addCategory({ name: '餐飲', type: 'expense', isDefault: false });
 
       await expect(
@@ -543,11 +530,9 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
 
   describe('收入來源去重查詢與設定表管理 (getDistinctIncomeSources & addIncomeSource)', () => {
     it('當 incomeSources 設定表為空時，即使 incomes 歷史表記錄存在多筆資料，getDistinctIncomeSources 亦必須回傳空陣列 []（嚴禁回退讀取歷史表記錄）', async () => {
-      // 確保 incomeSources 設定表為空
       await db.incomeSources.clear();
       await db.incomes.clear();
 
-      // 新增多筆歷史收入記錄
       await addIncome({
         date: '2026-11-01',
         source: '11月薪水',
@@ -569,7 +554,6 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
         updatedAt: 2,
       });
 
-      // 依據 v2.1 規格，getDistinctIncomeSources 僅純讀取 incomeSources 設定表
       // 當設定表為空時，嚴禁回退讀取 incomes 歷史表，必須回傳空陣列 []
       const sources = await getDistinctIncomeSources();
       expect(sources).toEqual([]);
@@ -587,7 +571,6 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
       expect(sources).toContain('薪資收入');
       expect(sources).toContain('接案報酬');
       expect(sources).toContain('投資獲利');
-      // 確保前後空白已被修剪
       expect(sources).not.toContain('  薪資收入  ');
     });
 
@@ -602,9 +585,7 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
       const id1 = await addIncomeSource('公司薪資');
       expect(id1).toBeGreaterThan(0);
 
-      // 同名重複新增應拋出錯誤
       await expect(addIncomeSource('公司薪資')).rejects.toThrow('收入來源「公司薪資」已存在');
-      // 前後空白修剪後同名亦應拋出錯誤
       await expect(addIncomeSource('  公司薪資  ')).rejects.toThrow('收入來源「公司薪資」已存在');
 
       // 驗證持久化寫入 IndexedDB 實體表格
@@ -621,7 +602,6 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
       const originalVitestEnv = process.env.VITEST;
 
       try {
-        // 模擬真實環境（非測試環境跳過保護標記），確保不是只在測試環境避開 fetch
         delete process.env.VITEST;
         fetchSpy.mockClear();
 
@@ -657,7 +637,6 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
         });
         await getRewards();
 
-        // 嚴格斷言：fetch 絕未被呼叫過，完全無 /api/sync 網路通訊
         expect(fetchSpy).not.toHaveBeenCalled();
       } finally {
         process.env.VITEST = originalVitestEnv;
@@ -671,7 +650,6 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
       const clearMerchantItemsCache = (dbModule as any).clearMerchantItemsCache;
       expect(typeof clearMerchantItemsCache, 'db 模組應導出 clearMerchantItemsCache 函式').toBe('function');
 
-      // 加入快取
       const cacheMerchantItems = (dbModule as any).cacheMerchantItems;
       cacheMerchantItems('測試快取店家', [
         { id: '1', type: 'item', name: '快取奶茶', unitPrice: 50, category: '餐飲' },
@@ -680,7 +658,6 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
       let items = await getItemsByMerchant('測試快取店家');
       expect(items.length).toBe(1);
 
-      // 呼叫清空
       clearMerchantItemsCache();
 
       items = await getItemsByMerchant('測試快取店家');
@@ -695,20 +672,17 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
 
       const cacheMerchantItems = (dbModule as any).cacheMerchantItems;
 
-      // 依序寫入 105 家不同店家的快取 (商戶_1 ~ 商戶_105)
       for (let i = 1; i <= 105; i++) {
         cacheMerchantItems(`商戶_${i}`, [
           { id: `item_${i}`, type: 'item', name: `商品_${i}`, unitPrice: 10 * i, category: '餐飲' },
         ]);
       }
 
-      // 最早加入的商戶（商戶_1 ~ 商戶_5）應已被淘汰
       for (let i = 1; i <= 5; i++) {
         const items = await getItemsByMerchant(`商戶_${i}`);
         expect(items.length, `最早存入的商戶_${i} 應已被淘汰淘汰出快取`).toBe(0);
       }
 
-      // 最近加入的商戶（商戶_6 ~ 商戶_105，共 100 家）應被完整保留
       for (let i = 6; i <= 105; i++) {
         const items = await getItemsByMerchant(`商戶_${i}`);
         expect(items.length, `商戶_${i} 應保留在最多 100 家的快取容量中`).toBe(1);

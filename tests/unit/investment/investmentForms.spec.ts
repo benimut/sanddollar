@@ -1,16 +1,3 @@
-/**
- * @file investmentForms.spec.ts
- * @description PR 3 投資記帳表單、跨帳本同步工具與投資明細管理（含批次重配與刪除保護）行為驗證測試套件
- *
- * 測試範圍：
- * 1. src/investment/utils/dailySync.ts（跨帳本單向同步、更新與安全刪除）
- * 2. src/components/investment/DailySyncSection.vue（預設關閉、分類初始必為空字串與驗證阻擋）
- * 3. src/components/investment/LotAllocationPicker.vue & InvestmentTradeForm.vue（資金不足鎖定與引導、張/股切換、美股小數、賣出 FIFO/手動配對）
- * 4. src/components/investment/InvestmentCashForm.vue（入金鎖定 TWD 同步支出、外幣出金台幣等值與同步收入、換匯損益預覽與 feeCurrency、跨帳戶同幣別轉帳防呆）
- * 5. src/components/investment/InvestmentDividendForm.vue & InvestmentCorporateActionForm.vue（配息同步、公司行動僅支援分割/反分割且預覽股數與畸零股退現）
- * 6. src/components/investment/InvestmentFormShell.vue（4 段頁籤、preset 預填、編輯既有事件與同步日常更新）
- * 7. src/components/investment/InvestmentTransactionList.vue & LotReallocateModal.vue（多維篩選、批次重配阻擋、刪除負現金阻擋與跨帳本連動刪除確認）
- */
 
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -37,7 +24,6 @@ import {
 } from '@/investment/composables/useInvestmentPreferences';
 import type { InvestmentEvent, OpenLot, LotAllocationItem } from '@/types/investment';
 
-// 待實作模組（PR 3 公開契約）
 import {
   syncInvestmentEventToDaily,
   updateSyncedDailyRecord,
@@ -53,17 +39,12 @@ import InvestmentFormShell from '@/components/investment/InvestmentFormShell.vue
 import InvestmentTransactionList from '@/components/investment/InvestmentTransactionList.vue';
 import LotReallocateModal from '@/components/investment/LotReallocateModal.vue';
 
-/** 擴充跨帳本同步欄位及 PR 2 欄位之投資事件型別 */
 type SyncedInvestmentEvent = InvestmentEvent & {
   syncedDailyType?: 'expense' | 'income';
   syncedDailyRecordId?: number;
   tradeKind?: 'market' | 'ipo';
   incomeCategory?: 'dividend' | 'securities_lending' | 'interest';
 };
-
-// ============================================================================
-// 測試掛載與 DOM 互動輔助函式
-// ============================================================================
 
 interface MountResult {
   app: ReturnType<typeof createApp>;
@@ -72,7 +53,6 @@ interface MountResult {
   cleanup: () => void;
 }
 
-/** 掛載 Vue 元件至獨立容器 */
 function mountComponent(comp: Component, props: Record<string, unknown> = {}): MountResult {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -97,7 +77,6 @@ async function flushAsync(ms = 60): Promise<void> {
   await nextTick();
 }
 
-/** 依按鈕文字尋找按鈕（支援容器內與全域彈窗） */
 function findButtonByText(root: ParentNode, textOrRegex: string | RegExp): HTMLButtonElement | null {
   const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('button'));
   return (
@@ -108,13 +87,11 @@ function findButtonByText(root: ParentNode, textOrRegex: string | RegExp): HTMLB
   );
 }
 
-/** 依多個關鍵字尋找最符合之控制項（label 文字、aria-label、placeholder 或 data-testid） */
 function findControlByLabel<T extends HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
   root: ParentNode,
   labelPattern: RegExp,
   selector = 'input, select, textarea',
 ): T | null {
-  // 1. 優先比對 <label> 文字對應之 for 屬性或內部表單控制項
   const labels = Array.from(root.querySelectorAll('label'));
   for (const label of labels) {
     const labelText = (label.textContent ?? '').replace(/\s+/g, ' ').trim();
@@ -136,7 +113,6 @@ function findControlByLabel<T extends HTMLInputElement | HTMLSelectElement | HTM
     }
   }
 
-  // 2. 次之比對 aria-label、placeholder、name、data-testid
   const controls = Array.from(root.querySelectorAll<T>(selector));
   return (
     controls.find((el) => {
@@ -152,7 +128,6 @@ function findControlByLabel<T extends HTMLInputElement | HTMLSelectElement | HTM
   );
 }
 
-/** 設定輸入框值並派發 input 與 change 事件 */
 async function setInputValue(el: HTMLInputElement | HTMLTextAreaElement, value: string | number): Promise<void> {
   el.value = String(value);
   el.dispatchEvent(new Event('input', { bubbles: true }));
@@ -160,14 +135,12 @@ async function setInputValue(el: HTMLInputElement | HTMLTextAreaElement, value: 
   await flushAsync(20);
 }
 
-/** 設定下拉選單值並派發 change 事件 */
 async function setSelectValue(el: HTMLSelectElement, value: string): Promise<void> {
   el.value = value;
   el.dispatchEvent(new Event('change', { bubbles: true }));
   await flushAsync(20);
 }
 
-/** 切換核取方塊至目標狀態 */
 async function setCheckboxChecked(el: HTMLInputElement, checked: boolean): Promise<void> {
   if (el.checked !== checked) {
     el.click();
@@ -175,7 +148,6 @@ async function setCheckboxChecked(el: HTMLInputElement, checked: boolean): Promi
   }
 }
 
-/** 建立測試投資帳戶並回傳 ID */
 async function seedAccount(
   name = '主交易帳戶',
   initialCapitalTwd = 100000,
@@ -191,7 +163,6 @@ async function seedAccount(
   });
 }
 
-/** 建立測試投資事件並回傳 ID */
 async function seedEvent(
   event: Omit<SyncedInvestmentEvent, 'id' | 'createdAt' | 'updatedAt'> &
     Partial<Pick<SyncedInvestmentEvent, 'createdAt' | 'updatedAt'>>,
@@ -204,7 +175,6 @@ async function seedEvent(
   });
 }
 
-/** 種入日常帳本測試用分類、支付方式與收入來源 */
 async function seedDailySettings(): Promise<void> {
   await db.categories.bulkAdd([
     { name: '餐飲', type: 'expense', isDefault: true, isPreferred: true },
@@ -225,10 +195,6 @@ async function seedDailySettings(): Promise<void> {
   ]);
 }
 
-// ============================================================================
-// 測試套件主體
-// ============================================================================
-
 describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -243,9 +209,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
     await clearAllDatabaseData();
   });
 
-  // ==========================================================================
-  // 1. 跨帳本單向同步工具 (src/investment/utils/dailySync.ts)
-  // ==========================================================================
   describe('1. dailySync.ts 跨帳本單向同步工具契約', () => {
     let isolatedDailyDb: TrackerDatabase;
     let seq = 0;
@@ -288,7 +251,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       expect(typeof syncResult?.syncedDailyRecordId).toBe('number');
       expect(syncResult!.syncedDailyRecordId).toBeGreaterThan(0);
 
-      // 隔離資料庫應新增一筆日常支出
       const expenses = await isolatedDailyDb.expenses.toArray();
       expect(expenses).toHaveLength(1);
       expect(expenses[0].id).toBe(syncResult!.syncedDailyRecordId);
@@ -297,7 +259,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       expect(expenses[0].paymentMethod).toBe('銀行轉帳');
       expect(expenses[0].items[0].category).toBe('投資');
 
-      // 全域日常資料庫不可被寫入
       const globalExpenses = await getExpenses();
       expect(globalExpenses).toHaveLength(0);
     });
@@ -466,7 +427,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       );
       const recordId = synced!.syncedDailyRecordId;
 
-      // 正常更新存在之日常支出紀錄
       const updateRes = await updateSyncedDailyRecord(
         'expense',
         recordId,
@@ -486,10 +446,8 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       expect(updatedExp?.date).toBe('2026-03-02');
       expect(updatedExp?.paymentMethod).toBe('現金');
 
-      // 模擬使用者從日常記帳手動刪除該紀錄
       await isolatedDailyDb.expenses.delete(recordId);
 
-      // 再次更新已不存在的日常紀錄，絕不拋錯並回傳 { status: 'missing' }
       const missingRes = await updateSyncedDailyRecord(
         'expense',
         recordId,
@@ -527,7 +485,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       expect(delOk).toMatchObject({ deleted: true });
       expect(await isolatedDailyDb.incomes.get(recordId)).toBeUndefined();
 
-      // 重複刪除（紀錄已不存在）必須安全略過，絕不拋錯
       const delMissing = await deleteSyncedDailyRecord('income', recordId, isolatedDailyDb);
       expect(delMissing).toMatchObject({ deleted: false });
     });
@@ -704,7 +661,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       );
       const recordId = synced!.syncedDailyRecordId;
 
-      // 同時傳入 accountName 與自訂 merchant：merchant 必須保留，不可被 accountName 覆寫
       await updateSyncedDailyRecord(
         'expense',
         recordId,
@@ -724,7 +680,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       expect(updatedExp?.date).toBe('2026-03-20');
       expect(updatedExp?.merchant).toBe('行動支付消費');
 
-      // 更改 merchant 為新自訂店家時，應正確更新而不被 accountName 覆寫
       await updateSyncedDailyRecord(
         'expense',
         recordId,
@@ -742,7 +697,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
     });
 
     it('日常收入同步與更新備註脫敏：withdraw 與 dividend（含現金股利／借券費／存款息）應剝除委託書號與入帳帳號，僅保留使用者備註', async () => {
-      // 1. withdraw（目標為日常收入 income）含委託書號與入帳帳號＋剩餘備註
       const withdrawEvent: SyncedInvestmentEvent = {
         id: 21,
         accountId: 1,
@@ -768,7 +722,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       const withdrawIncome = await isolatedDailyDb.incomes.get(syncedWithdraw!.syncedDailyRecordId);
       expect(withdrawIncome?.note).toBe('現金股利');
 
-      // 2. dividend（涵蓋 dividend / securities_lending / interest）含敏感字樣＋剩餘備註
       const dividendCategories: Array<'dividend' | 'securities_lending' | 'interest'> = [
         'dividend',
         'securities_lending',
@@ -805,7 +758,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(divIncome?.note).toBe('現金股利');
       }
 
-      // 3. note 僅含敏感資訊、剝除後無剩餘文字時，日常端 note 應為 undefined
       const sensitiveOnlyEvent: SyncedInvestmentEvent = {
         id: 40,
         accountId: 1,
@@ -835,7 +787,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       );
       expect(sensitiveOnlyIncome?.note).toBeUndefined();
 
-      // 4. updateSyncedDailyRecord('income', ...) 更新時亦須脫敏並僅保留剩餘備註
       await updateSyncedDailyRecord(
         'income',
         syncedWithdraw!.syncedDailyRecordId,
@@ -847,9 +798,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
     });
   });
 
-  // ==========================================================================
-  // 2. DailySyncSection.vue 元件測試
-  // ==========================================================================
   describe('2. DailySyncSection.vue 同步日常帳本設定區塊行為', () => {
     it('預設應關閉開關；開啟後載入日常 db 選項，且分類初始值必為空字串 ""（絕不自動選預設或「其他」）', async () => {
       await seedDailySettings();
@@ -866,16 +814,13 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       try {
         await flushAsync();
 
-        // 預設應關閉開關
         const toggle = container.querySelector<HTMLInputElement>('input[type="checkbox"]');
         expect(toggle, '應包含同步開關 checkbox').not.toBeNull();
         expect(toggle!.checked).toBe(false);
 
-        // 切換開啟同步
         await setCheckboxChecked(toggle!, true);
         await flushAsync(80);
 
-        // 尋找分類下拉選單
         const categorySelect = findControlByLabel<HTMLSelectElement>(
           container,
           /分類|類別|category/i,
@@ -883,16 +828,13 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         );
         expect(categorySelect, '開啟同步後應顯示日常分類下拉選單').not.toBeNull();
 
-        // 應載入日常資料庫內的分類選項
         const optionTexts = Array.from(categorySelect!.options).map((o) => o.textContent?.trim());
         expect(optionTexts).toContain('餐飲');
         expect(optionTexts).toContain('投資');
         expect(optionTexts).toContain('其他');
 
-        // 開啟同步後比照日常表單：自動帶入預設分類「餐飲」與支付方式「銀行轉帳」
         expect(categorySelect!.value).toBe('餐飲');
 
-        // 支付方式應載入日常 db 中的支付方式選項並自動選中預設值
         const paymentSelect = findControlByLabel<HTMLSelectElement>(
           container,
           /支付|付款|payment/i,
@@ -906,7 +848,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(paymentOptionTexts).toContain('+ 新增支付方式...');
         expect(paymentSelect!.value).toBe('銀行轉帳');
 
-        // 驗證可透過「+ 新增分類...」即時建立新分類並自動選中
         await setSelectValue(categorySelect!, '__add_new__');
         await flushAsync(40);
         const newCatInput = container.querySelector<HTMLInputElement>(
@@ -954,7 +895,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(categorySelect).not.toBeNull();
         expect(categorySelect!.value).toBe('薪資');
 
-        // 確認收入來源自動帶入並包含既有選項與 + 新增收入來源...
         const sourceSelect = findControlByLabel<HTMLSelectElement>(
           container,
           /來源|source/i,
@@ -966,13 +906,11 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(sourceOptions).toContain('+ 新增收入來源...');
         expect(validStates[validStates.length - 1]).toBe(true);
 
-        // 切換為 + 新增收入來源... 但尚未確認時，應視為未填並阻擋驗證
         await setSelectValue(sourceSelect!, '__add_new__');
         await flushAsync(40);
         expect(validStates[validStates.length - 1]).toBe(false);
         expect(container.textContent).toMatch(/收入來源為必填/);
 
-        // 輸入新收入來源並確認新增後，驗證應恢復通過
         const newSrcInput = container.querySelector<HTMLInputElement>(
           '[data-testid="input-daily-sync-new-source"]',
         );
@@ -981,7 +919,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         await flushAsync(80);
         expect(currentValue.incomeSource).toBe('美股複委託出金');
 
-        // 切換分類「股利」後驗證維持通過
         await setSelectValue(categorySelect!, '股利');
         await flushAsync(40);
         expect(currentValue.category).toBe('股利');
@@ -996,7 +933,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       await db.paymentMethods.clear();
       await db.incomeSources.clear();
 
-      // 支出模式
       const expMount = mountComponent(DailySyncSection, {
         syncType: 'expense',
         modelValue: { enabled: false, category: '', paymentMethod: '' },
@@ -1020,7 +956,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expMount.cleanup();
       }
 
-      // 收入模式
       const incMount = mountComponent(DailySyncSection, {
         syncType: 'income',
         modelValue: { enabled: false, category: '', incomeSource: '' },
@@ -1043,9 +978,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
     });
   });
 
-  // ==========================================================================
-  // 3. LotAllocationPicker.vue & InvestmentTradeForm.vue 買賣交易測試
-  // ==========================================================================
   describe('3. LotAllocationPicker.vue & InvestmentTradeForm.vue 買賣交易與批次選擇', () => {
     it('買入時若總扣款（含手續費）超過當日帳戶可用餘額，應顯示負餘額提醒與 goToCash 引導按鈕，但不鎖定送出並可成功寫入負現金', async () => {
       const accountId = await seedAccount('台股帳戶', 10000, '2026-01-01');
@@ -1059,14 +991,12 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       try {
         await flushAsync(80);
 
-        // 確保為買入模式（預設或點擊買入）
         const buyBtn = findButtonByText(container, /^買入$|^買進$/);
         if (buyBtn) {
           buyBtn.click();
           await flushAsync(30);
         }
 
-        // 切換或確保單位為「股」
         const shareUnitBtn = findButtonByText(container, /^股$/);
         if (shareUnitBtn) {
           shareUnitBtn.click();
@@ -1086,18 +1016,15 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         await setInputValue(feeInput!, '20');
         await flushAsync(60);
 
-        // 總扣款 = 20 * 500 + 20 = 10020 > 可用餘額 10000，預估負餘額 -20（缺口 20）
         expect(container.textContent).toMatch(/負餘額|缺口|不足/);
         expect(container.textContent).toContain('20');
 
-        // 仍保留前往入金／資金異動的引導按鈕，點擊後觸發 goToCash emit
         const goCashBtn = findButtonByText(container, /入金|資金異動|儲值|補資金/);
         expect(goCashBtn, '資金不足時應提供引導至資金異動之按鈕').not.toBeNull();
         goCashBtn!.click();
         await flushAsync(30);
         expect(onGoToCash).toHaveBeenCalledTimes(1);
 
-        // 儲存按鈕不應被鎖定，且點擊後應成功寫入資料庫並呈現負現金 -20
         const submitBtn = findButtonByText(container, /儲存|送出|確認買入|新增交易/);
         expect(submitBtn, '應存在儲存按鈕').not.toBeNull();
         expect(submitBtn!.disabled, '負餘額買入時不應鎖定儲存按鈕').toBe(false);
@@ -1120,7 +1047,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
 
     it('台股支援「張／股」切換（1 張 = 1000 股）；美股支援高精度小數（如 0.125 股）', async () => {
       const accountId = await seedAccount('雙幣證券帳戶', 2000000, '2026-01-01');
-      // 透過換匯取得 1000 USD 供美股買入
       await seedEvent({
         accountId,
         date: '2026-01-02',
@@ -1132,7 +1058,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         toAmount: 1000,
       });
 
-      // 測試 1：台股使用「張」單位（2 張 = 2000 股）
       const mountTw = mountComponent(InvestmentTradeForm, {
         initialAccountId: accountId,
       });
@@ -1326,11 +1251,9 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         if (taxInput) await setInputValue(taxInput, '0');
         await flushAsync(80);
 
-        // LotAllocationPicker 應列出兩筆買進批次（2026-01-10 與 2026-02-10）
         expect(container.textContent).toContain('2026-01-10');
         expect(container.textContent).toContain('2026-02-10');
 
-        // 手動輸入各批沖銷量：先選取批 A = 20、批 B = 100（結轉成本 = 20*50 + 100*80 = 9000，預估損益 = 12000 - 9000 = 3000）
         const lotQtyInputs = Array.from(
           container.querySelectorAll<HTMLInputElement>('[data-lot-buy-id], input[data-testid^="lot-qty-"]'),
         );
@@ -1342,7 +1265,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(container.textContent).toMatch(/9,000|9000/);
         expect(container.textContent).toMatch(/3,000|3000/);
 
-        // 點擊「依先後順序填入」：應自動變成批 A = 100、批 B = 20（結轉成本 = 6600，預估損益 = 5400）
         expect(container.textContent).toContain('選擇賣出庫存');
         expect(container.textContent).not.toContain('沖銷買進批次配對');
         expect(container.textContent).not.toContain('FIFO 先進先出');
@@ -1357,7 +1279,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(container.textContent).toMatch(/6,600|6600/);
         expect(container.textContent).toMatch(/5,400|5400/);
 
-        // 切換回手動指定批 B=100, 批 A=20 並送出儲存
         await setInputValue(lotQtyInputs[0], '20');
         await setInputValue(lotQtyInputs[1], '100');
         await flushAsync(40);
@@ -1455,7 +1376,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       try {
         await flushAsync(80);
 
-        // 驗證三段切換包含「買入」、「賣出」、「IPO 申購」
         const buyBtn = findButtonByText(container, /^買入$|^買進$/);
         const sellBtn = findButtonByText(container, /^賣出$/);
         const ipoBtn = findButtonByText(container, /IPO\s*申購/);
@@ -1463,18 +1383,15 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(sellBtn, '應包含賣出切換按鈕').not.toBeNull();
         expect(ipoBtn, '應包含「IPO 申購」切換按鈕').not.toBeNull();
 
-        // 切換至 IPO 模式
         ipoBtn!.click();
         await flushAsync(40);
 
-        // 證交稅欄位應隱藏或鎖定為 0
         const taxInput = findControlByLabel<HTMLInputElement>(container, /交易稅|證交稅|tax/i, 'input');
         if (taxInput) {
           expect(taxInput.disabled || taxInput.readOnly).toBe(true);
           expect(taxInput.value).toBe('0');
         }
 
-        // 手續費預設 0，且提供「新股抽籤 70 元」快選按鈕
         const feeInput = findControlByLabel<HTMLInputElement>(container, /手續費|fee/i, 'input')!;
         expect(feeInput).not.toBeNull();
         expect(feeInput.value).toBe('0');
@@ -1485,7 +1402,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         await flushAsync(30);
         expect(feeInput.value).toBe('70');
 
-        // 切換單位為股並填入合成標的資料送出
         const shareUnitBtn = findButtonByText(container, /^股$/);
         if (shareUnitBtn) {
           shareUnitBtn.click();
@@ -1528,7 +1444,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
           tax: 0,
         });
 
-        // 編輯既有 IPO 事件應正確載入 IPO 模式並保留 tradeKind: 'ipo', tax: 0
         const editTarget = events[0];
         const editMount = mountComponent(InvestmentTradeForm, {
           editEvent: editTarget,
@@ -1615,7 +1530,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       try {
         await flushAsync(80);
 
-        // 1. 買入模式：顯示偏好標的列，點選後帶入代號與名稱
         let prefBar = container.querySelector('[data-testid="trade-preferred-symbols"]');
         expect(prefBar, '買入模式應顯示偏好標的列').not.toBeNull();
         const pref2330Btn = findButtonByText(prefBar as HTMLElement, /2330/);
@@ -1628,7 +1542,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(symbolInput.value).toBe('2330');
         expect(container.querySelector('[data-testid="resolved-asset-name"]')?.textContent).toContain('台積電');
 
-        // 2. IPO 模式：同樣顯示偏好標的列
         findButtonByText(container, /IPO\s*申購/)!.click();
         await flushAsync(40);
         prefBar = container.querySelector('[data-testid="trade-preferred-symbols"]');
@@ -1649,7 +1562,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(container.textContent).toContain('選擇賣出庫存');
         expect(container.textContent).toContain('2026-01-10');
 
-        // 切換至另一個有記錄的代號 2330：公開名稱應正確更新為「台積電」，不殘留舊名稱，且庫存更新為 2026-01-05
         await setInputValue(sellSymbolInput, '2330');
         await flushAsync(60);
         expect(container.querySelector('[data-testid="resolved-asset-name"]')?.textContent).toContain('台積電');
@@ -1729,7 +1641,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
     it('IPO 申購「來自外部資金」：TWD 自動補建同日等額 deposit，外幣須填等值 TWD 才可送出，且不寫入日常帳本', async () => {
       const accountId = await seedAccount('IPO外部資金帳戶', 1000, '2026-01-01');
 
-      // 情境 A：TWD 勾選來自外部資金
       const mountA = mountComponent(InvestmentTradeForm, {
         initialAccountId: accountId,
       });
@@ -1768,7 +1679,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         );
         await flushAsync(40);
 
-        // 未勾選時帳戶餘額 1000 < 50070，應顯示負餘額提醒；勾選後不應顯示負餘額提醒
         await setCheckboxChecked(extCheckbox!, true);
         await flushAsync(40);
         expect(mountA.container.textContent).not.toMatch(/餘額不足|負現金|資金不足/);
@@ -1784,7 +1694,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(depositA!.amount).toBe(50070);
         expect(ipoA).toBeDefined();
 
-        // 帳戶原有現金餘額應維持 1,000 TWD，且日常帳本筆數為 0
         const accState = replayLedger(await investmentDb.accounts.toArray(), eventsA).accountStates[
           accountId
         ];
@@ -1795,7 +1704,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         mountA.cleanup();
       }
 
-      // 情境 B：外幣 USD IPO 勾選來自外部資金
       const mountB = mountComponent(InvestmentTradeForm, {
         initialAccountId: accountId,
       });
@@ -1841,14 +1749,12 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         );
         await flushAsync(40);
 
-        // 未填等值 TWD 不可送出
         const submitBtn = findButtonByText(mountB.container, /儲存|送出|確認|新增/)!;
         const countBefore = (await getInvestmentEvents()).length;
         submitBtn.click();
         await flushAsync(60);
         expect((await getInvestmentEvents()).length).toBe(countBefore);
 
-        // 填入正數等值 TWD 8,200 後送出
         await setInputValue(twdInput!, '8200');
         await flushAsync(30);
         submitBtn.click();
@@ -1870,9 +1776,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
     });
   });
 
-  // ==========================================================================
-  // 4. InvestmentCashForm.vue 資金異動表單測試
-  // ==========================================================================
   describe('4. InvestmentCashForm.vue 資金異動表單行為', () => {
     it('入金應鎖定 TWD（不允許選外幣）並支援 DailySyncSection 同步建立日常支出且寫回投資事件', async () => {
       await seedDailySettings();
@@ -1891,7 +1794,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
           await flushAsync(30);
         }
 
-        // 入金幣別不可允許選擇 USD 等外幣
         const currencySelect = findControlByLabel<HTMLSelectElement>(
           container,
           /幣別|currency/i,
@@ -1914,13 +1816,11 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
           '30000',
         );
 
-        // 開啟 DailySyncSection 同步日常支出
         const syncToggle = container.querySelector<HTMLInputElement>('input[type="checkbox"]');
         expect(syncToggle).not.toBeNull();
         await setCheckboxChecked(syncToggle!, true);
         await flushAsync(80);
 
-        // 自動帶入預設分類「餐飲」，改選「投資」與支付方式「銀行轉帳」
         const catSelect = findControlByLabel<HTMLSelectElement>(container, /分類|類別/i, 'select')!;
         expect(catSelect.value).toBe('餐飲');
         await setSelectValue(catSelect, '投資');
@@ -1987,7 +1887,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         await setSelectValue(currencySelect, 'USD');
         await flushAsync(30);
 
-        // 先試超額出金 1500 USD（餘額僅 1000）+ 有填台幣等值 -> 顯示負餘額／缺口提醒但不鎖定送出
         await setInputValue(
           findControlByLabel<HTMLInputElement>(container, /出金金額|金額|amount/i, 'input')!,
           '1500',
@@ -2019,7 +1918,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         }
         expect((await getInvestmentEvents()).filter((e) => e.type === 'withdraw')).toHaveLength(0);
 
-        // 填入台幣等值 16500 並開啟同步日常收入
         await setInputValue(twdEqInput!, '16500');
         const syncToggle = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
         await setCheckboxChecked(syncToggle, true);
@@ -2056,7 +1954,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
 
     it('帳戶內換匯支援 TWD↔外幣 與 外幣A↔外幣B，外幣換回 TWD 即時預覽已實現匯兌損益並支援 feeCurrency', async () => {
       const accountId = await seedAccount('換匯帳戶', 100000, '2026-01-01');
-      // 均匯 31.0 購入 1000 USD
       await seedEvent({
         accountId,
         date: '2026-01-05',
@@ -2112,7 +2009,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
           'select',
         );
 
-        // 先測 外幣換回 TWD：賣 500 USD 換得 16250 TWD（原成本 500 * 31 = 15500，已實現匯兌損益 +750）
         await setSelectValue(fromCurrencySel, 'USD');
         await setSelectValue(toCurrencySel, 'TWD');
         await setInputValue(fromAmountInput, '500');
@@ -2123,7 +2019,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(container.textContent).toMatch(/匯兌損益|已實現/);
         expect(container.textContent).toMatch(/750/);
 
-        // 改測 外幣A ↔ 外幣B：100 USD -> 15000 JPY，手續費 5 USD (feeCurrency: 'USD')
         await setSelectValue(fromCurrencySel, 'USD');
         await setSelectValue(toCurrencySel, 'JPY');
         await setInputValue(fromAmountInput, '100');
@@ -2166,7 +2061,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         transferBtn!.click();
         await flushAsync(40);
 
-        // 目標帳戶下拉選單不可允許選到與來源帳戶相同的帳戶 A
         const targetSelect = findControlByLabel<HTMLSelectElement>(
           container,
           /目標帳戶|轉入帳戶|targetAccount/i,
@@ -2192,7 +2086,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         )!;
         const feeInput = findControlByLabel<HTMLInputElement>(container, /手續費|fee/i, 'input')!;
 
-        // 10000 + 手續費 15 = 10015 > 10000：應顯示負餘額提醒（含缺口／負餘額文字），但不鎖定送出且允許寫入
         await setInputValue(amountInput, '10000');
         await setInputValue(feeInput, '15');
         await flushAsync(40);
@@ -2259,7 +2152,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         )!;
         const feeInput = findControlByLabel<HTMLInputElement>(container, /手續費|fee/i, 'input')!;
 
-        // 9900 + 手續費 15 = 9915 <= 10000，不應顯示負餘額提醒並應成功寫入且扣款含手續費
         await setInputValue(amountInput, '9900');
         await setInputValue(feeInput, '15');
         await flushAsync(40);
@@ -2292,7 +2184,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
 
     it('外幣出金情境 A：TWD 餘額為 0、USD 餘額為 1000 時，切換出金改選 USD 不應誤報手續費 TWD 不足，並應允許送出寫入 feeCurrency: "USD"', async () => {
       const accountId = await seedAccount('純美金出金帳戶', 32000, '2026-01-01');
-      // 將 32,000 TWD 全數換為 1,000 USD，使 TWD 餘額為 0、USD 餘額為 1,000
       await seedEvent({
         accountId,
         date: '2026-01-02',
@@ -2369,7 +2260,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
 
     it('外幣出金情境 B：USD 餘額僅 505 時，USD 出金 500 + 手續費 15 合計 515 應顯示 USD 負餘額提醒但不鎖定送出，且寫入後反映 USD -10', async () => {
       const accountId = await seedAccount('美金負餘額出金帳戶', 66160, '2026-01-01');
-      // 換匯 16,160 TWD -> 505 USD，使 TWD 餘額為 50,000、USD 餘額為 505
       await seedEvent({
         accountId,
         date: '2026-01-02',
@@ -2423,7 +2313,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         );
         await flushAsync(40);
 
-        // 應顯示 USD 負餘額提醒（需 515、可用 505，預估負餘額 -10 / 缺口 10）
         expect(container.textContent).toMatch(/USD/);
         expect(container.textContent).toMatch(/負餘額|缺口|不足/);
 
@@ -2472,13 +2361,11 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
           '1500',
         );
 
-        // 開啟同步開關（預設應先載入日常收入）
         const syncToggle = container.querySelector<HTMLInputElement>('input[type="checkbox"]');
         expect(syncToggle).not.toBeNull();
         await setCheckboxChecked(syncToggle!, true);
         await flushAsync(80);
 
-        // 確認預設可切換「日常收入 / 日常支出（消費）」
         const switchToExpenseBtn = findButtonByText(container, /日常支出|支出（消費）|消費支出/);
         const switchToIncomeBtn = findButtonByText(container, /日常收入/);
         const expenseRadio = Array.from(
@@ -2500,7 +2387,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
           '出金開啟日常同步時，應提供「日常收入」切換選項',
         ).toBe(true);
 
-        // 切換為「日常支出（消費）」
         if (switchToExpenseBtn) {
           switchToExpenseBtn.click();
         } else if (expenseRadio) {
@@ -2508,10 +2394,8 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         }
         await flushAsync(80);
 
-        // 不可誤顯示「入金記為支出」
         expect(container.textContent).not.toContain('入金記為支出');
 
-        // 應載入支出分類且不殘留原收入分類（例如「薪資」、「股利」）
         const catSelect = findControlByLabel<HTMLSelectElement>(container, /分類|類別/i, 'select');
         expect(catSelect, '切換為日常支出後應顯示支出分類選單').not.toBeNull();
         const catOptions = Array.from(catSelect!.options).map((o) => o.textContent?.trim());
@@ -2520,14 +2404,12 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(catOptions).not.toContain('股利');
         expect(['薪資', '股利']).not.toContain(catSelect!.value);
 
-        // 應載入支付方式選單，且不應顯示收入來源選單
         const paySelect = findControlByLabel<HTMLSelectElement>(container, /支付|付款/i, 'select');
         expect(paySelect, '切換為日常支出後應顯示支付方式選單').not.toBeNull();
         const payOptions = Array.from(paySelect!.options).map((o) => o.textContent?.trim());
         expect(payOptions).toContain('數位帳戶');
         expect(findControlByLabel<HTMLSelectElement>(container, /收入來源|來源/i, 'select')).toBeNull();
 
-        // 支援選填消費店家
         const merchantInput = findControlByLabel<HTMLInputElement>(
           container,
           /消費店家|店家|商戶|merchant/i,
@@ -2536,7 +2418,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(merchantInput, '切換為日常支出後應支援選填消費店家輸入框').not.toBeNull();
         await setInputValue(merchantInput!, '行動支付消費');
 
-        // 選取分類與支付方式後，不可洗掉 targetDailyType 與 merchant
         await setSelectValue(catSelect!, '餐飲');
         await setSelectValue(paySelect!, '數位帳戶');
         await flushAsync(50);
@@ -2552,7 +2433,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         );
         expect(merchantAfterSelect?.value).toBe('行動支付消費');
 
-        // 送出表單
         const submitBtn = findButtonByText(container, /儲存|送出|確認出金|新增/)!;
         expect(submitBtn.disabled).toBe(false);
         submitBtn.click();
@@ -2625,7 +2505,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       try {
         await flushAsync(100);
 
-        // 應還原為「日常支出」模式，並顯示原本分類、支付方式與自訂 merchant
         const catSelect = findControlByLabel<HTMLSelectElement>(container, /分類|類別/i, 'select');
         const paySelect = findControlByLabel<HTMLSelectElement>(container, /支付|付款/i, 'select');
         const merchantInput = findControlByLabel<HTMLInputElement>(
@@ -2639,7 +2518,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(merchantInput, '編輯已同步日常支出的出金事件應顯示並還原消費店家').not.toBeNull();
         expect(merchantInput!.value).toBe('行動支付消費');
 
-        // 鎖定不可切換支出↔收入
         const switchToIncomeBtn = findButtonByText(container, /日常收入/);
         if (switchToIncomeBtn) {
           expect(switchToIncomeBtn.disabled, '編輯模式應鎖定不可切換支出↔收入').toBe(true);
@@ -2651,7 +2529,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
           expect(incomeRadio.disabled, '編輯模式應鎖定不可切換支出↔收入').toBe(true);
         }
 
-        // 修改金額與日期後儲存更新
         await setInputValue(
           findControlByLabel<HTMLInputElement>(container, /日期|date/i, 'input')!,
           '2026-03-12',
@@ -2683,9 +2560,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
     });
   });
 
-  // ==========================================================================
-  // 5. InvestmentDividendForm.vue & InvestmentCorporateActionForm.vue 測試
-  // ==========================================================================
   describe('5. InvestmentDividendForm.vue & InvestmentCorporateActionForm.vue 行為', () => {
     it('配息表單應支援 DailySyncSection 同步日常收入且分類不預設', async () => {
       await seedDailySettings();
@@ -2719,7 +2593,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         const catSelect = findControlByLabel<HTMLSelectElement>(container, /分類|類別/i, 'select')!;
         expect(catSelect.value).toBe('薪資');
 
-        // 切換為新增分類但尚未確認時不可送出
         await setSelectValue(catSelect, '__add_new__');
         await flushAsync(40);
         const submitBtn = container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
@@ -2772,14 +2645,12 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       try {
         await flushAsync(80);
 
-        // 驗證標籤為「類型」（不再為「行動類型」）與「代號」（不再為「標的代號」）
         const labelTexts = Array.from(container.querySelectorAll('label')).map((l) => l.textContent || '');
         expect(labelTexts.some((t) => t.includes('行動類型'))).toBe(false);
         expect(labelTexts.some((t) => t.includes('標的代號'))).toBe(false);
         expect(labelTexts.some((t) => t.includes('類型'))).toBe(true);
         expect(labelTexts.some((t) => t.includes('代號'))).toBe(true);
 
-        // 驗證僅存在分割 (split) 與反分割 (reverse_split)，絕不出現現金減資
         const actionKindSelect = findControlByLabel<HTMLSelectElement>(
           container,
           /^類型$|類型|actionKind/i,
@@ -2810,7 +2681,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
           await setInputValue(symbolControl, '2330');
         }
 
-        // 分割 1 拆 4：numerator = 4, denominator = 1，預覽 105 -> 420 股
         if (actionKindSelect) {
           await setSelectValue(actionKindSelect, 'split');
         }
@@ -2831,7 +2701,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(container.textContent).toContain('105');
         expect(container.textContent).toContain('420');
 
-        // 切換為反分割 (reverse_split) 10 合 1：numerator = 1, denominator = 10，並輸入畸零股退現 500
         if (actionKindSelect) {
           await setSelectValue(actionKindSelect, 'reverse_split');
         } else {
@@ -2903,10 +2772,8 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         await setInputValue(feeEl, '30');
         await flushAsync(30);
 
-        // 實領淨額為 100 - 30 = 70
         expect(container.textContent).toContain('70');
 
-        // 開啟同步新增一筆日常收入並手動選擇分類「投資」與收入來源「現金股利」
         const syncToggle = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
         await setCheckboxChecked(syncToggle, true);
         await flushAsync(80);
@@ -2919,7 +2786,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         await setSelectValue(sourceSelect, '現金股利');
         await flushAsync(30);
 
-        // 外幣配息同步日常收入時必須提供台幣等值輸入欄位
         const twdEqInput = findControlByLabel<HTMLInputElement>(
           container,
           /台幣等值|等值台幣|twdEquivalent/i,
@@ -2927,7 +2793,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         );
         expect(twdEqInput, '外幣配息同步日常收入時必須提供台幣等值輸入欄位').not.toBeNull();
 
-        // 未填寫台幣等值時必須阻擋送出且不寫入資料庫
         await setInputValue(twdEqInput!, '');
         const submitBtn = findButtonByText(container, /儲存|送出|確認|新增/)!;
         if (!submitBtn.disabled) {
@@ -2937,7 +2802,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(await getInvestmentEvents()).toHaveLength(0);
         expect(await getIncomes()).toHaveLength(0);
 
-        // 填入台幣等值 2240 後送出
         await setInputValue(twdEqInput!, '2240');
         await flushAsync(30);
 
@@ -2957,7 +2821,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(events[0].syncedDailyType).toBe('income');
         expect(events[0].syncedDailyRecordId).toBe(incomes[0].id);
 
-        // 日常收入金額必須為台幣等值 2240，絕不可誤寫為原幣淨額 70 或總額 100
         expect(incomes).toHaveLength(1);
         expect(incomes[0].amount).toBe(2240);
         expect(incomes[0].category).toBe('投資');
@@ -3031,7 +2894,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
     it('支援三段收益分類切換（現金股利／配息、借券費、存款息），借券費與存款息可免填標的代號且編輯可回填分類', async () => {
       const accountId = await seedAccount('測試收益帳戶', 100000, '2026-01-01');
 
-      // 子情境 1：新增「借券費」（免填標的代號）
       const lendingMount = mountComponent(InvestmentDividendForm, {
         initialAccountId: accountId,
       });
@@ -3081,7 +2943,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         lendingMount.cleanup();
       }
 
-      // 子情境 2：新增「存款息」（免填標的代號）
       const interestMount = mountComponent(InvestmentDividendForm, {
         initialAccountId: accountId,
       });
@@ -3120,7 +2981,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         interestMount.cleanup();
       }
 
-      // 子情境 3：編輯既有「借券費」事件應正確回填分類，且儲存更新後維持對應分類
       const lendingEvent = ((await getInvestmentEvents()) as SyncedInvestmentEvent[]).find(
         (e) => e.incomeCategory === 'securities_lending',
       )!;
@@ -3161,15 +3021,11 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
     });
   });
 
-  // ==========================================================================
-  // 6. InvestmentFormShell.vue 整合表單容器測試
-  // ==========================================================================
   describe('6. InvestmentFormShell.vue 頁籤切換、preset 預填與編輯模式', () => {
     it('應提供 4 段頁籤切換，並支援 preset 從持倉頁帶入賣出標的與編輯既有事件同步更新日常紀錄', async () => {
       await seedDailySettings();
       const accountId = await seedAccount('整合測試帳戶', 100000, '2026-01-01');
 
-      // 預先建立 2330 持倉供 preset 賣出驗證
       await seedEvent({
         accountId,
         date: '2026-01-05',
@@ -3183,7 +3039,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         fee: 0,
       });
 
-      // 測試 1：4 段頁籤切換 + preset 賣出預填
       const shellMount = mountComponent(InvestmentFormShell, {
         preset: {
           tab: 'trade',
@@ -3209,7 +3064,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(corpTab).not.toBeNull();
         expect(findButtonByText(shellMount.container, /公司行動/)).toBeNull();
 
-        // preset 應預填 2330 並處於賣出模式（可見可用批次或賣出相關文字）
         const symbolEl = findControlByLabel<HTMLInputElement | HTMLSelectElement>(
           shellMount.container,
           /代號|標的|symbol/i,
@@ -3217,7 +3071,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         );
         expect(symbolEl?.value).toBe('2330');
 
-        // 切換至各頁籤驗證能正確顯示對應表單
         cashTab!.click();
         await flushAsync(40);
         expect(findButtonByText(shellMount.container, /^入金$/)).not.toBeNull();
@@ -3233,7 +3086,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         shellMount.cleanup();
       }
 
-      // 測試 2：編輯既有已同步入金事件，儲存後更新投資事件與對應日常支出
       const syncedExpId = await db.expenses.add({
         date: '2026-02-01',
         merchant: '整合測試帳戶',
@@ -3299,9 +3151,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
     });
   });
 
-  // ==========================================================================
-  // 7. InvestmentTransactionList.vue & LotReallocateModal.vue 測試
-  // ==========================================================================
   describe('7. InvestmentTransactionList.vue & LotReallocateModal.vue 篩選、批次重配與刪除保護', () => {
     it('應支援帳戶、6 顆區間快選按鈕與自訂起訖日期、類別膠囊（「股票分割」）與關鍵字篩選', async () => {
       const accA = await seedAccount('帳戶甲', 200000, '2025-01-01');
@@ -3343,16 +3192,13 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       try {
         await flushAsync(100);
 
-        // 驗證 6 顆區間快選按鈕存在
         for (const label of ['近 1 月', '近 3 月', '近 6 月', '近 1 年', '今年', '全部']) {
           expect(findButtonByText(container, new RegExp(`^${label}$`)), `應顯示「${label}」按鈕`).not.toBeNull();
         }
 
-        // 預設為「近 1 月」，應顯示今日 0050，不顯示去年 2330
         expect(container.textContent).toContain('0050');
         expect(container.textContent).not.toContain('2330');
 
-        // 應具備自訂起訖日期輸入框，設定 2025-06-01 ~ 2025-06-30 應只顯示 2330
         const dateInputs = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="date"]'));
         expect(dateInputs.length).toBeGreaterThanOrEqual(2);
         await setInputValue(dateInputs[0], '2025-06-01');
@@ -3362,7 +3208,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(container.textContent).toContain('2330');
         expect(container.textContent).not.toContain('0050');
 
-        // 點擊「全部」應顯示所有紀錄
         const allTimeBtn = findButtonByText(container, /^全部$/);
         expect(allTimeBtn, '應提供「全部」切換按鈕').not.toBeNull();
         allTimeBtn!.click();
@@ -3371,16 +3216,13 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(container.textContent).toContain('2330');
         expect(container.textContent).toContain('0050');
 
-        // 帳戶篩選標籤應為「帳戶」（不再為「投資帳戶篩選」）
         const labelsText = Array.from(container.querySelectorAll('label')).map((l) => l.textContent || '').join(' ');
         expect(labelsText).toContain('帳戶');
         expect(labelsText).not.toContain('投資帳戶篩選');
 
-        // 類型膠囊應為「股票分割」（不再為「公司行動」）
         expect(findButtonByText(container, /^股票分割$/)).not.toBeNull();
         expect(findButtonByText(container, /公司行動/)).toBeNull();
 
-        // 依帳戶篩選「帳戶乙」
         const accountFilter = findControlByLabel<HTMLSelectElement>(
           container,
           /帳戶|account/i,
@@ -3391,7 +3233,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(container.textContent).toContain('0050');
         expect(container.textContent).not.toContain('2330');
 
-        // 切回全部帳戶並使用類別膠囊篩選「買入」
         await setSelectValue(accountFilter, '');
         const buyCapsule = findButtonByText(container, /買入|買進/);
         expect(buyCapsule).not.toBeNull();
@@ -3400,7 +3241,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(container.textContent).toContain('2330');
         expect(container.textContent).not.toContain('0050');
 
-        // 切回全部類別並輸入關鍵字「台積電」
         findButtonByText(container, /^全部類型$|^全部$/)?.click();
         await flushAsync(30);
         const searchInput = findControlByLabel<HTMLInputElement>(
@@ -3462,12 +3302,10 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       try {
         await flushAsync(100);
 
-        // 賣出採 FIFO 沖銷買進 A 50 股：顯示「未賣出」（不再出現「剩餘未沖銷」）；賣出損益 = +7,500
         expect(container.textContent).toContain('未賣出');
         expect(container.textContent).not.toContain('剩餘未沖銷');
         expect(container.textContent).toMatch(/7,500|7500/);
 
-        // 賣出列不再存在「調整批次」按鈕
         expect(findButtonByText(container, /調整批次/)).toBeNull();
       } finally {
         cleanup();
@@ -3498,7 +3336,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         tax: 0,
         allocationMode: 'fifo',
       });
-      // 另一筆後續賣出 10 股吃掉剩餘量
       await seedEvent({
         accountId,
         date: '2026-01-12',
@@ -3531,7 +3368,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         const lotInput = container.querySelector<HTMLInputElement>(
           '[data-lot-buy-id], input[data-testid^="lot-qty-"]',
         )!;
-        // 嘗試改為 35 股（總和不符且超賣衝突）
         await setInputValue(lotInput, '35');
         await flushAsync(30);
 
@@ -3587,7 +3423,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       try {
         await flushAsync(100);
 
-        // 1. 嘗試刪除 2026-01-02 入金 50,000（在 2026-01-05 買進時會暫時變成 -45,000）-> 應允許刪除
         const depositRow = container.querySelector('li[data-event-type="deposit"]');
         expect(depositRow).not.toBeNull();
         const depositDeleteBtn = findButtonByText(depositRow!, /刪除/);
@@ -3601,13 +3436,11 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         await flushAsync(80);
 
         expect((await getInvestmentEvents()).filter((e) => e.type === 'deposit')).toHaveLength(0);
-        // 刪除入金後剩 buy 50 股 (-45,000) + sell 30 股 (+30,000) = -15,000
         const accounts = await getInvestmentAccounts();
         const afterDelDepositReplay = replayLedger(accounts, await getInvestmentEvents());
         expect(afterDelDepositReplay.valid).toBe(true);
         expect(afterDelDepositReplay.accountStates[accountId].cashPools.TWD.balance).toBe(-15000);
 
-        // 2. 嘗試刪除 2026-01-05 買進 50 股 2330（會導致 2026-01-10 賣出 30 股超賣 OVERSOLD_LOT）-> 必須嚴格阻擋
         const buyRow = container.querySelector('li[data-event-type="buy"]');
         expect(buyRow).not.toBeNull();
         const buyDeleteBtn = findButtonByText(buyRow!, /刪除/);
@@ -3626,7 +3459,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
     it('刪除已同步日常紀錄之投資事件：彈出連動確認視窗（預設勾選一併刪除日常紀錄），確認後同步刪除；若日常端早已刪除則安全略過不阻擋', async () => {
       const accountId = await seedAccount('連動刪除帳戶', 0, '2026-01-01');
 
-      // 建立案例 A：有真實日常支出的合法入金事件
       const expAId = await db.expenses.add({
         date: '2026-03-01',
         merchant: '連動刪除帳戶',
@@ -3657,7 +3489,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         syncedDailyRecordId: expAId,
       });
 
-      // 建立案例 B：日常端早已刪除 (ID 99999 不存在) 的合法入金事件
       const invBId = await seedEvent({
         accountId,
         date: '2026-03-05',
@@ -3675,7 +3506,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
       try {
         await flushAsync(100);
 
-        // --- 案例 A：預設勾選一併刪除日常紀錄 ---
         const rowA = Array.from(container.querySelectorAll('[data-event-id], li, tr, div')).find(
           (el) =>
             el.getAttribute('data-event-id') === String(invAId) ||
@@ -3686,7 +3516,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         delBtnA.click();
         await flushAsync(60);
 
-        // 彈出的確認視窗中應有連動刪除 checkbox，且預設為 checked
         const modalCheckbox = document.body.querySelector<HTMLInputElement>(
           'input[type="checkbox"][data-testid*="daily"], .modal input[type="checkbox"], [role="dialog"] input[type="checkbox"]',
         ) ?? Array.from(document.body.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')).pop()!;
@@ -3700,7 +3529,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect((await getInvestmentEvents()).find((e) => e.id === invAId)).toBeUndefined();
         expect(await db.expenses.get(expAId)).toBeUndefined();
 
-        // --- 案例 B：日常端早已刪除時安全略過，不阻擋刪除投資事件 ---
         const rowB = Array.from(container.querySelectorAll('[data-event-id], li, tr, div')).find(
           (el) =>
             el.getAttribute('data-event-id') === String(invBId) ||
@@ -3788,7 +3616,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(lendingRow?.textContent).toContain('借券費');
         expect(interestRow?.textContent).toContain('存款息');
 
-        // 篩選按鈕：IPO 申購
         const ipoFilterBtn = findButtonByText(container, /^IPO\s*申購$/);
         expect(ipoFilterBtn, '應提供「IPO 申購」篩選按鈕').not.toBeNull();
         ipoFilterBtn!.click();
@@ -3797,7 +3624,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(container.textContent).not.toContain('9902');
         expect(container.textContent).not.toContain('9903');
 
-        // 篩選按鈕：借券費
         const lendingFilterBtn = findButtonByText(container, /^借券費$/);
         expect(lendingFilterBtn, '應提供「借券費」篩選按鈕').not.toBeNull();
         lendingFilterBtn!.click();
@@ -3806,7 +3632,6 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
         expect(container.textContent).not.toContain('9901');
         expect(container.textContent).not.toContain('9903');
 
-        // 篩選按鈕：存款息
         const interestFilterBtn = findButtonByText(container, /^存款息$/);
         expect(interestFilterBtn, '應提供「存款息」篩選按鈕').not.toBeNull();
         interestFilterBtn!.click();
@@ -3825,20 +3650,17 @@ describe('PR 3 投資記帳表單、跨帳本同步與明細管理行為驗證',
           'input',
         )!;
 
-        // 搜尋「借券費」
         await setInputValue(searchInput, '借券費');
         await flushAsync(40);
         expect(container.textContent).toContain('9902');
         expect(container.textContent).not.toContain('9901');
         expect(container.textContent).not.toContain('9903');
 
-        // 搜尋「存款息」
         await setInputValue(searchInput, '存款息');
         await flushAsync(40);
         expect(container.querySelectorAll('li[data-event-id]')).toHaveLength(1);
         expect(container.textContent).toContain('200');
 
-        // 搜尋「IPO」
         await setInputValue(searchInput, 'IPO');
         await flushAsync(40);
         expect(container.textContent).toContain('9901');

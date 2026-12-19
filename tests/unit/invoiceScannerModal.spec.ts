@@ -26,7 +26,6 @@ interface MockStreamOptions {
   focusModes?: string[];
 }
 
-/** 建立模擬相機 MediaStream 與軌道控制工具 */
 function createMockCameraStream(options: MockStreamOptions = {}) {
   const {
     deviceId = 'cam-back-0',
@@ -62,7 +61,6 @@ function createMockCameraStream(options: MockStreamOptions = {}) {
   return { stream, stopTrack, applyConstraints, mockTrack };
 }
 
-/** 模擬影片元素具備可解碼之高解析度影格，以及離屏 canvas 2D context */
 function setupVideoAndCanvasMocks(videoWidth = 1920, videoHeight = 1080) {
   const originalCreateElement = document.createElement.bind(document);
   const drawImage = vi.fn();
@@ -260,7 +258,6 @@ describe('InvoiceScannerModal 電子發票相機掃描驗證套件', () => {
     const { container, emittedEvents, cleanup } = mountModal();
 
     try {
-      // 等待開流穩定延遲 (250ms) + 首次掃描
       await flushAsyncWork(360);
 
       // 離線掃描電子發票 QR 全程嚴禁發送任何 /api/* 認證或辨識請求
@@ -277,7 +274,6 @@ describe('InvoiceScannerModal 電子發票相機掃描驗證套件', () => {
         })
       );
 
-      // 應套用連續自動對焦且不再強制套用變焦
       expect(applyConstraints).toHaveBeenCalledWith({
         advanced: [{ focusMode: 'continuous' }],
       });
@@ -291,16 +287,13 @@ describe('InvoiceScannerModal 電子發票相機掃描驗證套件', () => {
       expect(detectMock).toHaveBeenCalled();
       expect(detectMock.mock.calls[0][0]).toBeInstanceOf(HTMLVideoElement);
 
-      // 成功掃出有效發票後才記憶偏好鏡頭
       expect(window.localStorage.getItem('sanddollar_invoice_scanner_verified_camera_id')).toBe('cam-back-0');
 
-      // 驗證預覽結果與無分類下拉選單
       expect(container.textContent).toContain('AB12345678');
       expect(container.textContent).toContain('無糖綠茶');
       expect(container.textContent).toContain('茶葉蛋');
       expect(container.querySelector('select')).toBeNull();
 
-      // 直接點擊「帶入表單」不因無分類而阻塞
       const importBtn = Array.from(container.querySelectorAll('button')).find((b) =>
         b.textContent?.includes('帶入表單')
       );
@@ -406,7 +399,6 @@ describe('InvoiceScannerModal 電子發票相機掃描驗證套件', () => {
     try {
       await flushAsyncWork(80);
 
-      // 應顯示極簡圖示按鈕（不含長文字）且無診斷灰框或變焦按鈕
       const switchBtn = container.querySelector('[data-testid="switch-camera-btn"]') as HTMLButtonElement;
       expect(switchBtn, '多後置鏡頭時應顯示角落圖示切換按鈕').not.toBeNull();
       expect(switchBtn.getAttribute('aria-label')).toBe('切換鏡頭');
@@ -465,7 +457,6 @@ describe('InvoiceScannerModal 電子發票相機掃描驗證套件', () => {
       expect(container.textContent).toContain('AB12345678');
       expect(container.textContent).toContain('Tea');
 
-      // 驗證「重新掃描」會清除現有已讀取發票結果
       vi.mocked(jsQR).mockReturnValue(null);
       const rescanBtn = container.querySelector('[data-testid="rescan-btn"]') as HTMLButtonElement;
       expect(rescanBtn).not.toBeNull();
@@ -538,7 +529,6 @@ describe('InvoiceScannerModal 電子發票相機掃描驗證套件', () => {
     try {
       await flushAsyncWork(80);
 
-      // 未按下 AI 辨識前不應發送任何請求，也不應顯示認證卡
       expect(fetchMock).not.toHaveBeenCalled();
       expect(container.querySelector('[data-testid="paper-auth-prompt"]')).toBeNull();
 
@@ -546,7 +536,6 @@ describe('InvoiceScannerModal 電子發票相機掃描驗證套件', () => {
       expect(aiBtn).not.toBeNull();
       expect(aiBtn.textContent).toContain('✨📷 AI 辨識');
 
-      // 點擊 AI 按鈕當下才觸發 /api/auth?check=1
       aiBtn.click();
       await flushAsyncWork(60);
 
@@ -664,7 +653,6 @@ describe('InvoiceScannerModal 電子發票相機掃描驗證套件', () => {
     const { container, cleanup } = mountModal({ categories: ['餐飲', '生活'] });
 
     try {
-      // 等待離線 QR 掃描出結果
       await flushAsyncWork(360);
 
       expect(fetchMock, '離線掃出 QR 時仍不得呼叫任何 API').not.toHaveBeenCalled();
@@ -674,7 +662,6 @@ describe('InvoiceScannerModal 電子發票相機掃描驗證套件', () => {
       expect(aiBtn.textContent).toContain('✨📷 AI 辨識補充');
       expect(container.querySelector('select'), '掃描彈窗應保持極簡，不應出現選單').toBeNull();
 
-      // 按下「✨📷 AI 辨識補充」才檢查授權並進裁切
       aiBtn.click();
       await flushAsyncWork(60);
 
@@ -683,7 +670,6 @@ describe('InvoiceScannerModal 電子發票相機掃描驗證套件', () => {
         'AB12345678'
       );
 
-      // 模擬 ReceiptCropper 圖片載入完成，解鎖確認裁切按鈕
       const cropImg = container.querySelector('[data-testid="receipt-cropper"] img') as HTMLImageElement;
       expect(cropImg).not.toBeNull();
       Object.defineProperty(cropImg, 'naturalWidth', { value: 1200, configurable: true });

@@ -1,15 +1,4 @@
 <script setup lang="ts">
-/**
- * @file InvestmentSettingsView.vue
- * @description 投資模組設定、帳戶管理、CSV 匯入／匯出、獨立備份還原與危險清空管理視圖元件
- *
- * 核心職責：
- * 1. 投資帳戶管理：內建新增、編輯與刪除帳戶表單（受 ledgerEngine 全時間序與 ACCOUNT_IN_USE 保護）。
- * 2. 券商／標準 CSV 交易匯入：開啟 3 步驟匯入精靈視窗。
- * 3. 獨立投資 JSON 備份與合併預覽還原：僅支援安全合併確認視窗，不提供直接覆寫選項；另支援交易明細與已實現損益 CSV 匯出。
- * 4. 盈虧配色偏好：直接讀寫 localStorage（鍵：sanddollar_inv_pnl_scheme）切換綠賺紅賠（預設 'green_up'）／紅賺綠賠（'red_up'），並相容舊值 'intl'／'tw'。
- * 5. 快取與危險操作區：清除本機行情快取（保留帳戶與事件）及二次防呆確認清空投資資料庫（絕不觸碰日常記帳庫）。
- */
 
 import { computed, onMounted, ref, watch } from 'vue';
 import {
@@ -55,7 +44,6 @@ import InvestmentImportWizardModal from './InvestmentImportWizardModal.vue';
 import SymbolSearchInput from './SymbolSearchInput.vue';
 import { readLocalStorage } from '@/storage/browserStorage';
 
-/** 共用投資模組盈虧色系與 Prefer 追蹤標的偏好 */
 const {
   pnlScheme,
   setPnlScheme,
@@ -63,27 +51,19 @@ const {
   isPreferredSymbol,
 } = useInvestmentPreferences();
 
-/** 投資帳戶清單 */
 const accounts = ref<InvestmentAccount[]>([]);
-/** 已管理之投資標的清單 */
 const managedSymbols = ref<InvestmentSymbolRecord[]>([]);
-/** 投資標的管理與公開追蹤搜尋狀態 */
 const newSymbolInput = ref('');
 const newPublicAssetName = ref('');
 const trackedSearchQuery = ref('');
 const symbolFeedback = ref<{ type: 'success' | 'error'; message: string } | null>(null);
 
-/** 投資事件總筆數摘要 */
 const eventCount = ref(0);
-/** 行情與匯率快取總筆數摘要 */
 const snapshotCount = ref(0);
 
-/** 帳戶管理回饋與錯誤訊息 */
 const accountFeedback = ref<{ type: 'success' | 'error'; message: string } | null>(null);
 
-/** 是否顯示新增帳戶表單 */
 const isAddFormOpen = ref(false);
-/** 新增帳戶表單欄位 */
 const newAccountForm = ref({
   name: '',
   initialCapitalTwd: '0',
@@ -91,9 +71,7 @@ const newAccountForm = ref({
   note: '',
 });
 
-/** 正在編輯中之帳戶 ID */
 const editingAccountId = ref<number | null>(null);
-/** 編輯帳戶表單欄位 */
 const editAccountForm = ref({
   name: '',
   initialCapitalTwd: '0',
@@ -101,10 +79,8 @@ const editAccountForm = ref({
   note: '',
 });
 
-/** 是否開啟 CSV 匯入精靈 */
 const isWizardOpen = ref(false);
 
-/** 投資備份合併預覽狀態 */
 const backupPreviewDialogRef = ref<HTMLDialogElement | null>(null);
 const pendingBackupJson = ref('');
 const pendingBackupFileName = ref('');
@@ -113,7 +89,6 @@ const isBackupImporting = ref(false);
 const backupFeedback = ref<{ type: 'success' | 'error'; message: string } | null>(null);
 const backupFileInputRef = ref<HTMLInputElement | null>(null);
 
-/** 行情快取清除與手動同步回饋 */
 const cacheFeedback = ref('');
 const syncMeta = ref<MarketSyncMetadata | null>(null);
 const isSyncingBackup = ref(false);
@@ -123,7 +98,6 @@ const trackedAssets = ref<TrackedAssetItem[]>([]);
 const isLoadingTracked = ref(false);
 const trackedErrorMessage = ref('');
 
-/** 依代號或名稱即時篩選公開行情追蹤清單 */
 const filteredTrackedAssets = computed<TrackedAssetItem[]>(() => {
   const q = trackedSearchQuery.value.trim().toLowerCase();
   if (!q) return trackedAssets.value;
@@ -134,12 +108,10 @@ const filteredTrackedAssets = computed<TrackedAssetItem[]>(() => {
   );
 });
 
-/** 目前啟用追蹤的標的數（供顯示 500 檔上限用量） */
 const activeTrackedCount = computed(
   () => trackedAssets.value.filter((item) => item.isActive).length,
 );
 
-/** 取得追蹤標的合併狀態標籤與樣式（待補齊 / 排程中 / 失敗 / 已移除） */
 function getTrackedStatusBadge(item: TrackedAssetItem): {
   label: string;
   classes: string;
@@ -168,13 +140,11 @@ function getTrackedStatusBadge(item: TrackedAssetItem): {
   };
 }
 
-/** 二次確認清空投資資料庫步驟 */
 const clearConfirmDialogRef = ref<HTMLDialogElement | null>(null);
 const clearConfirmStep = ref<'idle' | 'step1' | 'step2'>('idle');
 const isClearingData = ref(false);
 const dangerFeedback = ref('');
 
-/** 取得今日 YYYY-MM-DD 字串 */
 function getTodayIsoDate(): string {
   const now = new Date();
   const y = now.getFullYear();
@@ -183,7 +153,6 @@ function getTodayIsoDate(): string {
   return `${y}-${m}-${d}`;
 }
 
-/** 觸發文字檔下載 */
 function triggerTextDownload(content: string, filename: string, mimeType: string) {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
@@ -196,7 +165,6 @@ function triggerTextDownload(content: string, filename: string, mimeType: string
   URL.revokeObjectURL(url);
 }
 
-/** 載入帳戶、標的字典、事件統計與行情快取統計 */
 async function loadInvestmentOverview() {
   const [loadedAccounts, loadedEvents, priceCnt, fxCnt, meta, loadedSymbols] = await Promise.all([
     getInvestmentAccounts(investmentDb),
@@ -230,7 +198,6 @@ async function loadInvestmentOverview() {
   managedSymbols.value = Array.from(symbolMap.values());
 }
 
-/** 新增投資標的至字典資料庫（公開名稱由 KV 對照表或行情回補提供，不接受手動自訂名稱） */
 async function handleAddManagedSymbol(): Promise<void> {
   symbolFeedback.value = null;
   try {
@@ -253,7 +220,6 @@ async function handleAddManagedSymbol(): Promise<void> {
   }
 }
 
-/** 刪除指定投資標的（保留既有歷史交易事件） */
 async function handleDeleteManagedSymbol(item: InvestmentSymbolRecord): Promise<void> {
   if (item.id === undefined) return;
   symbolFeedback.value = null;
@@ -269,9 +235,6 @@ async function handleDeleteManagedSymbol(item: InvestmentSymbolRecord): Promise<
   }
 }
 
-/**
- * 同步檢查舊版 localStorage 盈虧偏好鍵值（相容舊值 'tw' -> 'red_up'）
- */
 function syncLegacyPnlSchemePreference() {
   const saved = readLocalStorage(INVESTMENT_PNL_SCHEME_STORAGE_KEY);
   if (saved === 'tw') {
@@ -279,7 +242,6 @@ function syncLegacyPnlSchemePreference() {
   }
 }
 
-/** 取得公開行情追蹤標的之資產類別繁體中文顯示標籤 */
 function getTrackedAssetTypeLabel(assetType: string): string {
   switch (assetType as InvestmentAssetType) {
     case 'tw_stock':
@@ -331,7 +293,6 @@ async function loadTrackedAssets(forceRemote = false): Promise<void> {
   }
 }
 
-/** 手動檢查並同步雲端完整行情備份 */
 async function handleManualBackupSync(): Promise<void> {
   if (isSyncingBackup.value) return;
   isSyncingBackup.value = true;
@@ -353,7 +314,6 @@ async function handleManualBackupSync(): Promise<void> {
   }
 }
 
-/** 開啟或收合新增帳戶表單 */
 function openAddAccountForm() {
   accountFeedback.value = null;
   editingAccountId.value = null;
@@ -366,7 +326,6 @@ function openAddAccountForm() {
   isAddFormOpen.value = true;
 }
 
-/** 送出新增投資帳戶 */
 async function handleCreateAccount() {
   accountFeedback.value = null;
   const trimmedName = newAccountForm.value.name.trim();
@@ -404,7 +363,6 @@ async function handleCreateAccount() {
   await loadInvestmentOverview();
 }
 
-/** 進入編輯帳戶模式 */
 function startEditAccount(acc: InvestmentAccount) {
   if (acc.id === undefined) return;
   accountFeedback.value = null;
@@ -418,7 +376,6 @@ function startEditAccount(acc: InvestmentAccount) {
   };
 }
 
-/** 取消編輯帳戶 */
 function cancelEditAccount() {
   editingAccountId.value = null;
 }
@@ -488,7 +445,6 @@ async function handleSaveEditAccount() {
   await loadInvestmentOverview();
 }
 
-/** 嘗試刪除投資帳戶（先執行 ACCOUNT_IN_USE 保護檢核） */
 async function handleDeleteAccount(acc: InvestmentAccount) {
   if (acc.id === undefined) return;
   accountFeedback.value = null;
@@ -517,12 +473,10 @@ async function handleDeleteAccount(acc: InvestmentAccount) {
   await loadInvestmentOverview();
 }
 
-/** 匯入精靈完成寫入後刷新資料 */
 async function handleWizardImported() {
   await loadInvestmentOverview();
 }
 
-/** 匯出獨立投資備份 JSON */
 async function handleExportInvestmentBackup() {
   backupFeedback.value = null;
   try {
@@ -586,7 +540,6 @@ async function handleSelectBackupFile(event: Event) {
   }
 }
 
-/** 取消合併預覽對話框 */
 function handleCancelBackupPreview() {
   if (isBackupImporting.value) return;
   backupPreviewData.value = null;
@@ -594,7 +547,6 @@ function handleCancelBackupPreview() {
   pendingBackupFileName.value = '';
 }
 
-/** 確認執行合併還原寫入 */
 async function handleConfirmBackupImport() {
   if (isBackupImporting.value || !pendingBackupJson.value) return;
   isBackupImporting.value = true;
@@ -629,7 +581,6 @@ async function handleConfirmBackupImport() {
   }
 }
 
-/** 匯出所有投資交易明細 CSV */
 async function handleExportEventsCsv() {
   const [loadedAccounts, loadedEvents] = await Promise.all([
     getInvestmentAccounts(investmentDb),
@@ -643,7 +594,6 @@ async function handleExportEventsCsv() {
   );
 }
 
-/** 匯出已實現損益 CSV */
 async function handleExportRealizedPnlCsv() {
   const [loadedAccounts, loadedEvents] = await Promise.all([
     getInvestmentAccounts(investmentDb),
@@ -658,7 +608,6 @@ async function handleExportRealizedPnlCsv() {
   );
 }
 
-/** 清除本機行情與匯率快取（保留所有帳戶與交易事件） */
 async function handleClearMarketCache() {
   cacheFeedback.value = '';
   const tables = [
@@ -678,18 +627,15 @@ async function handleClearMarketCache() {
   await loadInvestmentOverview();
 }
 
-/** 啟動清空投資資料第一步確認 */
 function openClearConfirmStep1() {
   dangerFeedback.value = '';
   clearConfirmStep.value = 'step1';
 }
 
-/** 進入清空投資資料第二步最終確認 */
 function proceedClearConfirmStep2() {
   clearConfirmStep.value = 'step2';
 }
 
-/** 取消清空投資資料確認流程 */
 function cancelClearConfirm() {
   if (isClearingData.value) return;
   clearConfirmStep.value = 'idle';
@@ -711,7 +657,6 @@ async function executeClearAllInvestmentData() {
   }
 }
 
-/** 同步原生 <dialog> 開關狀態（相容無 showModal 之測試環境） */
 function syncDialogElement(el: HTMLDialogElement | null, shouldOpen: boolean) {
   if (!el) return;
   if (shouldOpen) {

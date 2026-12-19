@@ -1,28 +1,14 @@
 <script setup lang="ts">
-/**
- * @file BackupImportModal.vue
- * @description 備份 JSON 合併匯入預覽確認視窗元件
- *
- * 核心職責：
- * 1. 於真正寫入 IndexedDB 前，完整列出合併模式下實際會加入的各類筆數、交易明細摘要與設定項目名稱。
- * 2. 明確呈現已存在而自動略過的重複筆數，確保使用者充分掌握變更範圍後再確認寫入。
- * 3. 使用原生 <dialog> 實作無障礙彈窗並相容測試環境（無 showModal 時退回 open 屬性）。
- */
 
 import { ref, computed, watch, onMounted } from 'vue';
 import type { BackupImportPreviewData, ExpenseRecord } from '@/types';
 
 const props = withDefaults(
   defineProps<{
-    /** 是否開啟預覽確認視窗 */
     isOpen: boolean;
-    /** 選取的備份檔案名稱 */
     fileName?: string;
-    /** 備份合併差異預覽資料 */
     preview: BackupImportPreviewData | null;
-    /** 是否正在寫入資料庫中 */
     isImporting?: boolean;
-    /** 確認寫入階段發生的錯誤訊息 */
     errorMessage?: string;
   }>(),
   {
@@ -37,10 +23,8 @@ const emit = defineEmits<{
   (e: 'cancel'): void;
 }>();
 
-/** 原生 <dialog> 元素參照 */
 const dialogRef = ref<HTMLDialogElement | null>(null);
 
-/** 格式化後的備份匯出時間 */
 const formattedExportedAt = computed(() => {
   const raw = props.preview?.exportedAt;
   if (!raw) return '';
@@ -56,7 +40,6 @@ const formattedExportedAt = computed(() => {
   });
 });
 
-/** 各資料表筆數統計摘要清單 */
 const summaryRows = computed(() => {
   const p = props.preview;
   if (!p) return [];
@@ -87,7 +70,6 @@ const summaryRows = computed(() => {
   ];
 });
 
-/** 是否包含至少一項設定表新增內容 */
 const hasNewSettings = computed(() => {
   const p = props.preview;
   if (!p) return false;
@@ -100,17 +82,11 @@ const hasNewSettings = computed(() => {
   );
 });
 
-/**
- * 格式化新台幣金額顯示
- */
 function formatCurrency(amount: number): string {
   const safe = typeof amount === 'number' && !Number.isNaN(amount) ? amount : 0;
   return `NT$ ${safe.toLocaleString('zh-TW')}`;
 }
 
-/**
- * 組合支出明細之簡要品項說明文字
- */
 function summarizeExpenseItems(expense: Omit<ExpenseRecord, 'id'>): string {
   const items = Array.isArray(expense.items) ? expense.items : [];
   if (items.length === 0) return '';
@@ -118,9 +94,6 @@ function summarizeExpenseItems(expense: Omit<ExpenseRecord, 'id'>): string {
   return items.length === 1 ? firstName : `${firstName} 等 ${items.length} 項`;
 }
 
-/**
- * 開啟原生 <dialog> 視窗（相容無 showModal 之測試環境）
- */
 function openNativeDialog() {
   const el = dialogRef.value;
   if (!el) return;
@@ -134,9 +107,6 @@ function openNativeDialog() {
   }
 }
 
-/**
- * 關閉原生 <dialog> 視窗並通知父元件取消
- */
 function closeNativeDialog() {
   const el = dialogRef.value;
   if (!el) {
@@ -155,17 +125,11 @@ function closeNativeDialog() {
   emit('cancel');
 }
 
-/**
- * 處理使用者點擊關閉或取消按鈕
- */
 function handleRequestCancel() {
   if (props.isImporting) return;
   closeNativeDialog();
 }
 
-/**
- * 監聽原生 dialog close 事件並同步通知父元件
- */
 function handleDialogClose() {
   const el = dialogRef.value;
   if (el) {
@@ -185,9 +149,6 @@ function handleDialogCancel(event: Event) {
   }
 }
 
-/**
- * 觸發確認匯入
- */
 function handleConfirm() {
   if (props.isImporting || !props.preview || props.preview.totalToAdd === 0) return;
   emit('confirm');

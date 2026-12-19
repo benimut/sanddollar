@@ -1,14 +1,4 @@
 <script setup lang="ts">
-/**
- * @file InvestmentImportWizardModal.vue
- * @description 投資模組券商／標準 CSV 3 步驟匯入精靈原生 <dialog> 視窗元件
- *
- * 核心職責：
- * 1. 步驟一：選取內建唯讀註冊表之匯入格式（不開放自訂外掛腳本）並支援下載標準 CSV 範本。
- * 2. 步驟二：選取目標匯入投資帳戶。
- * 3. 步驟三：上傳 CSV 檔案自動偵測 UTF-8 / Big5 編碼、檢視欄位與全時間序帳務防呆（紅燈阻擋寫入）、
- *    切換強匯疑似重複列，並以單一交易原子寫入資料庫。
- */
 
 import { computed, onMounted, ref, watch } from 'vue';
 import {
@@ -55,11 +45,8 @@ import {
 
 const props = withDefaults(
   defineProps<{
-    /** 是否開啟匯入精靈彈窗 */
     isOpen: boolean;
-    /** 選填之外部傳入帳戶清單（未傳入時自動從 investmentDb 載入） */
     accounts?: InvestmentAccount[];
-    /** 預設選取之目標帳戶 ID */
     defaultAccountId?: number;
   }>(),
   {
@@ -73,54 +60,33 @@ const emit = defineEmits<{
   (e: 'imported', payload: { importedCount: number; accountId: number }): void;
 }>();
 
-/** 原生 <dialog> 元素參照 */
 const dialogRef = ref<HTMLDialogElement | null>(null);
-/** 檔案上傳 <input type="file"> 元素參照（供寫入成功或關閉時強制清空） */
 const fileInputRef = ref<HTMLInputElement | null>(null);
-/** 目前精靈步驟（1: 格式、2: 帳戶、3: 上傳預覽） */
 const currentStep = ref<1 | 2 | 3>(1);
 /** 唯讀內建匯入格式清單 */
 const plugins = getBrokerImportPlugins();
-/** 已選取之外掛 ID */
 const selectedPluginId = ref<string>(plugins[0]?.id ?? 'sand_dollar_csv');
-/** 可用投資帳戶清單 */
 const availableAccounts = ref<InvestmentAccount[]>([]);
-/** 已選取之目標投資帳戶 ID */
 const selectedAccountId = ref<number | undefined>(undefined);
-/** 原始上傳檔案名稱 */
 const selectedFileName = ref('');
-/** 原始檔案位元組（用於切換強制匯入重複列時重算預覽） */
 const rawFileBytes = ref<ArrayBuffer | null>(null);
-/** 強制納入寫入之重複列索引集合 */
 const forceDuplicateIndices = ref<number[]>([]);
-/** 預覽檢核結果 */
 const previewResult = ref<BrokerImportPreviewResult | null>(null);
-/** 讀取或寫入中狀態 */
 const isProcessing = ref(false);
-/** 原子寫入完成摘要 */
 const commitSummary = ref<{ importedCount: number; accountName: string } | null>(null);
-/** 操作錯誤訊息 */
 const actionError = ref('');
 
-/** 預覽清單篩選模式：全部或僅錯誤與重複 */
 const previewFilterMode = ref<'all' | 'issues'>('all');
 
-/** 國泰台股名冊／本機字典股名基礎查表（未含手動覆寫） */
 const baseSymbolLookupMap = ref<Map<string, SymbolResolutionEntry>>(new Map());
-/** 依標的代號儲存之資產類型與市場別中繼資料（供去識別化分割查詢使用） */
 const symbolMetaByCode = ref<
   Map<string, { assetType?: InvestmentAssetType; market?: 'TWSE' | 'TPEx'; assetName?: string }>
 >(new Map());
-/** 台股名冊離線或連線提醒（非阻斷） */
 const symbolDirectoryNotice = ref('');
-/** 是否已於目前開啟期間載入過三層股名來源 */
 const hasLoadedSymbolDirectory = ref(false);
-/** 使用者手動補填覆寫（key 為 normalizedName，優先序最高） */
 const manualSymbolOverrides = ref<Record<string, SymbolResolutionEntry>>({});
-/** 未對應標的補填面板輸入草稿（key 為 normalizedName） */
 const manualDraftInputs = ref<Record<string, { symbol: string; assetType: InvestmentAssetType }>>({});
 
-/** 歷史股票分割建議項目結構 */
 interface SplitSuggestionItem {
   key: string;
   symbol: string;
@@ -133,27 +99,21 @@ interface SplitSuggestionItem {
   nearExistingWarning?: string;
 }
 
-/** 歷史股票分割建議清單 */
 const splitSuggestions = ref<SplitSuggestionItem[]>([]);
-/** 分割查詢非阻斷提醒訊息 */
 const splitLookupMessage = ref('');
 /** 前次已完成查詢的去重標的簽章（避免重複查詢覆蓋使用者微調） */
 const lastSplitLookupKey = ref('');
 
-/** 日常帳本選項清單（供預覽列逐筆設定與即時新增） */
 const dailyExpenseCategories = ref<string[]>([]);
 const dailyIncomeCategories = ref<string[]>([]);
 const dailyPaymentMethods = ref<string[]>([]);
 const dailyIncomeSources = ref<string[]>([]);
 
-/** 逐筆日常同步覆寫設定（key 為 rowIndex） */
 const rowDailySyncOverrides = ref<Record<number, Partial<ImportRowDailySyncMeta>>>({});
-/** 停用同步至日常帳本之資料列 rowIndex 清單（不同步至日常） */
 const disabledDailySyncRowIndices = ref<number[]>([]);
 /** 保留曾具日常同步設定之列原始／最新中繼資料，避免取消勾選後遺失該列卡片 */
 const syncableRowSnapshots = ref<Record<number, ImportRowDailySyncMeta>>({});
 
-/** 逐筆內嵌新增日常選項狀態（key 為 rowIndex） */
 const rowAddFieldState = ref<
   Record<
     number,
@@ -164,12 +124,9 @@ const rowAddFieldState = ref<
 /** 步驟三 Cloudflare Access 授權狀態（僅於國泰 CSV 步驟三顯示提示） */
 const accessAuthState = ref<'unknown' | 'checking' | 'authenticated' | 'required'>('unknown');
 
-/** 預覽請求序號，確保快速變更設定時不會以舊預覽結果覆蓋新狀態 */
 let previewRequestSeq = 0;
-/** 歷史分割查詢遞增序號，防止非同步競態覆蓋 */
 let splitLookupSeq = 0;
 
-/** 匯入精靈基礎事件類型繁體中文顯示對照（保留「買進」「現金股利」既有呈現） */
 const EVENT_TYPE_LABELS: Partial<Record<InvestmentEventType, string>> = {
   deposit: '入金',
   withdraw: '出金',
@@ -181,15 +138,12 @@ const EVENT_TYPE_LABELS: Partial<Record<InvestmentEventType, string>> = {
   sell: '賣出',
 };
 
-/** 當前選中之外掛 */
 const selectedPlugin = computed(() => getBrokerImportPluginById(selectedPluginId.value));
 
-/** 是否為國泰證券台股 CSV 外掛 */
 const isCathayPluginSelected = computed(
   () => selectedPluginId.value === CATHAY_SEC_TW_CSV_PLUGIN_ID,
 );
 
-/** 依篩選模式過濾後之預覽交易列 */
 const filteredPreviewRows = computed(() => {
   const rows = previewResult.value?.rows ?? [];
   if (previewFilterMode.value === 'issues') {
@@ -198,7 +152,6 @@ const filteredPreviewRows = computed(() => {
   return rows;
 });
 
-/** 獨立日常同步面板應顯示之交易列清單（包含已取消勾選但可重新勾回的列） */
 const dailySyncPanelRows = computed(() => {
   const rows = previewResult.value?.rows ?? [];
   const disabledSet = new Set(disabledDailySyncRowIndices.value);
@@ -218,14 +171,12 @@ const dailySyncPanelRows = computed(() => {
     );
 });
 
-/** 是否允許執行原子寫入 */
 const canCommit = computed(() => {
   if (isProcessing.value || commitSummary.value !== null) return false;
   if (!previewResult.value) return false;
   return previewResult.value.valid && previewResult.value.eventsToCommit.length > 0;
 });
 
-/** 載入日常帳本之分類、支付方式與收入來源選項 */
 async function loadDailySyncOptions() {
   const [expenseCats, incomeCats, methods, sources] = await Promise.all([
     getCategories('expense'),
@@ -239,7 +190,6 @@ async function loadDailySyncOptions() {
   dailyIncomeSources.value = sortStringsNaturally(sources.map((s) => s.name));
 }
 
-/** 載入可用投資帳戶清單 */
 async function loadAccounts() {
   if (props.accounts && props.accounts.length > 0) {
     availableAccounts.value = [...props.accounts];
@@ -260,7 +210,6 @@ async function loadAccounts() {
   }
 }
 
-/** 清除敏感檔案位元組、預覽明細、分割建議與手動對應暫存 */
 function clearSensitiveImportState() {
   rawFileBytes.value = null;
   selectedFileName.value = '';
@@ -292,7 +241,6 @@ function clearSensitiveImportState() {
   splitLookupSeq += 1;
 }
 
-/** 重置精靈狀態（重新開啟時呼叫） */
 function resetWizardState() {
   currentStep.value = 1;
   selectedPluginId.value = plugins[0]?.id ?? 'sand_dollar_csv';
@@ -306,12 +254,6 @@ function resetWizardState() {
   isProcessing.value = false;
 }
 
-/**
- * 平行載入三層股名對應來源：
- * 1. Worker 台股名稱對照表
- * 2. 本機 symbols、trackedAssets、events
- * （手動補填覆寫於查表時以最高優先序套用）
- */
 async function loadSymbolDirectorySources(force = false) {
   if (!isCathayPluginSelected.value) return;
   if (hasLoadedSymbolDirectory.value && !force) return;
@@ -371,7 +313,6 @@ async function loadSymbolDirectorySources(force = false) {
       }
     };
 
-    // 1. Worker 名冊（最低優先序）
     if (dirRes.ok) {
       accessAuthState.value = 'authenticated';
       hasLoadedSymbolDirectory.value = true;
@@ -386,7 +327,6 @@ async function loadSymbolDirectorySources(force = false) {
         dirRes.message || '目前無法取得遠端代號-名稱對照表，可於下方手動補填股票代號。';
     }
 
-    // 2. 本機資料層（歷史事件 -> 追蹤快取 -> 本機字典，依序覆蓋）
     for (const ev of localEvents) {
       registerLookupSource(ev.symbol, ev.assetName, ev.assetType);
     }
@@ -405,7 +345,6 @@ async function loadSymbolDirectorySources(force = false) {
   }
 }
 
-/** 合併三層股名對應來源（手動補填 > 本機資料 > Worker 名冊） */
 function buildEffectiveSymbolByNameMap(): Map<string, SymbolResolutionEntry> {
   const merged = new Map<string, SymbolResolutionEntry>(baseSymbolLookupMap.value);
   for (const [normKey, entry] of Object.entries(manualSymbolOverrides.value)) {
@@ -414,7 +353,6 @@ function buildEffectiveSymbolByNameMap(): Map<string, SymbolResolutionEntry> {
   return merged;
 }
 
-/** 組裝應隨本次匯入寫入／補齊本機字典的項目清單 */
 function buildManualSymbolsToUpsert(): Array<{ symbol: string; assetName?: string }> {
   return Object.values(manualSymbolOverrides.value)
     .filter((entry) => Boolean(entry.symbol?.trim()))
@@ -424,7 +362,6 @@ function buildManualSymbolsToUpsert(): Array<{ symbol: string; assetName?: strin
     }));
 }
 
-/** 計算兩個 YYYY-MM-DD 日期之間的天數絕對差 */
 function calcDateDiffDays(dateA: string, dateB: string): number {
   const msA = Date.parse(`${dateA.trim()}T00:00:00Z`);
   const msB = Date.parse(`${dateB.trim()}T00:00:00Z`);
@@ -483,7 +420,6 @@ function buildExtraEventsFromSplitSuggestions(
   return extras;
 }
 
-/** 同步未對應股名輸入草稿狀態 */
 function syncUnresolvedDraftInputs(unresolved: UnresolvedSymbolItem[] | undefined) {
   if (!unresolved || unresolved.length === 0) return;
   const nextDrafts = { ...manualDraftInputs.value };
@@ -530,7 +466,6 @@ function handleStartAccessAuth() {
   window.location.assign(`/api/auth?returnTo=${encodeURIComponent(returnTo)}`);
 }
 
-/** 重新載入遠端台股名冊並重算預覽 */
 async function handleRetrySymbolDirectory() {
   await loadSymbolDirectorySources(true);
   if (rawFileBytes.value) {
@@ -539,14 +474,12 @@ async function handleRetrySymbolDirectory() {
   }
 }
 
-/** 切換外掛格式時於背景預載股名來源 */
 function handlePluginSelectionChange() {
   if (isCathayPluginSelected.value) {
     void loadSymbolDirectorySources();
   }
 }
 
-/** 前往下一步 */
 function goToNextStep() {
   if (currentStep.value === 1) {
     currentStep.value = 2;
@@ -559,7 +492,6 @@ function goToNextStep() {
   }
 }
 
-/** 返回上一步 */
 function goToPrevStep() {
   if (currentStep.value === 3) {
     currentStep.value = 2;
@@ -587,7 +519,6 @@ async function lookupSplitsIfEligible(
   const assetInputsBySymbol = new Map<string, SplitLookupAssetInput>();
   const assetNameBySymbol = new Map<string, string>();
 
-  // 1. 收集本機既有買進事件最早買入日期
   for (const ev of latestEvents) {
     if (ev.accountId !== accId || ev.type !== 'buy' || !ev.symbol) continue;
     const upperSym = ev.symbol.trim().toUpperCase();
@@ -600,7 +531,6 @@ async function lookupSplitsIfEligible(
     }
   }
 
-  // 2. 收集本次 CSV 解析出之去重標的與買進最早日期
   for (const row of result.rows) {
     const ev = row.event;
     if (!ev || !ev.symbol) continue;
@@ -622,7 +552,6 @@ async function lookupSplitsIfEligible(
       const dirMeta = symbolMetaByCode.value.get(upperSym);
       const assetType = ev.assetType ?? dirMeta?.assetType;
       const market = dirMeta?.market;
-      // 嚴格僅建立白名單欄位 { symbol, assetType?, market? }，絕不傳送任何日期或股數
       const lookupAsset: SplitLookupAssetInput = {
         symbol: rawSym,
         ...(assetType ? { assetType } : {}),
@@ -632,7 +561,6 @@ async function lookupSplitsIfEligible(
     }
   }
 
-  // 僅針對有本次買入或本機已持有買入紀錄之標的進行查詢
   const eligibleAssets = Array.from(assetInputsBySymbol.entries())
     .filter(([upperSym]) => firstBuyBySymbol.has(upperSym))
     .map(([, item]) => item);
@@ -641,7 +569,6 @@ async function lookupSplitsIfEligible(
     return false;
   }
 
-  // 僅於本機簽章納入首次買入日期（絕不傳送至 API），以確保後續補填更早買進日時可重算篩選
   const signature = eligibleAssets
     .map((a) => {
       const upperSym = a.symbol.toUpperCase();
@@ -680,7 +607,6 @@ async function lookupSplitsIfEligible(
   }
 
   if (splitRes.errors.length > 0) {
-    // 部分標的查詢失敗時不鎖死重試，並顯示友善非阻斷提醒
     lastSplitLookupKey.value = '';
     const failedSymbols = splitRes.errors.map((e) => e.symbol).filter(Boolean).join('、');
     splitLookupMessage.value = failedSymbols
@@ -738,7 +664,6 @@ async function lookupSplitsIfEligible(
   return suggestions.some((item) => item.selected);
 }
 
-/** 執行或重新執行預覽管線 */
 async function runPreview(options: { skipSplitLookup?: boolean } = {}) {
   if (!rawFileBytes.value || selectedAccountId.value === undefined) return;
   const seq = ++previewRequestSeq;
@@ -793,7 +718,6 @@ async function runPreview(options: { skipSplitLookup?: boolean } = {}) {
       await loadDailySyncOptions();
     }
 
-    // 所有未對應標的補齊後，自動查詢市場分割建議並在有預設勾選項目時重算一次預覽
     if (!options.skipSplitLookup && isCathayPluginSelected.value) {
       const hasSelectedNewSplits = await lookupSplitsIfEligible(result, latestEvents);
       if (seq === previewRequestSeq && hasSelectedNewSplits) {
@@ -829,7 +753,6 @@ async function runPreview(options: { skipSplitLookup?: boolean } = {}) {
   }
 }
 
-/** 套用使用者手動補填之未對應股票代號並重算預覽 */
 async function applyManualSymbolOverride(item: UnresolvedSymbolItem) {
   const draft = manualDraftInputs.value[item.normalizedName];
   const cleanSym = (draft?.symbol ?? '').trim().toUpperCase();
@@ -847,7 +770,6 @@ async function applyManualSymbolOverride(item: UnresolvedSymbolItem) {
   await runPreview();
 }
 
-/** 切換分割建議勾選狀態並立即重算預覽 */
 async function handleSplitToggle(key: string, event: Event) {
   const checked = (event.target as HTMLInputElement).checked;
   splitSuggestions.value = splitSuggestions.value.map((item) =>
@@ -856,7 +778,6 @@ async function handleSplitToggle(key: string, event: Event) {
   await runPreview({ skipSplitLookup: true });
 }
 
-/** 調整分割建議分子或分母數值並立即重算預覽 */
 async function handleSplitRatioChange(
   key: string,
   field: 'ratioNumerator' | 'ratioDenominator',
@@ -873,7 +794,6 @@ async function handleSplitRatioChange(
   await runPreview({ skipSplitLookup: true });
 }
 
-/** 切換單列是否同步至日常帳本並重算預覽 */
 async function toggleRowDailySync(rowIndex: number, event: Event) {
   const checked = (event.target as HTMLInputElement).checked;
   if (checked) {
@@ -887,14 +807,12 @@ async function toggleRowDailySync(rowIndex: number, event: Event) {
   await runPreview({ skipSplitLookup: true });
 }
 
-/** 全選所有具日常同步設定之交易列 */
 async function selectAllDailySyncRows() {
   if (disabledDailySyncRowIndices.value.length === 0) return;
   disabledDailySyncRowIndices.value = [];
   await runPreview({ skipSplitLookup: true });
 }
 
-/** 全不選（全部不同步至日常帳本） */
 async function deselectAllDailySyncRows() {
   const allIndices = dailySyncPanelRows.value.map((item) => item.row.rowIndex);
   if (allIndices.length === 0) return;
@@ -903,7 +821,6 @@ async function deselectAllDailySyncRows() {
   await runPreview({ skipSplitLookup: true });
 }
 
-/** 設定單列日常同步欄位覆寫並重算預覽 */
 async function updateRowDailySyncField(
   rowIndex: number,
   patch: Partial<ImportRowDailySyncMeta>,
@@ -919,7 +836,6 @@ async function updateRowDailySyncField(
   await runPreview({ skipSplitLookup: true });
 }
 
-/** 展開或關閉單列內嵌新增日常選項輸入框 */
 function setRowAddFieldMode(
   rowIndex: number,
   mode: 'category' | 'payment' | 'source' | null,
@@ -940,7 +856,6 @@ function setRowAddFieldMode(
   };
 }
 
-/** 更新單列內嵌新增輸入框文字 */
 function updateRowAddInput(rowIndex: number, value: string) {
   const curr = rowAddFieldState.value[rowIndex];
   if (!curr) return;
@@ -954,7 +869,6 @@ function updateRowAddInput(rowIndex: number, value: string) {
   };
 }
 
-/** 單列選擇日常分類（選取 __add_new__ 時展開內嵌新增區） */
 async function handleRowDailyCategoryChange(rowIndex: number, event: Event) {
   const value = (event.target as HTMLSelectElement).value;
   if (value === '__add_new__') {
@@ -965,7 +879,6 @@ async function handleRowDailyCategoryChange(rowIndex: number, event: Event) {
   await updateRowDailySyncField(rowIndex, { category: value });
 }
 
-/** 單列選擇支付方式（選取 __add_new__ 時展開內嵌新增區） */
 async function handleRowDailyPaymentChange(rowIndex: number, event: Event) {
   const value = (event.target as HTMLSelectElement).value;
   if (value === '__add_new__') {
@@ -976,7 +889,6 @@ async function handleRowDailyPaymentChange(rowIndex: number, event: Event) {
   await updateRowDailySyncField(rowIndex, { paymentMethod: value });
 }
 
-/** 單列選擇收入來源（選取 __add_new__ 時展開內嵌新增區） */
 async function handleRowDailySourceChange(rowIndex: number, event: Event) {
   const value = (event.target as HTMLSelectElement).value;
   if (value === '__add_new__') {
@@ -987,13 +899,11 @@ async function handleRowDailySourceChange(rowIndex: number, event: Event) {
   await updateRowDailySyncField(rowIndex, { incomeSource: value });
 }
 
-/** 單列變更消費店家名稱並即時更新覆寫與重算預覽 */
 async function handleRowDailyMerchantChange(rowIndex: number, event: Event) {
   const value = (event.target as HTMLInputElement).value;
   await updateRowDailySyncField(rowIndex, { merchant: value });
 }
 
-/** 確認新增單列之自訂分類／支付方式／收入來源至日常帳本並套用 */
 async function handleConfirmRowAddDailyItem(
   rowIndex: number,
   targetDailyType: 'expense' | 'income',
@@ -1067,7 +977,6 @@ async function handleConfirmRowAddDailyItem(
   }
 }
 
-/** 處理 CSV 檔案上傳 */
 async function handleFileSelected(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
@@ -1114,7 +1023,6 @@ async function handleFileSelected(event: Event) {
   }
 }
 
-/** 切換單筆疑似重複列是否強制納入本次匯入 */
 async function toggleForceDuplicate(rowIndex: number) {
   const exists = forceDuplicateIndices.value.includes(rowIndex);
   if (exists) {
@@ -1125,7 +1033,6 @@ async function toggleForceDuplicate(rowIndex: number) {
   await runPreview({ skipSplitLookup: true });
 }
 
-/** 執行原子寫入資料庫 */
 async function handleCommitImport() {
   if (!canCommit.value || !previewResult.value || selectedAccountId.value === undefined) return;
 
@@ -1153,7 +1060,6 @@ async function handleCommitImport() {
       accountName,
     };
 
-    // 寫入完成後立即清理敏感上傳位元組、檔案輸入值與預覽明細暫存
     clearSensitiveImportState();
 
     emit('imported', {
@@ -1167,7 +1073,6 @@ async function handleCommitImport() {
   }
 }
 
-/** 開啟原生 <dialog>（無 showModal 時退回 open 屬性以相容測試環境） */
 function openNativeDialog() {
   const el = dialogRef.value;
   if (!el) return;
@@ -1180,7 +1085,6 @@ function openNativeDialog() {
   }
 }
 
-/** 關閉原生 <dialog> 並通知父元件 */
 function closeNativeDialog() {
   clearSensitiveImportState();
   const el = dialogRef.value;

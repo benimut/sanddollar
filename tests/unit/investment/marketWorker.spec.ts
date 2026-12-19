@@ -1,23 +1,3 @@
-/**
- * @file marketWorker.spec.ts
- * @description Cloudflare Worker（D1 + KV + Edge Cache）市場行情與排程行為驗證測試套件
- *
- * 覆蓋驗證範圍：
- * 1. 環境檢查：未綁定 MARKET_DB 時 D1 依賴端點回 503；免 D1 端點（symbols / tw-symbols / intraday / splits）正常運作。
- * 2. D1 LRU 500 與 0050 Pinned 機制：
- *    - 預設 51 檔（0050 + 50 檔成分股）皆為 is_pinned = true 永不淘汰。
- *    - 超過 500 檔活躍標的時，最久未查詢之非 pinned 標的軟淘汰（is_active = false, evicted_by_lru = true），
- *      且完整保留歷史收盤價。
- *    - 被 LRU 軟淘汰者再度被查詢時自動復活；手動 PATCH 停用者（evicted_by_lru = false）不會自動復活。
- *    - POST /api/market/history 查詢會刷新目標標的 last_accessed_at。
- * 3. Cloudflare KV 代號-名稱對照表（GET /api/market/symbols & 自動累積回寫）。
- * 4. 開盤按需 1D 分時報價（GET /api/market/intraday：Edge Cache 60 秒節流、0 D1 / 0 KV 讀寫、參數驗證）。
- * 5. 局部備份同步（GET /api/market/backup 支援 symbols、currencies、latestOnly=1 與增量過濾）。
- * 6. 3 組 Cron 排程（0 7 * * 1-5 台股＋週一 0050 同步、30 22 * * 1-5 美股/基金上限 35 檔、
- *    0 18 * * * 每日 FIFO 5 檔 2020 歷史回補與連敗退排/標記 failed）。
- * 7. 資安與白名單防禦：輸入格式校驗零觸碰 DB、32KB/16KB 上限、去識別化 asset_name、
- *    D1 異常訊息遮蔽、User-Agent 去指紋化，以及 GET /api/market/tw-symbols & POST /api/market/splits。
- */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
@@ -49,7 +29,6 @@ interface ExternalCallRecord {
   headers: Record<string, string>;
 }
 
-/** 建立可模擬全部上游市場 API 的測試用 fetch */
 function createExternalMockFetch(options?: {
   failingHistoricalSymbols?: Set<string>;
   custom0050Constituents?: Array<{ code: string; name: string }>;
@@ -73,7 +52,6 @@ function createExternalMockFetch(options?: {
     }
     externalCalls.push({ url: urlStr, headers });
 
-    // 1. 元大 0050 成分股清單
     if (urlStr.includes('yuantaetfs.com/api/StkWeights')) {
       if (options?.empty0050) {
         return new Response(JSON.stringify([]), { status: 200 });
@@ -145,7 +123,6 @@ function createExternalMockFetch(options?: {
       );
     }
 
-    // 5. 台灣基金淨值（cnyes）
     if (urlStr.includes('fund.api.cnyes.com/fund/api/v1/funds/search')) {
       const parsed = new URL(urlStr);
       const q = (parsed.searchParams.get('q') ?? '').toUpperCase();
@@ -184,7 +161,6 @@ function createExternalMockFetch(options?: {
         });
       }
 
-      // 分割事件
       if (events === 'split') {
         return new Response(
           JSON.stringify({
@@ -206,7 +182,6 @@ function createExternalMockFetch(options?: {
                         denominator: 5,
                         splitRatio: '1:5',
                       },
-                      // 無效 1:1 與 <= 0 事件應過濾
                       '1704067200': { date: 1704067200, numerator: 1, denominator: 1 },
                       '1706745600': { date: 1706745600, numerator: 0, denominator: 2 },
                     },
@@ -219,7 +194,6 @@ function createExternalMockFetch(options?: {
         );
       }
 
-      // 盤中 1D 分時
       if (range === '1d' && (interval === '1m' || interval === '5m')) {
         const isTwAsset = rawChartSym.includes('.TW') || baseSym === '^TWII';
         return new Response(
@@ -259,7 +233,6 @@ function createExternalMockFetch(options?: {
         );
       }
 
-      // 外幣歷史或即時匯率 (USDTWD=X)
       if (rawChartSym === 'USDTWD=X') {
         if (parsed.searchParams.has('period1')) {
           return new Response(
@@ -268,7 +241,6 @@ function createExternalMockFetch(options?: {
                 result: [
                   {
                     meta: { symbol: 'USDTWD=X', currency: 'TWD' },
-                    // 2020-01-02 與 2026-11-30 附近時間戳
                     timestamp: [1577923200, 1764460800],
                     indicators: { quote: [{ close: [30.1, 32.45] }] },
                   },
@@ -297,7 +269,6 @@ function createExternalMockFetch(options?: {
         );
       }
 
-      // 歷史日收盤 (2020 至今)
       if (parsed.searchParams.has('period1')) {
         return new Response(
           JSON.stringify({
@@ -308,7 +279,6 @@ function createExternalMockFetch(options?: {
                     symbol: rawChartSym,
                     currency: rawChartSym.includes('.TW') ? 'TWD' : 'USD',
                   },
-                  // 2020-01-02 (1577923200) 與 2026-12-01 交易點
                   timestamp: [1577923200, 1796083200],
                   indicators: { quote: [{ close: [100, 220] }] },
                 },
@@ -319,7 +289,6 @@ function createExternalMockFetch(options?: {
         );
       }
 
-      // 一般美股/新股即時報價
       const nameTable: Record<string, string> = {
         AAPL: 'Apple Inc.',
         VOO: 'Vanguard S&P 500 ETF',
@@ -346,7 +315,6 @@ function createExternalMockFetch(options?: {
       );
     }
 
-    // 7. ExchangeRate-API
     if (urlStr.includes('open.er-api.com/v6/latest/')) {
       return new Response(
         JSON.stringify({
@@ -413,7 +381,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
         expect(res.status).toBe(503);
       }
 
-      // 免 D1 端點：/api/market/symbols（未綁定 KV 仍能退回上游）、/api/market/tw-symbols、/api/market/intraday、/api/market/splits
       const symRes = await handleMarketRequest(
         new Request('https://example.com/api/market/symbols', { method: 'GET' }),
         emptyEnv,
@@ -441,12 +408,10 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
     });
 
     it('活躍標的超過 500 檔上限時，應軟淘汰最久未存取的非 pinned 標的並完整保留歷史收盤價，且 pinned 永不淘汰', async () => {
-      const db = trackDb({ seed0050: true }); // 51 檔 pinned (0050 + 50 成分股)
+      const db = trackDb({ seed0050: true });
       const store = createD1MarketStore(db);
       const { fetcher } = createExternalMockFetch();
 
-      // 再寫入 449 檔非 pinned 活躍標的，使總活躍數恰好達到 500 檔上限
-      // 其中 S0001 的 last_accessed_at 最舊（2025-01-01），應成為第一順位淘汰對象
       const extraStmts = Array.from({ length: 449 }, (_, idx) => {
         const code = `S${String(idx + 1).padStart(4, '0')}`;
         const dayOffset = idx % 28;
@@ -463,7 +428,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       });
       await db.batch(extraStmts);
 
-      // 為即將被淘汰的 S0001 預植一筆歷史收盤價，驗證淘汰不刪價
       await store.upsertDailyPrices([
         {
           symbol: 'S0001',
@@ -482,7 +446,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
 
       expect((await store.getTrackedAssets({ isActive: true })).length).toBe(DEFAULT_LRU_MAX_ACTIVE);
 
-      // 透過 POST /api/market/quotes 新增第 501 檔標的 NEWUS
       const res = await handleMarketRequest(
         new Request('https://example.com/api/market/quotes', {
           method: 'POST',
@@ -512,7 +475,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       expect(pinned0050?.is_pinned).toBe(true);
       expect(newUs?.is_active).toBe(true);
 
-      // S0001 歷史收盤價完整保留
       const preservedPrices = await store.getDailyPrices({
         symbols: ['S0001'],
         startDate: '2020-01-01',
@@ -550,7 +512,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       const { fetcher } = createExternalMockFetch();
       const env: MarketEnv = { MARKET_DB: db };
 
-      // 先透過 quotes 建立 AAPL 追蹤並抓價
       await handleMarketRequest(
         new Request('https://example.com/api/market/quotes', {
           method: 'POST',
@@ -565,7 +526,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
         { fetcher, today: '2026-12-01', nowIso: '2026-12-01T01:00:00.000Z' },
       );
 
-      // 舊版 PWA 若呼叫 PATCH /api/market/tracked/:symbol 應一律被 405 拒絕
       const patchRes = await handleMarketRequest(
         new Request('https://example.com/api/market/tracked/AAPL', {
           method: 'PATCH',
@@ -672,7 +632,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       const callsAfterFirst = externalCalls.length;
       expect(callsAfterFirst).toBeGreaterThan(0);
 
-      // 第二次請求應直接命中 KV，不打上游
       const req2 = new Request('https://example.com/api/market/symbols', { method: 'GET' });
       const res2 = await handleMarketRequest(req2, env, new URL(req2.url), { fetcher });
       expect(res2.status).toBe(200);
@@ -767,7 +726,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       expect(body1.points.length).toBeGreaterThanOrEqual(3);
       expect(body1.points[body1.points.length - 1]?.price).toBe(980);
 
-      // 驗證 0 次 D1 讀寫、0 次 KV 讀寫
       expect(db.readCount).toBe(0);
       expect(db.writeCount).toBe(0);
       expect(kv.getCount).toBe(0);
@@ -775,7 +733,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       expect(cache.putCount).toBe(1);
       const extAfterFirst = externalCalls.length;
 
-      // 第二次在快取存活期間呼叫：應直接命中 Edge Cache，外部 fetch 次數不增加
       const res2 = await handleMarketRequest(
         new Request(url1, { method: 'GET' }),
         env,
@@ -813,7 +770,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       expect(twiiBody.previousClose).toBe(23000);
       expect(twiiBody.changeAmount).toBe(150.25);
 
-      // 非法參數回傳 400 / 405
       const badSymRes = await handleMarketRequest(
         new Request('https://example.com/api/market/intraday?symbol=../bad', { method: 'GET' }),
         env,
@@ -875,7 +831,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       });
       expect(usdFx.length).toBeGreaterThan(0);
 
-      // 驗證當週一取得合法新成分股（如 46 檔以上）時會將退出的舊成分股降為非 pinned 並補入新 pinned
       const custom48 = DEFAULT_0050_CONSTITUENTS.slice(1, 49).map((c) => ({
         code: c.symbol,
         name: c.assetName,
@@ -888,7 +843,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
         today: '2026-12-07',
         nowIso: '2026-12-07T07:00:00.000Z',
       });
-      // 最後兩檔 3045、6505 不在 custom48 內，應轉為 is_pinned = false（仍保留追蹤）
       const row6505 = (await store.getTrackedAssets({ symbols: ['6505'] }))[0];
       expect(row6505?.is_pinned).toBe(false);
     });
@@ -898,7 +852,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       const kv = createMockKvNamespace();
       const { fetcher, externalCalls } = createExternalMockFetch();
 
-      // 寫入 45 檔活躍美股標的
       await db.batch(
         Array.from({ length: 45 }, (_, idx) => {
           const sym = `US${String(idx + 1).padStart(2, '0')}`;
@@ -929,7 +882,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       const db = trackDb();
       const store = createD1MarketStore(db);
 
-      // 建立 7 檔待回補標的（按 created_at 排序：A1..A7），設定 A2 模擬上游 404 失敗
       const symbols = ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7'];
       await db.batch(
         symbols.map((sym, idx) =>
@@ -945,7 +897,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
         ),
       );
 
-      // 為 A1 預植一筆 2020-01-02 收盤價 999，驗證 INSERT OR IGNORE 絕不覆蓋既有的 999
       await store.upsertDailyPrices([
         {
           symbol: 'A1',
@@ -961,14 +912,12 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
         failingHistoricalSymbols: new Set(['A2']),
       });
 
-      // 第 1 次執行 FIFO 回補：取 A1, A2, A3, A4, A5（A6, A7 尚未處理）
       await runMarketCronSync('0 18 * * *', { MARKET_DB: db }, {
         fetcher,
         today: '2026-12-01',
         nowIso: '2026-12-01T18:00:00.000Z',
       });
 
-      // A1 保留 999 且有寫入 2026-12-01
       const a1Prices = await store.getDailyPrices({
         symbols: ['A1'],
         startDate: '2020-01-01',
@@ -981,14 +930,12 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       expect((await store.getTrackedAssets({ symbols: ['A4'] }))[0]?.backfill_status).toBe('done');
       expect((await store.getTrackedAssets({ symbols: ['A5'] }))[0]?.backfill_status).toBe('done');
 
-      // A2 失敗隔離，attempts = 1 並維持 pending（隔日退排在 attempts = 0 的 A6, A7 之後）
       const a2After1 = (await store.getTrackedAssets({ symbols: ['A2'] }))[0];
       expect(a2After1?.backfill_status).toBe('pending');
       expect(a2After1?.backfill_attempts).toBe(1);
       expect((await store.getTrackedAssets({ symbols: ['A6'] }))[0]?.backfill_status).toBe('pending');
       expect((await store.getTrackedAssets({ symbols: ['A7'] }))[0]?.backfill_status).toBe('pending');
 
-      // 確認 USD 2020 歷史匯率已補齊
       const usdHist = await store.getDailyFx({
         baseCurrencies: ['USD'],
         startDate: '2020-01-01',
@@ -996,7 +943,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       });
       expect(usdHist.some((r) => r.rate_date === '2020-01-02')).toBe(true);
 
-      // 第 2 次執行：因 ORDER BY backfill_attempts ASC, created_at ASC，A6/A7 優先於 A2（attempt 1）完成回補，A2 計為第 2 次失敗
       await runMarketCronSync('0 18 * * *', { MARKET_DB: db }, {
         fetcher,
         today: '2026-12-02',
@@ -1007,7 +953,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       expect((await store.getTrackedAssets({ symbols: ['A2'] }))[0]?.backfill_attempts).toBe(2);
       expect((await store.getTrackedAssets({ symbols: ['A2'] }))[0]?.backfill_status).toBe('pending');
 
-      // 第 3 次執行：A2 累積達 3 次失敗，標記為 'failed' 不再佔據回補名額
       await runMarketCronSync('0 18 * * *', { MARKET_DB: db }, {
         fetcher,
         today: '2026-12-03',
@@ -1035,7 +980,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       const { fetcher } = createExternalMockFetch();
       const env: MarketEnv = { MARKET_DB: db };
 
-      // 1. POST /api/market/tracked -> 405
       const postTracked = await handleMarketRequest(
         new Request('https://example.com/api/market/tracked', { method: 'POST' }),
         env,
@@ -1043,7 +987,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       );
       expect(postTracked.status).toBe(405);
 
-      // 2. PATCH /api/market/tracked/* 已徹底停用 -> 405
       const badPatch = await handleMarketRequest(
         new Request('https://example.com/api/market/tracked/2330,eq.1', {
           method: 'PATCH',
@@ -1055,7 +998,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       );
       expect(badPatch.status).toBe(405);
 
-      // 3. /api/market/quotes 超過 32 KB -> 413
       const bigPayload = JSON.stringify({ assets: [], currencies: [], pad: 'A'.repeat(35000) });
       const bigRes = await handleMarketRequest(
         new Request('https://example.com/api/market/quotes', {
@@ -1069,7 +1011,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       );
       expect(bigRes.status).toBe(413);
 
-      // 4. 超過 50 檔標的 -> 400
       const overAssets = Array.from({ length: 51 }, (_, i) => ({
         symbol: `X${i}`,
         assetType: 'us_stock',
@@ -1086,7 +1027,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       );
       expect(overRes.status).toBe(400);
 
-      // 5. /api/market/history 非法曆法日期 & /api/market/backup 非法 sincePrices -> 400
       const badHist = await handleMarketRequest(
         new Request('https://example.com/api/market/history', {
           method: 'POST',
@@ -1130,7 +1070,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       expect(body.error).not.toContain('SQLITE_ERROR');
       expect(body.error).not.toContain('market_tracked_assets');
 
-      // 驗證 User-Agent 去指紋化
       const cleanDb = trackDb();
       const { fetcher, externalCalls } = createExternalMockFetch();
       await handleMarketRequest(
@@ -1153,7 +1092,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
         expect(ua.toLowerCase()).not.toContain('sanddollar');
       }
 
-      // D1 中的 AAPL 不含使用者自訂名稱
       const aaplRow = (await createD1MarketStore(cleanDb).getTrackedAssets({ symbols: ['AAPL'] }))[0];
       expect(aaplRow?.asset_name).not.toContain('私房名稱');
       expect(aaplRow?.asset_name).toBe('Apple Inc.');
@@ -1209,7 +1147,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
         expect(row.is_active).toBe(true);
       }
 
-      // 模擬週一 0050 成分股同步（僅含 2330、2317）：大盤指數仍須維持 is_pinned = true
       await store.syncPinned0050Constituents(
         [
           { symbol: '2330', assetName: '台積電', assetType: 'tw_stock', currency: 'TWD' },
@@ -1233,7 +1170,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       const { fetcher, externalCalls } = createExternalMockFetch();
       const store = createD1MarketStore(db);
 
-      // 亞洲場 Cron（0 7 * * 1-5）：應更新 TWII、N225、KS11，不打美股指數
       await runMarketCronSync(
         '0 7 * * 1-5',
         { MARKET_DB: db, MARKET_KV: kv },
@@ -1264,7 +1200,6 @@ describe('Sand Dollar Cloudflare Worker 市場行情模組 (D1 + KV + Edge Cache
       expect(asiaUrls).toContain('%5EKS11');
       expect(asiaUrls).not.toContain('%5EDJI');
 
-      // 美股場 Cron（30 22 * * 1-5）：應更新 DJI、GSPC、IXIC、SOX
       await runMarketCronSync(
         '30 22 * * 1-5',
         { MARKET_DB: db, MARKET_KV: kv },

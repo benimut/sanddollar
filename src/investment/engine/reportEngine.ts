@@ -1,14 +1,3 @@
-/**
- * @file reportEngine.ts
- * @description Sanddollar 投資報表統計與績效分析引擎
- * 核心職責：
- * 1. 不規則現金流年化內部報酬率（XIRR）牛頓－二分混合求解（calculateXirr）
- * 2. 區間績效總覽（期末總資產、淨投入、各幣別現金、已實現／未實現損益、配息、匯差、費用、報酬率與 XIRR）
- * 3. 4 維度資產配置（依標的 Top 5 + 其他、依資產類別、依帳戶、依幣別）
- * 4. 月／季／年已實現損益與配息分桶統計（periodPnlBars）
- * 5. 標的績效排行表含勝率、累計費用、總報酬率與未沖銷批次明細（symbolRankings）
- * 6. 區間日線走勢（含休市日市價／匯率 LOCF 沿用）與最大回撤（Max Drawdown）計算
- */
 
 import {
   EVENT_TYPE_PRIORITY,
@@ -35,235 +24,120 @@ import type {
 const MS_PER_DAY = 86_400_000;
 const DAYS_PER_YEAR = 365;
 
-// ============================================================================
-// 公開型別定義
-// ============================================================================
-
 /**
  * XIRR 現金流單筆資料結構
  * 金額正負慣例：資金投入（淨投入／期初資產）為負數，資金贖回（出金／期末終值）為正數
  */
 export interface XirrCashFlow {
-  /** 現金流發生日期（YYYY-MM-DD） */
   date: string;
-  /** 新台幣現金流金額 */
   amount: number;
 }
 
-/**
- * 報表損益分桶週期粒度
- */
 export type ReportPeriodBucket = 'month' | 'quarter' | 'year';
 
-/**
- * 報表生成函式輸入參數
- */
 export interface GenerateInvestmentReportInput {
-  /** 所有投資帳戶清單 */
   accounts: InvestmentAccount[];
-  /** 所有投資帳務事件清單 */
   events: InvestmentEvent[];
-  /** 市場收盤價／淨值歷史快照 */
   priceSnapshots?: MarketPriceSnapshot[];
-  /** 市場匯率歷史快照 */
   fxSnapshots?: MarketFxSnapshot[];
-  /** 選填：僅篩選單一投資帳戶 ID；未傳入代表彙總全部帳戶 */
   accountId?: number;
-  /** 報表統計起始日期（YYYY-MM-DD） */
   startDate: string;
-  /** 報表統計結束日期（YYYY-MM-DD） */
   endDate: string;
-  /** 長條圖時間分桶粒度，預設為 'month' */
   periodBucket?: ReportPeriodBucket;
 }
 
-/**
- * 各幣別現金餘額明細
- */
 export interface ReportCashBalance {
-  /** 幣別代碼 */
   currency: InvestmentCurrency;
-  /** 原幣可用餘額 */
   balance: number;
-  /** 期末對新台幣換算匯率 */
   fxRateToTwd: number;
-  /** 新台幣約當金額 */
   twdEquivalent: number;
 }
 
-/**
- * 區間績效總覽指標
- */
 export interface ReportOverview {
-  /** 期末總資產（新台幣：現金約當總額 + 持倉總市值） */
   totalAssetsTwd: number;
-  /** 累積外部淨投入新台幣本金 */
   netCapitalTwd: number;
-  /** 期末現金總約當新台幣 */
   totalCashTwd: number;
-  /** 各幣別期末現金餘額明細 */
   cashBalances: ReportCashBalance[];
-  /** 期末持倉剩餘帳面新台幣總成本 */
   totalCostTwd: number;
-  /** 期末持倉新台幣總市值 */
   totalMarketValueTwd: number;
-  /** 期末未實現總損益（新台幣） */
   unrealizedPnlTwd: number;
-  /** 區間內賣出已實現價差（新台幣） */
   realizedTradingPnlTwd: number;
-  /** 區間內現金股利／配息淨額（新台幣） */
   dividendTwd: number;
-  /** 區間內外幣換回／出金已實現匯兌損益（新台幣） */
   realizedFxPnlTwd: number;
-  /** 區間內累計手續費與交易稅費（新台幣） */
   totalFeesTwd: number;
-  /** 總報酬金額（新台幣：期末總資產 - 累積淨投入） */
   totalReturnTwd: number;
-  /** 總報酬率（小數，例如 0.15 代表 +15%；若無淨投入基準則為 null） */
   totalReturnRate: number | null;
   /** 年化內部報酬率（XIRR，小數；若現金流不足或無法收斂則為 null） */
   xirr: number | null;
 }
 
-/**
- * 單一資產配置圓餅分片項目
- */
 export interface AllocationSlice {
-  /** 識別鍵值 */
   key: string;
-  /** 繁體中文顯示名稱 */
   label: string;
-  /** 新台幣市值／金額 */
   amountTwd: number;
-  /** 佔比（0 ~ 1，同維度加總為 1） */
   ratio: number;
 }
 
-/**
- * 4 維度資產配置結構
- */
 export interface ReportAllocations {
-  /** 依標的（市值前 5 大 + 其他） */
   bySymbolTop5: AllocationSlice[];
-  /** 依資產類別（股票／ETF／基金／債券／加密貨幣／現金等） */
   byAssetClass: AllocationSlice[];
-  /** 依投資帳戶 */
   byAccount: AllocationSlice[];
-  /** 依計價與現金幣別 */
   byCurrency: AllocationSlice[];
 }
 
-/**
- * 單一時間分桶之已實現損益與配息彙總
- */
 export interface PeriodPnlBar {
-  /** 週期標籤（YYYY-MM、YYYY-Q1 或 YYYY） */
   period: string;
-  /** 賣出已實現價差（新台幣） */
   realizedTradingPnlTwd: number;
-  /** 已實現匯兌損益（新台幣） */
   realizedFxPnlTwd: number;
-  /** 實領配息淨額（新台幣） */
   dividendTwd: number;
-  /** 三項合計損益（新台幣） */
   totalTwd: number;
 }
 
-/**
- * 標的績效排行單列資料
- */
 export interface SymbolRankingRow {
-  /** 標的代號 */
   symbol: string;
-  /** 標的名稱 */
   assetName?: string;
-  /** 標的資產分類 */
   assetType?: InvestmentAssetType;
-  /** 交易與報價幣別 */
   currency: InvestmentCurrency;
-  /** 區間內買進與賣出交易總筆數 */
   tradeCount: number;
-  /** 區間內買進筆數 */
   buyCount: number;
-  /** 區間內賣出筆數 */
   sellCount: number;
-  /** 區間內獲利賣出筆數 */
   winSellCount: number;
-  /** 賣出勝率（winSellCount / sellCount；無賣出時為 null） */
   winRate: number | null;
-  /** 區間內已實現價差（新台幣） */
   realizedPnlTwd: number;
-  /** 區間內實領配息（新台幣） */
   dividendTwd: number;
-  /** 期末未實現損益（新台幣） */
   unrealizedPnlTwd: number;
-  /** 區間內累計手續費與稅費（新台幣） */
   totalFeesTwd: number;
-  /** 總報酬金額（已實現價差 + 配息 + 未實現損益） */
   totalReturnTwd: number;
-  /** 總報酬率（總報酬 / 投入成本基準；無成本基準時為 null） */
   totalReturnRate: number | null;
-  /** 期末尚持有股數／單位數 */
   holdingQuantity: number;
-  /** 期末剩餘帳面台幣成本 */
   holdingCostTwd: number;
-  /** 期末台幣市值 */
   marketValueTwd: number;
-  /** 期末尚未沖銷之買進批次明細 */
   openLots: OpenLot[];
 }
 
-/**
- * 單日總資產與淨投入走勢資料點
- */
 export interface DailySeriesPoint {
-  /** 日期（YYYY-MM-DD） */
   date: string;
-  /** 當日總資產（新台幣） */
   totalAssetsTwd: number;
-  /** 截至當日之累積外部淨投入（新台幣） */
   netCapitalTwd: number;
-  /** 當日現金約當總額（新台幣） */
   cashTwd: number;
-  /** 當日持倉總市值（新台幣） */
   marketValueTwd: number;
 }
 
-/**
- * 日線走勢與最大回撤分析結果
- */
 export interface DailySeriesResult {
-  /** 區間內每日走勢點陣列 */
   points: DailySeriesPoint[];
-  /** 最大回撤高點日期（YYYY-MM-DD；無回撤或無資料時為 null） */
   peakDate: string | null;
-  /** 最大回撤谷底日期（YYYY-MM-DD；無回撤或無資料時為 null） */
   troughDate: string | null;
-  /** 最大回撤金額（新台幣，恆 >= 0） */
   maxDrawdownAmountTwd: number;
-  /** 最大回撤比例（0 ~ 1，恆 >= 0） */
   maxDrawdownRate: number;
 }
 
-/**
- * 完整投資報表輸出結果
- */
 export interface InvestmentReportResult {
-  /** 區間績效總覽 */
   overview: ReportOverview;
-  /** 4 維度資產配置 */
   allocations: ReportAllocations;
-  /** 月／季／年已實現損益與配息分桶 */
   periodPnlBars: PeriodPnlBar[];
-  /** 標的績效排行清單 */
   symbolRankings: SymbolRankingRow[];
-  /** 日線走勢與最大回撤 */
   dailySeries: DailySeriesResult;
 }
-
-// ============================================================================
-// 日期與數值處理輔助工具
-// ============================================================================
 
 /**
  * 將 YYYY-MM-DD 字串解析為 UTC 午夜毫秒時間戳記，失敗時回傳 null
@@ -281,18 +155,12 @@ function formatUtcMsToIsoDate(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-/**
- * 計算指定日期的前一日（YYYY-MM-DD）
- */
 function getPreviousIsoDate(dateStr: string): string {
   const ms = parseIsoDateUtcMs(dateStr);
   if (ms === null) return dateStr;
   return formatUtcMsToIsoDate(ms - MS_PER_DAY);
 }
 
-/**
- * 展開起訖日期區間內的所有連續日期（含起訖日）
- */
 function expandDateRange(startDate: string, endDate: string): string[] {
   const startMs = parseIsoDateUtcMs(startDate);
   const endMs = parseIsoDateUtcMs(endDate);
@@ -305,9 +173,6 @@ function expandDateRange(startDate: string, endDate: string): string[] {
   return dates;
 }
 
-/**
- * 取得日期對應之時間分桶鍵值
- */
 function getPeriodKey(dateStr: string, bucket: ReportPeriodBucket): string {
   const year = dateStr.slice(0, 4);
   if (bucket === 'year') return year;
@@ -317,9 +182,6 @@ function getPeriodKey(dateStr: string, bucket: ReportPeriodBucket): string {
   return `${year}-Q${quarter}`;
 }
 
-/**
- * 展開起訖日期區間內的所有連續時間分桶鍵值（無資料的區間仍保留填 0）
- */
 function expandPeriodKeys(
   startDate: string,
   endDate: string,
@@ -363,7 +225,6 @@ function expandPeriodKeys(
     return keys;
   }
 
-  // quarter
   let y = startYear;
   let q = Math.floor((startMonth - 1) / 3) + 1;
   const endQ = Math.floor((endMonth - 1) / 3) + 1;
@@ -378,9 +239,6 @@ function expandPeriodKeys(
   return keys;
 }
 
-/**
- * 對投資事件依確定性順序排序（日期 -> 類型優先序 -> 建立時間 -> ID）
- */
 function sortEventsDeterministically(events: InvestmentEvent[]): InvestmentEvent[] {
   return events
     .map((event, index) => ({ event, index }))
@@ -403,9 +261,6 @@ function sortEventsDeterministically(events: InvestmentEvent[]): InvestmentEvent
     .map((item) => item.event);
 }
 
-/**
- * 將資產分類代碼轉換為繁體中文報表維度顯示標籤
- */
 function mapAssetTypeToCategoryLabel(assetType?: InvestmentAssetType): string {
   switch (assetType) {
     case 'tw_stock':
@@ -425,9 +280,7 @@ function mapAssetTypeToCategoryLabel(assetType?: InvestmentAssetType): string {
   }
 }
 
-// ============================================================================
 // XIRR 年化內部報酬率求解器
-// ============================================================================
 
 /**
  * 計算不規則現金流之年化內部報酬率（XIRR）
@@ -453,12 +306,10 @@ export function calculateXirr(cashFlows: XirrCashFlow[]): number | null {
   const t0 = parsed[0].ms;
   const maxMs = parsed[parsed.length - 1].ms;
 
-  // 依 GIPS 規範，投資期間未滿 1 年（< 365 天）不進行年化外推
   if (maxMs - t0 < DAYS_PER_YEAR * MS_PER_DAY) {
     return null;
   }
 
-  // 依相同時間戳合併現金流，降低數值雜訊
   const merged = new Map<number, number>();
   for (const item of parsed) {
     const years = (item.ms - t0) / (MS_PER_DAY * DAYS_PER_YEAR);
@@ -498,7 +349,6 @@ export function calculateXirr(cashFlows: XirrCashFlow[]): number | null {
     return sum;
   };
 
-  // 1. 先以多個常見初始值執行牛頓法
   const initialGuesses = [0.1, 0.0, -0.1, 0.3, -0.3, 0.8, -0.6];
   for (const guess of initialGuesses) {
     let rate = guess;
@@ -519,7 +369,6 @@ export function calculateXirr(cashFlows: XirrCashFlow[]): number | null {
     }
   }
 
-  // 2. 牛頓法未命中時，以網格搜尋變號區間並執行二分法收斂
   const grid = [
     -0.9999, -0.99, -0.95, -0.9, -0.75, -0.5, -0.25, -0.1, 0,
     0.1, 0.25, 0.5, 1, 2, 5, 10, 25, 50, 100, 500,
@@ -554,9 +403,7 @@ export function calculateXirr(cashFlows: XirrCashFlow[]): number | null {
   return null;
 }
 
-// ============================================================================
 // 時間軸增量追蹤器（供費用匯率、每日淨值與 XIRR 現金流計算）
-// ============================================================================
 
 interface SimHoldingLotInfo {
   buyEventId: number;
@@ -574,7 +421,6 @@ interface SimAccountState {
   activated: boolean;
   netCapitalTwd: number;
   cashPools: Record<string, CashPoolState>;
-  /** 各標的持倉批次（支援個別辨認與 FIFO，與 ledgerEngine 完全對齊） */
   symbolLots: Record<string, SimHoldingLotInfo[]>;
 }
 
@@ -653,9 +499,6 @@ function getSimPool(account: SimAccountState, currency: string): CashPoolState {
   return pool;
 }
 
-/**
- * 依 FIFO 原則計算模擬賣出批次分配清單
- */
 function computeSimFifoAllocations(
   availableLots: SimHoldingLotInfo[],
   sellQuantity: number,
@@ -673,23 +516,14 @@ function computeSimFifoAllocations(
   return allocations;
 }
 
-/**
- * 單筆事件在時間軸上的台幣費用與台幣現金流快照資訊
- */
 interface EventAnalyticsMeta {
-  /** 該事件所屬費用（手續費 + 交易稅）之台幣折算金額 */
   feeTwd: number;
-  /** 若為買入事件，該筆買入付出之總台幣成本 */
   buyCostTwd: number;
   /** 若為跨帳戶轉帳，實際結轉的台幣成本（供單帳戶篩選 XIRR 使用） */
   transferTwd: number;
-  /** 若為出金，認定之台幣出金淨額 */
   withdrawTwd: number;
 }
 
-/**
- * 建立初始時間軸模擬狀態並提供「單筆事件推進」能力
- */
 function createTimelineSimulator(
   accounts: InvestmentAccount[],
   lookup: SnapshotLookup,
@@ -717,9 +551,6 @@ function createTimelineSimulator(
     };
   }
 
-  /**
-   * 啟用起始基準日 <= date 的帳戶初始資金
-   */
   const activateAccountsUpTo = (date: string): void => {
     for (const acc of Object.values(states)) {
       if (!acc.activated && (!acc.initialCapitalDate || acc.initialCapitalDate <= date)) {
@@ -733,9 +564,6 @@ function createTimelineSimulator(
     }
   };
 
-  /**
-   * 取得特定帳戶與幣別在指定日期的有效對台幣匯率
-   */
   const resolveCurrencyRate = (
     acc: SimAccountState,
     currency: string,
@@ -749,9 +577,6 @@ function createTimelineSimulator(
     return fxSnap?.rate ?? 0;
   };
 
-  /**
-   * 套用單筆投資事件至模擬狀態並回傳費用與流向中繼資訊（與 ledgerEngine.ts 規則完全對齊）
-   */
   const applyEvent = (event: InvestmentEvent, fallbackId = 0): EventAnalyticsMeta => {
     activateAccountsUpTo(event.date);
 
@@ -841,7 +666,6 @@ function createTimelineSimulator(
 
         const pool = getSimPool(acc, event.currency);
         if (net >= 0) {
-          // 非換匯入池：餘額為 0 或負值時沿用 lastKnownAvgRate，與 ledgerEngine 完全一致
           creditCashPoolByKnownRate(pool, net);
         } else {
           deductCashPool(pool, Math.abs(net));
@@ -936,7 +760,6 @@ function createTimelineSimulator(
           }
         }
 
-        // 依各未沖銷批次「原幣剩餘成本比例」扣減原幣與台幣帳面成本（超過總原幣成本時才完全歸零）
         const totalRemainingCost = targetLots.reduce((sum, l) => sum + l.remainingCost, 0);
         const actualCostOffset = Math.min(totalRemainingCost, cashInLieu);
 
@@ -1052,7 +875,6 @@ function createTimelineSimulator(
 
         meta.feeTwd = computeEventFeesTwd();
 
-        // 依指定或 FIFO 批次執行沖銷與清倉尾差（1e-8）歸零
         for (const alloc of allocations) {
           const lot = lotMap.get(alloc.buyEventId);
           if (!lot) continue;
@@ -1074,7 +896,6 @@ function createTimelineSimulator(
 
         const pool = getSimPool(acc, event.currency);
         if (net >= 0) {
-          // 非換匯入池：餘額為 0 或負值時沿用 lastKnownAvgRate，與 ledgerEngine 完全一致
           creditCashPoolByKnownRate(pool, net);
         } else {
           deductCashPool(pool, Math.abs(net));
@@ -1145,7 +966,6 @@ function createTimelineSimulator(
           }
           marketValueTwd += totalQty * priceSnap.price * fxRate;
         } else {
-          // 尚無任何收盤價快照時，以帳面台幣成本作為保守估計
           marketValueTwd += lots.reduce((s, l) => s + l.costTwd, 0);
         }
       }
@@ -1167,13 +987,6 @@ function createTimelineSimulator(
   };
 }
 
-// ============================================================================
-// 資產配置與排行輔助建構函式
-// ============================================================================
-
-/**
- * 將原始金額映射轉換為佔比加總嚴格等於 1 之配置分片陣列
- */
 function toAllocationSlices(
   items: Array<{ key: string; label: string; amountTwd: number }>,
 ): AllocationSlice[] {
@@ -1202,9 +1015,6 @@ function getHoldingMarketValueTwd(holding: {
   return holding.marketValueTwd !== undefined ? holding.marketValueTwd : holding.totalCostTwd;
 }
 
-/**
- * 依據最新匯率快照或現金池均匯計算單一帳戶總現金台幣約當金額
- */
 function getCashPoolTwdValue(
   pool: CashPoolState,
   fxMap: Map<string, MarketFxSnapshot>,
@@ -1218,9 +1028,6 @@ function getCashPoolTwdValue(
   return { fxRate, twdEquivalent: pool.balance * fxRate };
 }
 
-/**
- * 依帳戶重放結果與期末快照產出 4 維度資產配置
- */
 function buildAllocations(
   replayEnd: LedgerReplayResult,
   accounts: InvestmentAccount[],
@@ -1234,7 +1041,6 @@ function buildAllocations(
     (h) => accountId === undefined || h.accountId === accountId,
   );
 
-  // 1. 依標的（市值前 5 大 + 其他）
   const bySymbolMap = new Map<string, { label: string; amountTwd: number }>();
   for (const h of filteredHoldings) {
     const val = getHoldingMarketValueTwd(h);
@@ -1270,7 +1076,6 @@ function buildAllocations(
       const state = acc.id !== undefined ? replayEnd.accountStates[acc.id] : undefined;
       if (!state) continue;
       for (const pool of Object.values(state.cashPools)) {
-        // 圓餅圖僅計正資產，負現金不列入分片
         if (pool.balance <= LEDGER_EPSILON) continue;
         totalCash += getCashPoolTwdValue(pool, latestFxMap).twdEquivalent;
       }
@@ -1280,7 +1085,6 @@ function buildAllocations(
     }
   }
 
-  // 2. 依資產類別（股票 / ETF / 基金 / 債券 / 加密貨幣 / 其他 / 現金，圓餅圖僅計正資產）
   const classMap = new Map<string, number>();
   for (const h of filteredHoldings) {
     const val = getHoldingMarketValueTwd(h);
@@ -1293,7 +1097,6 @@ function buildAllocations(
     const state = acc.id !== undefined ? replayEnd.accountStates[acc.id] : undefined;
     if (!state) continue;
     for (const pool of Object.values(state.cashPools)) {
-      // 圓餅圖僅計正資產，負現金不列入分片
       if (pool.balance <= LEDGER_EPSILON) continue;
       cashTotalForClass += getCashPoolTwdValue(pool, latestFxMap).twdEquivalent;
     }
@@ -1309,7 +1112,6 @@ function buildAllocations(
     })),
   );
 
-  // 3. 依帳戶（圓餅圖僅計正資產）
   const accountAmountMap = new Map<number, { label: string; amountTwd: number }>();
   for (const acc of targetAccounts) {
     if (acc.id === undefined) continue;
@@ -1317,7 +1119,6 @@ function buildAllocations(
     let cashSum = 0;
     if (state) {
       for (const pool of Object.values(state.cashPools)) {
-        // 圓餅圖僅計正資產，負現金不列入分片
         if (pool.balance <= LEDGER_EPSILON) continue;
         cashSum += getCashPoolTwdValue(pool, latestFxMap).twdEquivalent;
       }
@@ -1338,13 +1139,11 @@ function buildAllocations(
     })),
   );
 
-  // 4. 依幣別（該幣別正現金約當 + 該幣別持倉台幣市值，圓餅圖僅計正資產）
   const currencyMap = new Map<string, number>();
   for (const acc of targetAccounts) {
     const state = acc.id !== undefined ? replayEnd.accountStates[acc.id] : undefined;
     if (!state) continue;
     for (const pool of Object.values(state.cashPools)) {
-      // 圓餅圖僅計正資產，負現金不列入分片
       if (pool.balance <= LEDGER_EPSILON) continue;
       const val = getCashPoolTwdValue(pool, latestFxMap).twdEquivalent;
       currencyMap.set(pool.currency, (currencyMap.get(pool.currency) ?? 0) + val);
@@ -1371,16 +1170,6 @@ function buildAllocations(
   };
 }
 
-// ============================================================================
-// 主報表生成函式
-// ============================================================================
-
-/**
- * 依據投資帳戶、事件與市場歷史快照，產出完整的區間投資報表
- *
- * @param input - 報表查詢條件與資料庫原始記錄
- * @returns 涵蓋總覽、資產配置、週期損益長條圖、標的排行與日線最大回撤之完整報表
- */
 export function generateInvestmentReport(
   input: GenerateInvestmentReportInput,
 ): InvestmentReportResult {
@@ -1395,7 +1184,6 @@ export function generateInvestmentReport(
     periodBucket = 'month',
   } = input;
 
-  // 篩選截至報表結束日（含）的帳戶、事件與快照，確保查詢歷史區間時不被未來事件污染
   const validAccounts = accounts.filter(
     (acc) =>
       acc.id !== undefined && (!acc.initialCapitalDate || acc.initialCapitalDate <= endDate),
@@ -1406,13 +1194,11 @@ export function generateInvestmentReport(
   const pricesUpToEnd = priceSnapshots.filter((p) => p.date <= endDate);
   const fxUpToEnd = fxSnapshots.filter((f) => f.date <= endDate);
 
-  // 1. 呼叫核心帳務重放引擎取得截至 endDate 的權威狀態
   const replayEnd = replayLedger(validAccounts, eventsUpToEnd, {
     priceSnapshots: pricesUpToEnd,
     fxSnapshots: fxUpToEnd,
   });
 
-  // 建立截至 endDate 各外幣最新匯率對照表
   const latestFxMap = new Map<string, MarketFxSnapshot>();
   for (const snap of fxUpToEnd) {
     if (snap.quoteCurrency !== 'TWD') continue;
@@ -1444,8 +1230,6 @@ export function generateInvestmentReport(
       )
     : null;
 
-  // 2. 執行時間軸增量推進：
-  //    - 記錄區間內每筆事件的台幣費用與買入台幣成本
   //    - 收集區間內 XIRR 外部現金流
   //    - 產生每日 LOCF 走勢與最大回撤
   const lookup = buildSnapshotLookup(pricesUpToEnd, fxUpToEnd);
@@ -1461,7 +1245,6 @@ export function generateInvestmentReport(
     eventMetas.set(ev, simulator.applyEvent(ev, eventFallbackIdMap.get(ev)));
   }
 
-  // 在區間開始前若帳戶基準日早於 startDate，確保初始資金已啟用
   if (hasPriorHistory) {
     simulator.activateAccountsUpTo(prevDate);
   }
@@ -1484,7 +1267,6 @@ export function generateInvestmentReport(
     }
   }
 
-  // 按日期分組區間內事件，同時推進日線與統計事件中繼資訊
   const eventsInRangeByDate = new Map<string, InvestmentEvent[]>();
   const eventsInRange = eventsUpToEnd.filter(
     (ev) => ev.date >= startDate && ev.date <= endDate,
@@ -1533,7 +1315,6 @@ export function generateInvestmentReport(
     });
   }
 
-  // 計算最大回撤 (Max Drawdown)
   let runningPeak = -Infinity;
   let runningPeakDate: string | null = null;
   let maxDrawdownAmountTwd = 0;
@@ -1567,7 +1348,6 @@ export function generateInvestmentReport(
     troughDate = null;
   }
 
-  // 3. 計算期末總覽存量指標（依 accountId 篩選）
   const targetAccounts = validAccounts.filter(
     (acc) => accountId === undefined || acc.id === accountId,
   );
@@ -1643,7 +1423,6 @@ export function generateInvestmentReport(
   const unrealizedPnlTwd = totalMarketValueTwd - totalCostTwd;
   const totalAssetsTwd = totalCashTwd + totalMarketValueTwd;
 
-  // 4. 計算區間流量指標（僅納入 [startDate, endDate] 內且符合 accountId 的事件）
   const isInRangeAndAccount = (date: string, evAccountId: number): boolean =>
     date >= startDate &&
     date <= endDate &&
@@ -1699,10 +1478,8 @@ export function generateInvestmentReport(
     xirr,
   };
 
-  // 5. 4 維度資產配置
   const allocations = buildAllocations(replayEnd, validAccounts, latestFxMap, accountId);
 
-  // 6. 月／季／年已實現損益與配息分桶
   const periodKeys = expandPeriodKeys(startDate, endDate, periodBucket);
   const barMap = new Map<string, PeriodPnlBar>();
   for (const period of periodKeys) {
@@ -1733,7 +1510,6 @@ export function generateInvestmentReport(
     totalTwd: bar.realizedTradingPnlTwd + bar.realizedFxPnlTwd + bar.dividendTwd,
   }));
 
-  // 7. 標的績效排行表
   const rankingMap = new Map<
     string,
     SymbolRankingRow & { investedCostBasisTwd: number }
@@ -1777,7 +1553,6 @@ export function generateInvestmentReport(
     return row;
   };
 
-  // 期初剩餘持倉成本納入該標的投入成本基準
   if (replayBeforeStart) {
     for (const h of replayBeforeStart.holdings) {
       if (accountId !== undefined && h.accountId !== accountId) continue;
@@ -1786,7 +1561,6 @@ export function generateInvestmentReport(
     }
   }
 
-  // 累計區間內買進、賣出與配息事件費用及次數
   for (const ev of eventsInRange) {
     if (!ev.symbol) continue;
     if (accountId !== undefined && ev.accountId !== accountId) continue;
@@ -1820,7 +1594,6 @@ export function generateInvestmentReport(
     row.dividendTwd += d.twdNetAmount;
   }
 
-  // 聚合期末持倉與未沖銷批次
   for (const h of filteredHoldings) {
     const row = getOrCreateRanking(h.symbol, h.currency, h.assetName, h.assetType);
     const mv = getHoldingMarketValueTwd(h);

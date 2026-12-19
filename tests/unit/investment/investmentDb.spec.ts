@@ -351,7 +351,6 @@ describe('SandDollarInvestmentDB 獨立投資資料庫服務 (investmentDb)', ()
 
   describe('清空投資資料不影響日常資料庫', () => {
     it('呼叫 clearAllInvestmentData 僅清空四張投資表，絕不影響日常支出與收入資料庫', async () => {
-      // 先在日常單例 db 寫入測試收支資料（測試後還原清除）
       await dailyDb.expenses.clear();
       await dailyDb.incomes.clear();
 
@@ -407,7 +406,6 @@ describe('SandDollarInvestmentDB 獨立投資資料庫服務 (investmentDb)', ()
           updatedAt: now,
         });
 
-        // 清空投資資料庫
         await clearAllInvestmentData();
 
         expect(await getInvestmentAccounts()).toHaveLength(0);
@@ -415,7 +413,6 @@ describe('SandDollarInvestmentDB 獨立投資資料庫服務 (investmentDb)', ()
         expect(await getLatestPriceSnapshots()).toHaveLength(0);
         expect(await getLatestFxSnapshots()).toHaveLength(0);
 
-        // 驗證日常資料庫完全未受影響
         const expenses = await getExpenses();
         const incomes = await getIncomes();
         expect(expenses.some((e) => e.id === expId && e.merchant === '日常測試商店')).toBe(true);
@@ -497,18 +494,16 @@ describe('SandDollarInvestmentDB 獨立投資資料庫服務 (investmentDb)', ()
 
       const symId = await addInvestmentSymbol({ symbol: '0050', assetName: '舊台灣50' }, testDb);
       await upsertInvestmentSymbol({ symbol: '2330', assetName: '台積電' }, testDb);
-      await upsertInvestmentSymbol({ symbol: '2330' }, testDb); // 不應覆蓋已有名稱
+      await upsertInvestmentSymbol({ symbol: '2330' }, testDb);
 
       const list = await getInvestmentSymbols(testDb);
       expect(list.map((s) => s.symbol)).toEqual(['0050', '2330']);
       expect(list.find((s) => s.symbol === '2330')?.assetName).toBe('台積電');
 
-      // 修改 0050 名稱應同步批次更新既有歷史事件
       await updateInvestmentSymbol(symId, { symbol: '0050', assetName: '元大台灣50' }, testDb);
       const updatedEvent = (await getInvestmentEvents(testDb)).find((e) => e.id === buyId);
       expect(updatedEvent?.assetName).toBe('元大台灣50');
 
-      // 刪除 0050 不應影響既有歷史事件
       await deleteInvestmentSymbol(symId, testDb);
       expect((await getInvestmentSymbols(testDb)).some((s) => s.symbol === '0050')).toBe(false);
       const eventAfterDelete = (await getInvestmentEvents(testDb)).find((e) => e.id === buyId);

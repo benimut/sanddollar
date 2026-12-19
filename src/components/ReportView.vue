@@ -1,14 +1,4 @@
 <script setup lang="ts">
-/**
- * @file ReportView.vue
- * @description 財務報表與視覺化圖表檢視元件
- *
- * 核心業務職責：
- * 1. 財務核心摘要卡片：呈現總進帳 (totalIncome)、總支出 (totalExpense) 與當期結餘 (balance)，支援百分比（預設，以總進帳為 100% 基準）與金額即時切換。
- * 2. 收支佔比圓餅圖：整合 Chart.js PieController，連動當月篩選，支援「分類 / 細項」與「支出 / 收入」切換；細項模式僅保留前 5 大並將其餘加總為「其他」。
- * 3. 每月收支堆疊長條圖：整合 Chart.js BarController 與 generateStackedBarData，呈現並排雙柱堆疊分析（收入/回饋 vs 支出）。
- * 4. 自訂起訖月份區間篩選：支援快選（近3個月、近6個月、近12個月、全部）與精確手動輸入起訖月份 (#report-start-month, #report-end-month)。
- */
 
 import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue';
 import {
@@ -37,7 +27,6 @@ import {
 } from '@/utils/report';
 import type { ExpenseRecord, IncomeRecord, MonthlyReward, FinancialSummary } from '@/types';
 
-// 註冊 Chart.js 核心繪圖與控制器元件
 Chart.register(
   ArcElement,
   Tooltip,
@@ -49,7 +38,6 @@ Chart.register(
   LinearScale
 );
 
-// 資料狀態
 const expenses = ref<ExpenseRecord[]>([]);
 const incomes = ref<IncomeRecord[]>([]);
 const rewards = ref<MonthlyReward[]>([]);
@@ -60,19 +48,15 @@ const summary = ref<FinancialSummary>({
   balance: 0,
 });
 
-// 當前月份（格式 YYYY-MM）與今年預設區間
 const currentMonth = getCurrentMonthString();
 const currentYear = currentMonth.slice(0, 4);
 const defaultStartMonth = `${currentYear}-01`;
 const defaultEndMonth = `${currentYear}-12`;
 
-// 財務摘要選取之月份（必填，預設為當前月份）
 const selectedMonth = ref<string>(currentMonth);
 
-// 財務摘要顯示單位：'percent' (百分比，預設) | 'amount' (金額)
 const summaryDisplayMode = ref<'percent' | 'amount'>('percent');
 
-// 依當期財務摘要計算百分比（以總進帳為 100% 基準）
 const summaryPercentages = computed(() => calculateSummaryPercentages(summary.value));
 const hasSummaryIncome = computed(() => summaryPercentages.value.incomeRate !== null);
 const summaryPercentDisplay = computed(() => ({
@@ -81,7 +65,6 @@ const summaryPercentDisplay = computed(() => ({
   balance: formatSummaryPercentage(summaryPercentages.value.balanceRate),
 }));
 
-// 長條圖自訂區間篩選月份狀態（必填，預設為今年 01~12 月）
 const rangeStartMonth = ref<string>(defaultStartMonth);
 const rangeEndMonth = ref<string>(defaultEndMonth);
 const activeQuickRange = ref<'3' | '6' | '12' | 'all' | 'custom'>('custom');
@@ -99,22 +82,16 @@ const availableMonths = computed<string[]>(() => {
   });
 });
 
-// 圓餅圖收支模式：'expense' | 'income'
 const pieMode = ref<'expense' | 'income'>('expense');
-// 圓餅圖統計維度：'category' (分類) | 'detail' (細項，前 5 大 + 其他)
 const pieScope = ref<'category' | 'detail'>('category');
 const pieTitle = computed(() => (pieScope.value === 'category' ? '收支分類佔比' : '收支細項佔比'));
 
-// Canvas 參考
 const pieCanvasRef = ref<HTMLCanvasElement | null>(null);
 const barCanvasRef = ref<HTMLCanvasElement | null>(null);
 
 let pieChartInstance: Chart | null = null;
 let barChartInstance: Chart | null = null;
 
-/**
- * 長條圖自訂分組圖例項目
- */
 interface BarLegendItem {
   index: number;
   label: string;
@@ -135,9 +112,6 @@ const rewardLegendItems = computed(() =>
   barLegendItems.value.filter((item) => item.categoryType === 'reward')
 );
 
-/**
- * 切換長條圖指定資料集的顯示/隱藏狀態
- */
 function toggleBarDataset(index: number) {
   const item = barLegendItems.value[index];
   if (!item) return;
@@ -149,9 +123,6 @@ function toggleBarDataset(index: number) {
   }
 }
 
-/**
- * 依當前選取之 selectedMonth 計算財務核心摘要
- */
 function updateSummary() {
   summary.value = calculateFinancialSummary(
     expenses.value,
@@ -161,9 +132,6 @@ function updateSummary() {
   );
 }
 
-/**
- * 載入所有資料庫資料並計算統計
- */
 async function loadData() {
   expenses.value = await getExpenses();
   incomes.value = await getIncomes();
@@ -176,9 +144,6 @@ async function loadData() {
   renderBarChart();
 }
 
-/**
- * 渲染或更新收支圓餅圖（連動 selectedMonth，支援分類與細項模式切換）
- */
 function renderPieChart() {
   if (!pieCanvasRef.value) return;
 
@@ -203,7 +168,6 @@ function renderPieChart() {
   const ctx = pieCanvasRef.value.getContext('2d');
   if (!ctx) return;
 
-  // 若無資料時提供佔位數據
   const hasData = pieData.datasets[0] && pieData.datasets[0].data.length > 0;
   const pieTotal = hasData
     ? pieData.datasets[0].data.reduce((sum, value) => sum + (Number(value) || 0), 0)
@@ -252,9 +216,6 @@ function renderPieChart() {
   });
 }
 
-/**
- * 快選切換月份區間
- */
 function setQuickRange(type: '3' | '6' | '12' | 'all') {
   activeQuickRange.value = type;
   rangeErrorMessage.value = '';
@@ -280,9 +241,6 @@ function setQuickRange(type: '3' | '6' | '12' | 'all') {
   renderBarChart();
 }
 
-/**
- * 渲染或更新並排雙柱堆疊長條圖
- */
 function renderBarChart() {
   if (!barCanvasRef.value) return;
 
@@ -297,7 +255,6 @@ function renderBarChart() {
     barChartInstance = null;
   }
 
-  // 依所選起訖區間展開連續月份（無資料的月份數值為 0，不退回全部歷史資料）
   const targetMonths = expandMonthRange(rangeStartMonth.value, rangeEndMonth.value);
 
   const barData = generateStackedBarData(
@@ -307,7 +264,6 @@ function renderBarChart() {
     targetMonths
   );
 
-  // 同步建立分組圖例項目（依 stack/categoryType 分類）
   barLegendItems.value = barData.datasets.map((ds: StackedBarDataset, index: number) => ({
     index,
     label: ds.label,
@@ -350,7 +306,6 @@ function renderBarChart() {
       },
       plugins: {
         legend: {
-          // 關閉預設圖例，改以下方收入、支出、回饋各一列之自訂圖例呈現
           display: false,
         },
         tooltip: {
@@ -366,7 +321,6 @@ function renderBarChart() {
   });
 }
 
-// 監聽 selectedMonth 變更即時重算財務摘要並同步重繪圓餅圖（不可為空，若被清空則自動重設為當月）
 watch(selectedMonth, (val) => {
   if (!val) {
     selectedMonth.value = currentMonth;
@@ -376,12 +330,10 @@ watch(selectedMonth, (val) => {
   renderPieChart();
 });
 
-// 監聽圓餅圖模式或統計維度變更即時重繪圓餅圖
 watch([pieMode, pieScope], () => {
   renderPieChart();
 });
 
-// 監聽自訂起訖月份變更即時重繪長條圖（不允許清空，若清空則自動補回今年預設值並提示）
 watch([rangeStartMonth, rangeEndMonth], ([start, end]) => {
   if (!start) {
     rangeStartMonth.value = defaultStartMonth;

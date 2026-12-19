@@ -1,18 +1,3 @@
-/**
- * @file tests/unit/workerQuotaGuard.spec.ts
- * @description Worker 資源配額與每日軟上限保護（`POST /api/parse-invoice` 與 `MARKET_KV` 合併寫入節流守衛）單元測試
- *
- * 驗證範圍：
- * - 垂直切片 3（`POST /api/parse-invoice` 每日上限保護）：
- *   1. 綁定 `MARKET_KV` 且設定自訂 `DAILY_PARSE_INVOICE_LIMIT` 時，額度內放行並以 48 小時 TTL 寫入每日計數鍵，超額回傳 HTTP 429 且不再呼叫外部 Gemini API。
- *   2. 未設定 `DAILY_PARSE_INVOICE_LIMIT` 時套用預設每日上限 50，已達上限時直接回傳 HTTP 429 且外部 fetch 次數為 0。
- *   3. 未綁定 `MARKET_KV` 時向下相容，維持既有發票辨識流程回傳 HTTP 200。
- * - 垂直切片 4（`MARKET_KV` 非必要合併寫入每日軟上限保護，預設 200 次/天）：
- *   1. 同日多次合併寫入累計 `dailyMergeDate` 與 `dailyMergeWrites`。
- *   2. 達預設每日軟上限 200 次時略過非必要合併寫入且不呼叫 `kv.put`。
- *   3. 跨 UTC 日期後自動重置計數並恢復寫入。
- *   4. 每日台股排程 `refreshTwSymbolsInKv` 不受軟上限阻擋，且保留當日計數不歸零。
- */
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import worker from '../../worker/index';
@@ -25,7 +10,6 @@ import {
   type SymbolDirectoryEntry,
 } from '../../worker/market/kvDirectory';
 
-/** 測試用 Worker 環境綁定介面（擴充每日限額環境變數以驗證契約） */
 interface TestQuotaWorkerEnv {
   ASSETS: { fetch: (request: Request) => Promise<Response> };
   GEMINI_API_KEY?: string;
@@ -33,10 +17,8 @@ interface TestQuotaWorkerEnv {
   DAILY_PARSE_INVOICE_LIMIT?: string;
 }
 
-/** 每日計數鍵預期自動過期秒數（48 小時） */
 const EXPECTED_QUOTA_TTL_SECONDS = 172800;
 
-/** 符合 `extractParseInvoiceRequest` 最小驗證之合成 JPEG Base64 酬載 */
 const MINIMAL_VALID_JPEG_BASE64 = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAs=';
 
 /**
@@ -114,18 +96,12 @@ function createMockGeminiSuccessResponse(): Response {
   );
 }
 
-/**
- * 建立測試用靜態資源替身（本測試僅驗證 /api/parse-invoice，不應觸碰 ASSETS）
- */
 function createStubAssets(): TestQuotaWorkerEnv['ASSETS'] {
   return {
     fetch: async () => new Response('not-found', { status: 404 }),
   };
 }
 
-/**
- * 以測試環境綁定呼叫 `worker.fetch`
- */
 async function invokeWorker(request: Request, env: TestQuotaWorkerEnv): Promise<Response> {
   return worker.fetch(request, env as Parameters<typeof worker.fetch>[1]);
 }
@@ -159,7 +135,6 @@ describe('POST /api/parse-invoice 每日呼叫上限保護 (workerQuotaGuard.spe
     expect(res2.status).toBe(200);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
 
-    // 第 3 次請求已達每日上限，必須被擋下回傳 HTTP 429 且不觸發外部 fetch
     const res3 = await invokeWorker(createValidParseInvoiceRequest(), env);
     expect(res3.status).toBe(429);
     expect(res3.headers.get('Cache-Control')).toBe('no-store');
@@ -169,7 +144,6 @@ describe('POST /api/parse-invoice 每日呼叫上限保護 (workerQuotaGuard.spe
     expect(body3.error).toMatch(/每日|上限/);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
 
-    // 驗證 KV 計數鍵名、累積值與 48 小時過期 TTL
     expect(mockKv.store.get(expectedQuotaKey)).toBe('2');
     expect(kvPutSpy).toHaveBeenCalledWith(expectedQuotaKey, '1', {
       expirationTtl: EXPECTED_QUOTA_TTL_SECONDS,
@@ -227,7 +201,6 @@ describe('POST /api/parse-invoice 每日呼叫上限保護 (workerQuotaGuard.spe
   });
 });
 
-/** 測試驗證用 KV 符號對照表酬載結構（含每日合併寫入計數欄位） */
 interface StoredKvSymbolDirectoryPayload {
   updatedAt: string;
   items: SymbolDirectoryEntry[];
@@ -235,9 +208,6 @@ interface StoredKvSymbolDirectoryPayload {
   dailyMergeWrites?: number;
 }
 
-/**
- * 解析 Mock KV 中儲存之 `symbol_directory:v1` JSON 酬載
- */
 function readStoredDirectoryPayload(
   kv: ReturnType<typeof createMockKvNamespace>
 ): StoredKvSymbolDirectoryPayload {

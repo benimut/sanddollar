@@ -1,15 +1,3 @@
-/**
- * @file holdingsView.spec.ts
- * @description Sand Dollar 投資模組 PR 2 行為驗證測試套件
- *
- * 涵蓋測試範疇：
- * 1. 損益樣式與格式化工具 (`src/investment/utils/pnlStyle.ts`)
- * 2. 投資偏好設定 Composable (`src/investment/composables/useInvestmentPreferences.ts`)
- * 3. 投資帳戶新增／編輯彈窗 (`src/components/investment/InvestmentAccountModal.vue`)
- * 4. 手動改價／改匯率彈窗 (`src/components/investment/ManualPriceModal.vue`)
- * 5. 投資持倉主視圖 (`src/components/investment/InvestmentHoldingsView.vue`)
- * 6. 根元件日常／投資雙模式切換與路由意圖 (`src/App.vue`)
- */
 
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -44,10 +32,6 @@ import InvestmentAccountModal from '@/components/investment/InvestmentAccountMod
 import ManualPriceModal from '@/components/investment/ManualPriceModal.vue';
 import InvestmentHoldingsView from '@/components/investment/InvestmentHoldingsView.vue';
 import * as marketApi from '@/investment/utils/marketApi';
-
-// ============================================================================
-// 測試輔助工具
-// ============================================================================
 
 interface MountResult {
   app: any;
@@ -85,16 +69,10 @@ async function flushAsync(ms = 60): Promise<void> {
   await nextTick();
 }
 
-/**
- * 取得可搜尋的根節點（同時支援一般掛載容器與 Teleport 至 document.body 的彈窗）
- */
 function getSearchRoots(container: HTMLElement): HTMLElement[] {
   return container === document.body ? [document.body] : [container, document.body];
 }
 
-/**
- * 依按鈕顯示文字或 aria-label 尋找按鈕元素
- */
 function findButtonByText(
   container: HTMLElement,
   pattern: RegExp | string,
@@ -113,9 +91,6 @@ function findButtonByText(
   return undefined;
 }
 
-/**
- * 依對應標籤文字、placeholder 或 aria-label 尋找輸入控制項
- */
 function findControlByLabel(
   container: HTMLElement,
   pattern: RegExp,
@@ -149,9 +124,6 @@ function findControlByLabel(
   return undefined;
 }
 
-/**
- * 設定表單控制項數值並觸發 input / change 事件讓 Vue v-model 同步
- */
 async function setControlValue(
   el: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement,
   value: string,
@@ -162,16 +134,9 @@ async function setControlValue(
   await nextTick();
 }
 
-/**
- * 取得容器或 body 中所有文字內容（供驗證畫面狀態與錯誤訊息）
- */
 function getVisibleText(container: HTMLElement): string {
   return container.textContent || document.body.textContent || '';
 }
-
-// ============================================================================
-// 主測試套件
-// ============================================================================
 
 describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts)', () => {
   let activeCleanups: Array<() => void> = [];
@@ -179,7 +144,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
   beforeEach(async () => {
     localStorage.clear();
 
-    // 清理日常資料庫（供 App.vue 掛載時安全初始化）
     if (db) {
       if (db.expenses) await db.expenses.clear();
       if (db.incomes) await db.incomes.clear();
@@ -190,10 +154,8 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       if (db.rewardSources) await db.rewardSources.clear();
     }
 
-    // 清理投資獨立資料庫
     await clearAllInvestmentData(investmentDb);
 
-    // 確保每個測試開始時網址查詢參數乾淨
     try {
       window.history.replaceState(null, '', '/');
     } catch {
@@ -215,27 +177,21 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
     }
   });
 
-  // ==========================================================================
-  // 1. pnlStyle.ts 損益樣式與格式化工具
-  // ==========================================================================
   describe('1. 損益樣式與格式化工具 (src/investment/utils/pnlStyle.ts)', () => {
     it('getPnlTextClass 應依 green_up（預設）與 red_up 配色正確回傳正、負與零損益文字樣式', () => {
       const greenUp: PnlColorScheme = 'green_up';
       const redUp: PnlColorScheme = 'red_up';
 
-      // 預設為 green_up：漲綠跌紅
       expect(getPnlTextClass(1500)).toBe('text-emerald-600');
       expect(getPnlTextClass(1500, greenUp)).toBe('text-emerald-600');
       expect(getPnlTextClass(-320, greenUp)).toBe('text-rose-600');
       expect(getPnlTextClass(0, greenUp)).toBe('text-slate-500');
       expect(getPnlTextClass(-0, greenUp)).toBe('text-slate-500');
 
-      // red_up：紅漲綠跌
       expect(getPnlTextClass(1500, redUp)).toBe('text-rose-600');
       expect(getPnlTextClass(-320, redUp)).toBe('text-emerald-600');
       expect(getPnlTextClass(0, redUp)).toBe('text-slate-500');
 
-      // 非有限數值應安全退回中性樣式
       expect(getPnlTextClass(Number.NaN, greenUp)).toBe('text-slate-500');
       expect(getPnlTextClass(Number.POSITIVE_INFINITY, redUp)).toBe('text-slate-500');
     });
@@ -332,9 +288,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
     });
   });
 
-  // ==========================================================================
-  // 2. useInvestmentPreferences.ts 漲跌配色偏好設定
-  // ==========================================================================
   describe('2. 投資偏好設定 Composable (useInvestmentPreferences.ts)', () => {
     it('儲存鍵名應為 sanddollar_inv_pnl_scheme，無設定時預設為 green_up', () => {
       expect(INVESTMENT_PNL_SCHEME_STORAGE_KEY).toBe('sanddollar_inv_pnl_scheme');
@@ -370,9 +323,7 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
     });
   });
 
-  // ==========================================================================
   // 3. InvestmentAccountModal.vue 新增／編輯帳戶彈窗與全時間序防呆
-  // ==========================================================================
   describe('3. 投資帳戶彈窗 (InvestmentAccountModal.vue)', () => {
     it('isOpen 為 false 時不顯示表單；開啟後點擊取消應觸發 cancel 事件且不寫入資料庫', async () => {
       const onCancel = vi.fn();
@@ -435,7 +386,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      // 先測試空名稱送出應被阻擋
       const submitBtn = findButtonByText(container, /儲存|建立|新增|確定/);
       expect(submitBtn).toBeDefined();
       submitBtn!.click();
@@ -444,7 +394,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       expect(onSaved).not.toHaveBeenCalled();
       expect(await getInvestmentAccounts(investmentDb)).toHaveLength(0);
 
-      // 填入有效資料
       const nameInput = findControlByLabel(container, /帳戶名稱|名稱/) as HTMLInputElement;
       const capitalInput = findControlByLabel(container, /起始資金|初始資金|起始本金|資金/) as HTMLInputElement;
       const dateInput = findControlByLabel(container, /起始日期|基準日期|日期/) as HTMLInputElement;
@@ -536,7 +485,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       const capitalInput = findControlByLabel(container, /起始資金|初始資金|起始本金|資金/) as HTMLInputElement;
       const submitBtn = findButtonByText(container, /儲存|更新|確定/)!;
 
-      // 調降起始資金至 50000，雖然 2026-01-10 買進 80100 會產生負現金 -30100，但應允許儲存
       await setControlValue(capitalInput, '50000');
       submitBtn.click();
       await flushAsync();
@@ -610,7 +558,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       const dateInput = findControlByLabel(container, /起始日期|基準日期|日期/) as HTMLInputElement;
       const submitBtn = findButtonByText(container, /儲存|更新|確定/)!;
 
-      // 資金充足，但將起始日期延後至 2026-01-15（晚於 2026-01-10 交易）仍須阻擋
       await setControlValue(capitalInput, '120000');
       await setControlValue(dateInput, '2026-01-15');
       submitBtn.click();
@@ -620,7 +567,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       expect(getVisibleText(container)).toMatch(/早於|起始日期|2026-01-10/);
       expect((await getInvestmentAccounts(investmentDb))[0].initialCapitalDate).toBe('2026-01-01');
 
-      // 調整回合法起始日期 2026-01-01 後應放行
       await setControlValue(dateInput, '2026-01-01');
       submitBtn.click();
       await flushAsync();
@@ -631,9 +577,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
     });
   });
 
-  // ==========================================================================
-  // 4. ManualPriceModal.vue 手動改價／改匯率彈窗
-  // ==========================================================================
   describe('4. 手動改價／改匯率彈窗 (ManualPriceModal.vue)', () => {
     it('price 模式下應預填現價、阻擋無效價格，並將有效價格寫入 priceSnapshots（source 為「手動輸入」）', async () => {
       const onSaved = vi.fn();
@@ -672,14 +615,12 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       const submitBtn = findButtonByText(container, /儲存|更新|確定/)!;
       expect(submitBtn).toBeDefined();
 
-      // 無效價格（<= 0）應阻擋送出
       await setControlValue(priceInput, '0');
       submitBtn.click();
       await flushAsync();
       expect(onSaved).not.toHaveBeenCalled();
       expect(await getLatestPriceSnapshots(investmentDb)).toHaveLength(0);
 
-      // 有效新價格 1080 應成功寫入 priceSnapshots
       await setControlValue(priceInput, '1080');
       submitBtn.click();
       await flushAsync();
@@ -762,16 +703,7 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
     });
   });
 
-  // ==========================================================================
-  // 5. InvestmentHoldingsView.vue 持倉視圖核心互動
-  // ==========================================================================
   describe('5. 投資持倉主視圖 (InvestmentHoldingsView.vue)', () => {
-    /**
-     * 建立多帳戶多幣別測試資料：
-     * - 帳戶 1「台股主帳戶」：起始 500,000 (2026-01-01)，分兩批買入 2330 台積電（1000 股 @800 與 500 股 @900）
-     * - 帳戶 2「美股複委託」：起始 200,000 (2026-01-01)，換匯 TWD 160,000 -> USD 5,000，買入 AAPL 10 股 @200
-     * - 市價快照：2330 @1000、AAPL @230；匯率快照：USD/TWD 32.5
-     */
     async function seedMultiAccountPortfolio() {
       const now = Date.now();
       const twAccountId = await addInvestmentAccount(
@@ -795,8 +727,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
         investmentDb,
       );
 
-      // 帳戶 1 兩批次買入台積電（共 1500 股；保留 TWD 現金 = 500000 - 1250000? 須調整金額確保現金為正）
-      // 調整：第一批 300 股 @800 = 240,000；第二批 200 股 @900 = 180,000 -> 合計花費 420,000，餘 TWD 80,000
       await addInvestmentEvent(
         {
           accountId: twAccountId,
@@ -832,7 +762,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
         investmentDb,
       );
 
-      // 帳戶 2 換匯與買入 AAPL（TWD 餘 40,000，USD 5,000 - 2,000 = 3,000）
       await addInvestmentEvent(
         {
           accountId: usAccountId,
@@ -958,16 +887,11 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      // 全部帳戶模式：
-      // 台股帳戶：持倉 500 股 * 1000 = 500,000 + 現金 80,000 = 580,000
-      // 美股帳戶：持倉 10 股 * 230 * 32.5 = 74,750 + 現金 (40,000 + 3,000 * 32.5 = 137,500) = 212,250
-      // 合計總資產 = 792,250；雙標的皆應出現
       const allText = getVisibleText(container);
       expect(allText).toContain('2330');
       expect(allText).toContain('AAPL');
       expect(allText).toContain('792,250');
 
-      // 找出帳戶篩選下拉並切換至「台股主帳戶」
       const accountSelect = Array.from(container.querySelectorAll('select')).find((sel) =>
         Array.from(sel.options).some((opt) => opt.textContent?.includes('台股主帳戶')),
       ) as HTMLSelectElement | undefined;
@@ -992,7 +916,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      // 若多幣別現金池預設折疊，點擊展開按鈕
       const cashPoolToggle = findButtonByText(container, /現金池|多幣別|現金明細/);
       if (cashPoolToggle) {
         cashPoolToggle.click();
@@ -1002,7 +925,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       const textAfterExpand = getVisibleText(container);
       expect(textAfterExpand).toContain('TWD');
       expect(textAfterExpand).toContain('USD');
-      // 總 TWD 現金 = 80,000 + 40,000 = 120,000；USD 現金 = 3,000
       expect(textAfterExpand).toContain('120,000');
       expect(textAfterExpand).toContain('3,000');
     });
@@ -1020,7 +942,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
         investmentDb,
       );
 
-      // 換匯 30,000 TWD -> 1,000 USD（剩餘 TWD 70,000）
       await addInvestmentEvent(
         {
           accountId: usAccountId,
@@ -1038,7 +959,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
         investmentDb,
       );
 
-      // 買入 1,500 USD 美股 -> USD 成為 -500
       await addInvestmentEvent(
         {
           accountId: usAccountId,
@@ -1094,10 +1014,8 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       }
 
       const textAfterExpand = getVisibleText(container);
-      // 必須顯示 2 種幣別（含負餘額 USD，不可被隱藏）
       expect(textAfterExpand).toContain('USD');
       expect(textAfterExpand).toContain('-500');
-      // 總現金 = TWD 70,000 + (-500 * 32) = 54,000；持倉現值 = 15 * 120 * 32 = 57,600；總資產 = 111,600
       expect(textAfterExpand).toContain('54,000');
       expect(textAfterExpand).toContain('111,600');
     });
@@ -1112,7 +1030,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      // 點擊「美股」分類篩選
       const usFilterBtn = findButtonByText(container, /^美股/);
       expect(usFilterBtn).toBeDefined();
       usFilterBtn!.click();
@@ -1122,7 +1039,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       expect(usFilteredText).toContain('AAPL');
       expect(usFilteredText).not.toContain('2330');
 
-      // 點擊「台股」分類篩選
       const twFilterBtn = findButtonByText(container, /^台股/);
       expect(twFilterBtn).toBeDefined();
       twFilterBtn!.click();
@@ -1132,7 +1048,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       expect(twFilteredText).toContain('2330');
       expect(twFilteredText).not.toContain('AAPL');
 
-      // 切回「全部」
       const allFilterBtn = findButtonByText(container, /^全部/);
       expect(allFilterBtn).toBeDefined();
       allFilterBtn!.click();
@@ -1154,14 +1069,12 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      // 先點擊 2330 對應的 [交易紀錄 (2) ▾] 展開按鈕
       const lotBtn = findButtonByText(container, /交易紀錄\s*\(2\)/);
       expect(lotBtn).toBeDefined();
       expect(findButtonByText(container, /批次\s*\(2\)/)).toBeUndefined();
       lotBtn!.click();
       await flushAsync();
 
-      // 展開後應可看見「未賣出持倉」及兩個買進批次的日期與個別數量
       const expandedText = getVisibleText(container);
       expect(expandedText).toContain('未賣出持倉');
       expect(expandedText).not.toContain('未沖銷買進批次（個別辨認）');
@@ -1170,7 +1083,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       expect(expandedText).toContain('300');
       expect(expandedText).toContain('200');
 
-      // 點擊「賣出」按鈕應觸發 goToTrade({ mode: 'sell', accountId, symbol, assetName })
       expect(findButtonByText(container, /賣出此標的/)).toBeUndefined();
       const sellBtn = findButtonByText(container, /^賣出$/);
       expect(sellBtn).toBeDefined();
@@ -1198,7 +1110,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      // 修改前 2330 現價為 1000，500 股成本 420,000，未實現損益 +80,000
       expect(getVisibleText(container)).toContain('80,000');
 
       const editPriceBtn = findButtonByText(container, /手動修改市價/);
@@ -1214,7 +1125,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       saveBtn.click();
       await flushAsync(80);
 
-      // 修改後 2330 現價為 1200，500 股新市值 600,000，未實現損益 +180,000
       const updatedText = getVisibleText(container);
       expect(updatedText).toContain('600,000');
       expect(updatedText).toContain('180,000');
@@ -1235,14 +1145,11 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      // 持倉 #3：頂部列不應存在「＋ 帳戶」與「配色：綠漲紅跌 / 紅漲綠跌」切換按鈕
       expect(findButtonByText(container, /＋\s*帳戶/)).toBeUndefined();
       expect(findButtonByText(container, /配色：|紅漲綠跌|綠漲紅跌/)).toBeUndefined();
 
-      // 預設 green_up：正損益應有 text-emerald-600
       expect(container.querySelector('.text-emerald-600')).not.toBeNull();
 
-      // 透過偏好設定切換為 red_up 後，正損益應即時改為 text-rose-600
       const { setPnlScheme } = useInvestmentPreferences();
       setPnlScheme('red_up');
       await flushAsync();
@@ -1269,7 +1176,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
 
       const syncBtn = findButtonByText(container, /同步最新報價/);
       expect(syncBtn).toBeDefined();
-      // 按鈕內部不應包含時間文字（如 HH:mm 或 更新時間）
       expect(syncBtn!.textContent).not.toMatch(/\d{2}:\d{2}|更新於|最後同步|最新資料/);
 
       syncBtn!.click();
@@ -1283,16 +1189,12 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
     });
   });
 
-  // ==========================================================================
-  // 6. App.vue 頂部模式切換與雙導覽列整合
-  // ==========================================================================
   describe('6. 根元件日常／投資雙模式切換 (src/App.vue)', () => {
     it('預設應處於日常模式，頂部模式切換按鈕不得使用 role="tab"，且保留日常 4 個底部導覽分頁', async () => {
       const { container, cleanup } = mountComponent(App);
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      // 既有日常導覽列測試依賴 button[role="tab"] 只包含日常 4 分頁
       const tabs = Array.from(container.querySelectorAll('button[role="tab"]')) as HTMLButtonElement[];
       const tabLabels = tabs.map((t) => (t.textContent || '').trim());
       expect(tabLabels.some((t) => t.includes('明細'))).toBe(true);
@@ -1301,7 +1203,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       expect(tabLabels.some((t) => t.includes('設定'))).toBe(true);
       expect(tabLabels.some((t) => t.includes('持倉'))).toBe(false);
 
-      // 頂部 header 中的投資切換按鈕不可帶有 role="tab"
       const header = container.querySelector('header');
       expect(header).not.toBeNull();
       const headerButtons = Array.from(header!.querySelectorAll('button')) as HTMLButtonElement[];
@@ -1324,7 +1225,6 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       investSwitchBtn.click();
       await flushAsync();
 
-      // 投資模式底部導覽列應具備 5 個分頁：持倉、明細、紀錄、報表、管理，且預設選取持倉
       const invNav = container.querySelector('nav');
       expect(invNav).not.toBeNull();
       const invNavText = invNav!.textContent || '';
@@ -1339,10 +1239,8 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
       );
       expect(holdingsTab?.getAttribute('aria-selected')).toBe('true');
 
-      // 主畫面應呈現 InvestmentHoldingsView 內容（無帳戶時顯示引導文案）
       expect(getVisibleText(container)).toMatch(/建立.*帳戶|持倉/);
 
-      // 點回頂部「日常」按鈕應切回日常記帳模式
       const dailySwitchBtn = Array.from(header.querySelectorAll('button')).find((b) =>
         b.textContent?.includes('日常'),
       ) as HTMLButtonElement;

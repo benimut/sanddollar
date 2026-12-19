@@ -1,14 +1,4 @@
 <script setup lang="ts">
-/**
- * @file PriceHistoryModal.vue
- * @description 同一家商店之同一項產品價格變化圖表全螢幕檢視元件
- *
- * 核心業務職責：
- * 1. 提供「先選商店、再選該商店的產品」互動挑選（複用 SelectModal，支援搜尋與購買次數標註）。
- * 2. 呈現價格摘要指標（最新單價、累計漲跌幅、歷史最低價、歷史最高價）。
- * 3. 整合 Chart.js LineController 繪製單價隨時間變化之折線圖，並支援互動 Tooltip 顯示日期、單價、數量與價差。
- * 4. 呈現依時間降冪排列之歷史購買紀錄列表（日期、單價、數量與前次價差徽章）。
- */
 
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
 import {
@@ -32,7 +22,6 @@ import {
 } from '@/utils/priceHistory';
 import type { ExpenseRecord } from '@/types';
 
-// 註冊 Chart.js 折線圖所需控制器與元件
 Chart.register(
   LineController,
   LineElement,
@@ -44,39 +33,29 @@ Chart.register(
 );
 
 const props = defineProps<{
-  /** 是否顯示價格趨勢視窗 */
   isOpen: boolean;
-  /** 全部歷史消費支出記錄（跨月份） */
   expenses: ExpenseRecord[];
-  /** 預設帶入之商店名稱 */
   initialMerchant: string;
-  /** 預設帶入之產品名稱 */
   initialProductName: string;
 }>();
 
 const emit = defineEmits<{
-  /** 關閉價格趨勢視窗 */
   (e: 'close'): void;
 }>();
 
-// 目前選取之商店與產品
 const selectedMerchant = ref('');
 const selectedProduct = ref('');
 
-// SelectModal 開關狀態
 const isMerchantModalOpen = ref(false);
 const isProductModalOpen = ref(false);
 
-// Chart.js 畫布與實例參考
 const chartCanvasRef = ref<HTMLCanvasElement | null>(null);
 let priceChartInstance: Chart | null = null;
 
-/** 所有含商品紀錄的商店清單 */
 const merchantSummaries = computed<MerchantOptionSummary[]>(() =>
   extractMerchantsWithProducts(props.expenses)
 );
 
-/** 供商店 SelectModal 使用的選項清單 */
 const merchantSelectItems = computed<SelectItem<MerchantOptionSummary>[]>(() =>
   merchantSummaries.value.map((m) => ({
     name: m.merchant,
@@ -85,12 +64,10 @@ const merchantSelectItems = computed<SelectItem<MerchantOptionSummary>[]>(() =>
   }))
 );
 
-/** 目前選定商店買過的所有產品清單 */
 const productSummaries = computed<MerchantProductSummary[]>(() =>
   extractProductsByMerchant(props.expenses, selectedMerchant.value)
 );
 
-/** 供產品 SelectModal 使用的選項清單 */
 const productSelectItems = computed<SelectItem<MerchantProductSummary>[]>(() =>
   productSummaries.value.map((p) => ({
     name: p.name,
@@ -99,15 +76,12 @@ const productSelectItems = computed<SelectItem<MerchantProductSummary>[]>(() =>
   }))
 );
 
-/** 目前選定「商店 × 產品」的價格歷史結果 */
 const historyResult = computed(() =>
   buildProductPriceHistory(props.expenses, selectedMerchant.value, selectedProduct.value)
 );
 
-/** 依時間降冪排列的歷史購買紀錄（最新在上） */
 const descendingHistoryPoints = computed(() => [...historyResult.value.points].reverse());
 
-/** 累計漲跌幅顯示文字與色彩樣式 */
 const changeDisplay = computed(() => {
   const { totalDiff, changePercent } = historyResult.value.summary;
   if (totalDiff === null) {
@@ -138,17 +112,11 @@ const changeDisplay = computed(() => {
   };
 });
 
-/**
- * 格式化單價金額
- */
 function formatPrice(val: number | null): string {
   if (val === null) return '--';
   return `NT$ ${val.toLocaleString()}`;
 }
 
-/**
- * 取得逐筆價差徽章文字與樣式
- */
 function getDiffBadge(diff: number | null): { text: string; className: string } {
   if (diff === null) {
     return { text: '首次', className: 'bg-slate-100 text-slate-500' };
@@ -162,9 +130,6 @@ function getDiffBadge(diff: number | null): { text: string; className: string } 
   return { text: '持平', className: 'bg-slate-100 text-slate-600' };
 }
 
-/**
- * 銷毀既有 Chart.js 實例
- */
 function destroyChart() {
   if (priceChartInstance) {
     priceChartInstance.destroy();
@@ -172,9 +137,6 @@ function destroyChart() {
   }
 }
 
-/**
- * 繪製或更新商品價格變化折線圖
- */
 function renderPriceChart() {
   destroyChart();
   if (!props.isOpen || !chartCanvasRef.value) return;
@@ -271,10 +233,6 @@ function renderPriceChart() {
   });
 }
 
-/**
- * 處理使用者於 SelectModal 切換商店
- * 若新商店不含原本選定的產品，自動選擇該商店購買次數最多的產品
- */
 function handleSelectMerchant(item: SelectItem<MerchantOptionSummary>) {
   selectedMerchant.value = item.name;
   const products = extractProductsByMerchant(props.expenses, item.name);
@@ -282,7 +240,6 @@ function handleSelectMerchant(item: SelectItem<MerchantOptionSummary>) {
   if (keepSame) {
     selectedProduct.value = keepSame.name;
   } else if (products.length > 0) {
-    // 優先選取該店購買次數最多者，次數相同則依自然排序取第一項
     const topProduct = [...products].sort((a, b) => b.purchaseCount - a.purchaseCount)[0];
     selectedProduct.value = topProduct.name;
   } else {
@@ -290,16 +247,10 @@ function handleSelectMerchant(item: SelectItem<MerchantOptionSummary>) {
   }
 }
 
-/**
- * 處理使用者於 SelectModal 切換產品
- */
 function handleSelectProduct(item: SelectItem<MerchantProductSummary>) {
   selectedProduct.value = item.name;
 }
 
-/**
- * 當開啟視窗或初始目標變更時，同步商店與產品並繪製圖表
- */
 watch(
   () => [props.isOpen, props.initialMerchant, props.initialProductName] as const,
   async ([isOpen, initMerchant, initProduct]) => {
@@ -315,9 +266,6 @@ watch(
   { immediate: true }
 );
 
-/**
- * 當選取之商店、產品或歷史支出資料更新時即時重繪圖表
- */
 watch(
   [selectedMerchant, selectedProduct, () => props.expenses],
   async () => {

@@ -1,17 +1,4 @@
 <script setup lang="ts">
-/**
- * @file ExpenseForm.vue
- * @description 消費支出表記錄輸入子表單元件
- *
- * 核心業務職責：
- * 1. 國內/海外模式置頂切換（預設國內）。
- * 2. 店家全螢幕手機友善挑選（依名稱排序）。
- * 3. 購買商品明細右側全螢幕挑選（依名稱排序，取代常買推薦）。
- * 4. 新增商品按鈕置於商品清單下方。
- * 5. 分類與支付方式動態選取「新增」，未填時分別安全 fallback 為「其他」與「現金」。
- * 6. 海外手續費手填金額，自動推導換算百分比與總扣款額。
- * 7. 電子發票掃描整合與本地 IndexedDB 資料持久化。
- */
 
 import { ref, computed, onMounted, watch, nextTick } from 'vue';
 import {
@@ -45,14 +32,10 @@ const emit = defineEmits<{
   (e: 'cancel'): void;
 }>();
 
-/** 是否處於編輯舊記錄模式 */
 const isEditMode = computed(() => !!props.editData && !!props.editData.id);
 
-// ==================== 國內 / 海外切換 ====================
-/** 是否為海外外幣消費（預設為 false 國內） */
 const isForeignExpense = ref(false);
 
-// ==================== 基礎資料狀態 ====================
 const expenseDate = ref(getTodayDateString());
 const merchant = ref('');
 const paymentMethod = ref(DEFAULT_PAYMENT_METHODS[0] || '');
@@ -60,17 +43,13 @@ const customPaymentName = ref('');
 const isAddingPayment = ref(false);
 const paymentSelectRef = ref<HTMLSelectElement | null>(null);
 
-// 店家全螢幕挑選彈窗狀態
 const isMerchantModalOpen = ref(false);
 const merchantOptions = ref<SelectItem<string>[]>([]);
 const distinctMerchants = ref<string[]>([]);
-/** 設定頁標記為常用 (★) 之店家名稱清單 */
 const preferredMerchants = ref<string[]>([]);
 
-/** 觸發新增分類之商品索引（若由全域觸發則為 null） */
 const categoryTargetItemIndex = ref<number | null>(null);
 
-// 使用共用 Composable 管理支出分類
 const {
   categories: expenseCategoryList,
   defaultCategory: defaultExpenseCategory,
@@ -88,23 +67,14 @@ const {
   },
 });
 
-/** 可用支付方式清單（純淨模式預設為空陣列，從資料庫載入自訂項目） */
 const paymentMethodList = ref<string[]>([...DEFAULT_PAYMENT_METHODS]);
-/** 使用者設定的預設支付方式 */
 const defaultPaymentMethod = ref<string>(DEFAULT_PAYMENT_METHODS[0] || '');
 
-/**
- * 支付方式選單動態選項介面
- */
 interface PaymentOptionItem {
   value: string;
   label: string;
 }
 
-/**
- * 支付方式選單動態選項清單
- * 無既有資料時僅提供「+ 新增支付方式...」，有資料時包含既有清單與末尾「+ 新增支付方式...」
- */
 const displayPaymentOptions = computed<PaymentOptionItem[]>(() => {
   if (paymentMethodList.value.length === 0) {
     return [
@@ -117,26 +87,16 @@ const displayPaymentOptions = computed<PaymentOptionItem[]>(() => {
   ];
 });
 
-/** 備註說明輸入字串 */
 const expenseNote = ref('');
 
-/**
- * 表單商品品項介面定義
- */
 interface FormItem {
-  /** 唯一識別碼 */
   id: string;
-  /** 商品品名 */
   name: string;
-  /** 數量 */
   quantity: number;
-  /** 單價 (新台幣或外幣) */
   unitPrice: number;
-  /** 分類名稱 (未選取時為空字串) */
   category: string;
 }
 
-// 預設購買商品明細（至少一列，分類純淨初始為空）
 const items = ref<FormItem[]>([
   {
     id: 'item-1',
@@ -147,47 +107,29 @@ const items = ref<FormItem[]>([
   },
 ]);
 
-/**
- * 獨立折扣折抵項目介面定義
- */
 interface FormDiscount {
-  /** 唯一識別碼 */
   id: string;
-  /** 折抵項目名稱 */
   name: string;
-  /** 折抵金額 (大於等於 0 之正數) */
   amount: number;
-  /** 歸屬分類 */
   category: string;
 }
 
-// 折扣明細清單
 const discounts = ref<FormDiscount[]>([]);
 
-// 表單驗證錯誤狀態
 const errorMessage = ref('');
 const errorField = ref('');
 
-/**
- * 設定表單驗證錯誤訊息與第一個錯誤欄位鍵值
- */
 function setValidationError(field: string, message: string): false {
   errorField.value = field;
   errorMessage.value = message;
   return false;
 }
 
-/**
- * 清除表單驗證錯誤狀態
- */
 function clearValidationError() {
   errorField.value = '';
   errorMessage.value = '';
 }
 
-/**
- * 判斷數值輸入是否為空白或無效數字 (包含 v-model.number 清空後產生的空字串)
- */
 function isBlankOrInvalidNumber(val: unknown): boolean {
   if (val === '' || val === null || val === undefined || typeof val === 'boolean') {
     return true;
@@ -196,33 +138,22 @@ function isBlankOrInvalidNumber(val: unknown): boolean {
   return Number.isNaN(num) || !Number.isFinite(num);
 }
 
-/**
- * 取得欄位錯誤紅框樣式類別
- */
 function errorBorderClass(field: string): string {
   return errorField.value === field ? 'border-rose-500 ring-2 ring-rose-200' : '';
 }
 
-// 海外支出相關欄位
 const foreignExpenseCurrency = ref('USD');
 const foreignExpenseAmount = ref<number | ''>('');
 const netTwdAmount = ref<number | ''>('');
 const feeAmountInput = ref<number | ''>('');
 
-// 電子發票／紙本發票掃描資訊
 const invoiceNumber = ref('');
 const invoiceRandomCode = ref('');
 const isScannerOpen = ref(false);
-/** 發票匯入後之非阻擋核對提醒訊息（例如紙本未辨識日期、折扣上限調整或未歸類提醒） */
 const invoiceImportNotices = ref<string[]>([]);
 
-/**
- * 歷史商品快取資料型別介面
- */
 interface HistoryItemRaw {
-  /** 商品歷史單價 */
   unitPrice?: number;
-  /** 商品歷史分類 */
   category?: string;
 }
 const isItemModalOpen = ref(false);
@@ -239,11 +170,6 @@ watch(merchant, async (val) => {
   }
 });
 
-// ==================== 計算屬性 ====================
-
-/**
- * 判斷商品列是否為有效商品（須同時滿足：品名非空、已選擇有效分類、數量大於 0）
- */
 function isValidFormItem(item: FormItem): boolean {
   const cat = item.category?.trim();
   return (
@@ -268,9 +194,6 @@ const availableDiscountCategories = computed<string[]>(() => {
   return cats;
 });
 
-/**
- * 依分類計算同筆支出中有效商品的小計總和
- */
 const categorySubtotals = computed<Record<string, number>>(() => {
   const map: Record<string, number> = {};
   for (const it of items.value) {
@@ -282,21 +205,12 @@ const categorySubtotals = computed<Record<string, number>>(() => {
   return map;
 });
 
-/**
- * 是否允許新增折扣（須至少有一筆有效商品且有至少一個商品分類）
- */
 const canAddDiscount = computed(() => availableDiscountCategories.value.length > 0);
 
-/**
- * 取得指定折扣項目的分類下拉選項
- */
 function getDiscountCategoryOptions(_disc: FormDiscount): string[] {
   return [...availableDiscountCategories.value];
 }
 
-/**
- * 計算指定索引的折扣項目目前剩餘可折抵上限
- */
 function getMaxDiscountAmount(dIdx: number): number | undefined {
   const target = discounts.value[dIdx];
   if (!target) return undefined;
@@ -311,9 +225,6 @@ function getMaxDiscountAmount(dIdx: number): number | undefined {
   return Math.max(0, categorySubtotals.value[cat] - usedByOthers);
 }
 
-/**
- * 依各分類有效商品小計截斷超額折扣，並清除負數或無效值
- */
 function clampDiscountsToCategoryLimits() {
   const usedByCat: Record<string, number> = {};
   for (const d of discounts.value) {
@@ -333,9 +244,6 @@ function clampDiscountsToCategoryLimits() {
   }
 }
 
-/**
- * 處理折扣金額輸入，即時截斷超過該分類剩餘可折抵上限之數值並同步輸入框顯示
- */
 function handleDiscountAmountInput(dIdx: number, e: Event) {
   const target = e.target as HTMLInputElement | null;
   const disc = discounts.value[dIdx];
@@ -347,14 +255,10 @@ function handleDiscountAmountInput(dIdx: number, e: Event) {
   }
 }
 
-/**
- * 處理折扣分類切換：重新檢核上限
- */
 function handleDiscountCategorySelectChange(_dIdx: number) {
   clampDiscountsToCategoryLimits();
 }
 
-// 商品分類變動時，保留留空待選項目與仍存在於同筆支出商品分類中的折扣項目
 watch(availableDiscountCategories, (cats) => {
   if (isEditMode.value && !isListsLoaded.value) return;
   if (cats.length === 0) {
@@ -365,12 +269,10 @@ watch(availableDiscountCategories, (cats) => {
   clampDiscountsToCategoryLimits();
 });
 
-// 商品數量或單價變動導致分類小計下降時，自動截斷超額折扣
 watch(categorySubtotals, () => {
   clampDiscountsToCategoryLimits();
 });
 
-// 商品小計加總
 const itemsSubtotal = computed(() => {
   return items.value.reduce(
     (sum, item) => sum + (Number(item.quantity) || 0) * (Number(item.unitPrice) || 0),
@@ -378,7 +280,6 @@ const itemsSubtotal = computed(() => {
   );
 });
 
-// 折扣金額加總
 const discountsTotal = computed(() => {
   return discounts.value.reduce((sum, disc) => sum + (Number(disc.amount) || 0), 0);
 });
@@ -393,10 +294,6 @@ watch([isForeignExpense, itemsSubtotal, discountsTotal], () => {
 
 const isListsLoaded = ref(false);
 
-/**
- * 編輯模式下比對設定清單，若舊記錄之分類、支付方式或折扣分類已不存在於目前設定清單中，
- * 則清空該欄位（留空以強制使用者重新選擇有效項目）
- */
 function reconcileEditSelections() {
   if (!isEditMode.value || !isListsLoaded.value) return;
 
@@ -425,7 +322,6 @@ function reconcileEditSelections() {
   }
 }
 
-// 監聽 props.editData 進入編輯模式時完整帶入資料
 watch(
   () => props.editData,
   (data) => {
@@ -471,7 +367,6 @@ watch(
   { immediate: true }
 );
 
-// 海外支出手續費與扣款換算結果
 const foreignExpenseCalc = computed(() => {
   if (!isForeignExpense.value) return null;
   const fAmt = Number(foreignExpenseAmount.value) || 0;
@@ -480,24 +375,17 @@ const foreignExpenseCalc = computed(() => {
   return calculateForeignExpenseWithCustomFee(fAmt, twdAmt, fee);
 });
 
-// 支出最終扣款總額 (台幣)
 const totalExpenseAmount = computed(() => {
   if (isForeignExpense.value) {
     if (netTwdAmount.value !== '' && Number(netTwdAmount.value) > 0) {
       return (Number(netTwdAmount.value) || 0) + (Number(feeAmountInput.value) || 0);
     }
-    return 0; // 若未填寫台幣扣款，以 0 記錄
+    return 0;
   }
   const calc = itemsSubtotal.value - discountsTotal.value;
   return calc > 0 ? calc : 0;
 });
 
-// ==================== 方法邏輯 ====================
-
-/**
- * 載入資料庫中既有之支付方式清單
- * 純淨無預設：空資料庫時保持為空陣列，並自動切換為新增支付方式狀態
- */
 async function loadPaymentMethodsList() {
   try {
     const [list, preferred] = await Promise.all([
@@ -542,9 +430,6 @@ async function loadPaymentMethodsList() {
   }
 }
 
-/**
- * 載入店家清單與常用店家清單供 datalist、快速挑選與常用標籤使用
- */
 async function loadDistinctMerchants() {
   try {
     const [list, preferred] = await Promise.all([
@@ -564,11 +449,6 @@ async function loadDistinctMerchants() {
   }
 }
 
-/**
- * 點選常用店家快速標籤按鈕，填入店家名稱
- *
- * @param name - 常用店家名稱
- */
 function applyPreferredMerchant(name: string) {
   merchant.value = name;
 }
@@ -587,9 +467,6 @@ onMounted(async () => {
   }
 });
 
-/**
- * 開啟商品全螢幕挑選視窗
- */
 async function openItemSelectModal(index: number) {
   activeItemIndex.value = index;
   try {
@@ -605,9 +482,6 @@ async function openItemSelectModal(index: number) {
   isItemModalOpen.value = true;
 }
 
-/**
- * 選定商品帶入
- */
 function handleSelectItem(item: SelectItem<HistoryItemRaw>) {
   const target = items.value[activeItemIndex.value];
   if (target) {
@@ -619,9 +493,6 @@ function handleSelectItem(item: SelectItem<HistoryItemRaw>) {
   }
 }
 
-/**
- * 監聽分類選單變更，選中「新增」時展開輸入框
- */
 function handleCategoryChange(idx: number, e: Event) {
   const target = e.target as HTMLSelectElement;
   if (target.value === '__add_new__') {
@@ -631,9 +502,6 @@ function handleCategoryChange(idx: number, e: Event) {
   }
 }
 
-/**
- * 監聽支付方式選單變更，選中「新增」時展開輸入框
- */
 function handlePaymentChange(e: Event) {
   const target = e.target as HTMLSelectElement;
   if (target.value === '__add_new__') {
@@ -644,9 +512,6 @@ function handlePaymentChange(e: Event) {
   }
 }
 
-/**
- * 新增一列空白購買商品（沿用上一筆商品明細已選分類，若無則帶入預設分類）
- */
 function addItem() {
   const prevCat = items.value[items.value.length - 1]?.category?.trim();
   const inheritedCategory =
@@ -662,9 +527,6 @@ function addItem() {
   });
 }
 
-/**
- * 移除指定索引的購買商品（僅剩一筆時重設為空白預設值，確保至少保留一列）
- */
 function removeItem(index: number) {
   if (items.value.length > 1) {
     items.value.splice(index, 1);
@@ -693,9 +555,6 @@ function handleQuantityFocus(e: FocusEvent) {
   });
 }
 
-/**
- * 新增一筆獨立折抵項目（僅在有有效商品且有可用分類時允許）
- */
 function addDiscount() {
   if (!canAddDiscount.value) return;
   discounts.value.push({
@@ -706,9 +565,6 @@ function addDiscount() {
   });
 }
 
-/**
- * 移除指定索引的折抵項目
- */
 function removeDiscount(index: number) {
   discounts.value.splice(index, 1);
 }
@@ -769,7 +625,6 @@ function handleInvoiceParsed(result: ParsedInvoiceResult) {
     invoiceImportNotices.value.push('發票未辨識出細項品名，已先帶入總計金額，請補填商品品名。');
   }
 
-  // 先重置既有折扣，再依最新商品分類與小計上限套用發票辨識折扣
   discounts.value = [];
   const rawDiscounts = Array.isArray(result.discounts) ? result.discounts : [];
   const normalizedIncomingDiscounts = rawDiscounts
@@ -849,9 +704,6 @@ function handleInvoiceParsed(result: ParsedInvoiceResult) {
   }
 }
 
-/**
- * 開啟歷史店家全螢幕選擇彈窗
- */
 async function openMerchantModal() {
   try {
     const list = await getDistinctMerchants();
@@ -865,17 +717,11 @@ async function openMerchantModal() {
   isMerchantModalOpen.value = true;
 }
 
-/**
- * 處理店家選取
- */
 function handleSelectMerchant(item: SelectItem<string>) {
   merchant.value = item.raw || item.name;
   isMerchantModalOpen.value = false;
 }
 
-/**
- * 重設表單狀態為初始空白
- */
 function resetForm() {
   clearValidationError();
   expenseDate.value = getTodayDateString();
@@ -912,17 +758,11 @@ function resetForm() {
   }
 }
 
-/**
- * 取消編輯舊記錄並通知外部
- */
 function handleCancelEdit() {
   resetForm();
   emit('cancel');
 }
 
-/**
- * 驗證支出表單所有必填與數值邊界規則
- */
 function validateExpenseForm(): boolean {
   clearValidationError();
 
@@ -1005,15 +845,11 @@ function validateExpenseForm(): boolean {
   return true;
 }
 
-/**
- * 送出儲存消費支出記錄
- */
 async function handleSaveExpense() {
   if (!validateExpenseForm()) {
     return;
   }
 
-  // 若使用者正在新增分類且已填寫名稱，先建立並套用至對應品項
   if (showAddCategory.value) {
     const cleanCat = newCategoryName.value.trim();
     if (cleanCat) {
@@ -1024,7 +860,6 @@ async function handleSaveExpense() {
     }
   }
 
-  // 處理支付方式（不允許靜默 fallback）
   let finalPaymentMethod = paymentMethod.value.trim();
   const isAddingState = isAddingPayment.value || finalPaymentMethod === '__add_new__';
   if (isAddingState) {
@@ -1088,10 +923,8 @@ async function handleSaveExpense() {
     updatedAt: Date.now(),
   };
 
-  // 即時快取常買商品
   cacheMerchantItems(record.merchant, record.items);
 
-  // 若為新店家，自動寫入店家設定表（不自動設為常用），並重新整理清單
   if (record.merchant && !distinctMerchants.value.includes(record.merchant)) {
     try {
       await addMerchant(record.merchant);

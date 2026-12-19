@@ -1,13 +1,4 @@
 <script setup lang="ts">
-/**
- * @file RewardForm.vue
- * @description 每月點數與現金回饋登記子表單元件
- *
- * 核心業務職責：
- * 1. 登記每月信用卡回饋、點數折抵等進帳：所屬月份、回饋來源與金額。
- * 2. 嚴格邊界防呆：回饋來源不可為空白，金額必須大於 0。
- * 3. 本地 IndexedDB 持久化：呼叫 addReward / updateReward 並觸發 saved 事件。
- */
 
 import { ref, computed, watch, onMounted } from 'vue';
 import {
@@ -29,18 +20,14 @@ const emit = defineEmits<{
   (e: 'cancel'): void;
 }>();
 
-/** 是否處於編輯舊記錄模式 */
 const isEditMode = computed(() => !!props.editData && !!props.editData.id);
 
-// 歷史回饋來源清單
 const distinctRewardSources = ref<string[]>([]);
-/** 使用者設定的預設回饋來源 */
 const defaultRewardSource = ref('');
 const isAddingSource = ref(false);
 const customSourceName = ref('');
 const selectedSourceOption = ref('');
 
-// 表單狀態
 const rewardMonth = ref(getCurrentMonthString());
 const sourceName = ref('');
 const amount = ref<number | ''>('');
@@ -65,9 +52,6 @@ function errorBorderClass(field: string): string {
 
 const isListsLoaded = ref(false);
 
-/**
- * 編輯模式下比對回饋來源設定清單，若已不存在則清空留空
- */
 function reconcileEditSelections() {
   if (!isEditMode.value || !isListsLoaded.value) return;
   if (
@@ -92,9 +76,6 @@ onMounted(async () => {
   }
 });
 
-/**
- * 載入資料庫中既有之回饋來源清單（只讀取回饋來源設定表，絕不聯集歷史表記錄）
- */
 async function loadDistinctRewardSources() {
   try {
     const [sources, preferred] = await Promise.all([
@@ -110,7 +91,6 @@ async function loadDistinctRewardSources() {
   }
 }
 
-// 監聽 props.editData 進入編輯模式時帶入資料
 watch(
   () => props.editData,
   (data) => {
@@ -129,9 +109,6 @@ watch(
   { immediate: true }
 );
 
-/**
- * 監聽回饋來源選單變更
- */
 function handleSourceSelectChange(e: Event) {
   const target = e.target as HTMLSelectElement;
   if (target.value === '__add_new__') {
@@ -143,18 +120,12 @@ function handleSourceSelectChange(e: Event) {
   }
 }
 
-/**
- * 處理自訂回饋來源輸入
- */
 function handleCustomSourceInput(e: Event) {
   const val = (e.target as HTMLInputElement).value;
   customSourceName.value = val;
   sourceName.value = val;
 }
 
-/**
- * 清空表單狀態
- */
 function resetForm() {
   clearValidationError();
   rewardMonth.value = getCurrentMonthString();
@@ -167,17 +138,11 @@ function resetForm() {
   note.value = '';
 }
 
-/**
- * 取消編輯並清空表單至初始狀態
- */
 function handleCancelEdit() {
   resetForm();
   emit('cancel');
 }
 
-/**
- * 處理儲存回饋登記
- */
 async function handleSaveReward() {
   clearValidationError();
 
@@ -209,7 +174,6 @@ async function handleSaveReward() {
     }
   }
 
-  // 若使用者選取新增來源或自訂輸入名稱非空，自動持久化至回饋來源設定表
   if (isAddingState) {
     try {
       await addRewardSource(cleanSource);

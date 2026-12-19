@@ -1,16 +1,4 @@
 <script setup lang="ts">
-/**
- * @file LotReallocateModal.vue
- * @description 賣出交易買進批次重配彈窗元件
- *
- * 核心職責：
- * 1. 使用原生 <dialog> 呈現批次重配視窗，相容測試環境（無 showModal 時退回 open 屬性）。
- * 2. 透過 getAvailableLotsForSell 還原該筆賣出發生當下之可用買進批次與股數。
- * 3. 整合 LotAllocationPicker 進行手動分配或一鍵 FIFO 填滿，並即時檢核：
- *    - 分配總和必須等於賣出總股數。
- *    - 各批次分配量不得超過可用餘額。
- *    - 透過 validateLedgerMutation 驗證重配後全時間軸後續賣出不致超賣衝突。
- */
 
 import { ref, computed, watch, onMounted, useId } from 'vue';
 import { updateInvestmentEvent } from '@/db/investmentDb';
@@ -31,13 +19,9 @@ import LotAllocationPicker from './LotAllocationPicker.vue';
 
 const props = withDefaults(
   defineProps<{
-    /** 目標賣出投資事件 */
     sellEvent: InvestmentEvent;
-    /** 投資帳戶清單 */
     accounts: InvestmentAccount[];
-    /** 全體投資事件清單 */
     events: InvestmentEvent[];
-    /** 是否開啟彈窗（獨立掛載時預設為 true） */
     isOpen?: boolean;
   }>(),
   {
@@ -60,7 +44,6 @@ const lotAllocations = ref<LotAllocationItem[]>([]);
 const isSaving = ref(false);
 const saveError = ref('');
 
-/** 取得賣出當下可用之買進批次清單 */
 const availableLots = computed<OpenLot[]>(() => {
   if (!props.sellEvent.symbol) return [];
   return getAvailableLotsForSell(
@@ -75,7 +58,6 @@ const availableLots = computed<OpenLot[]>(() => {
 
 const sellQuantity = computed(() => props.sellEvent.quantity ?? 0);
 
-/** 初始化目前批次分配狀態 */
 function initAllocations(): void {
   saveError.value = '';
   const ev = props.sellEvent;
@@ -88,7 +70,6 @@ function initAllocations(): void {
   }
 }
 
-/** 組合候選賣出事件進行全時間軸試算 */
 function buildCandidateSellEvent(): InvestmentEvent {
   const cleaned = lotAllocations.value
     .filter((item) => item.quantity > LEDGER_EPSILON)
@@ -102,7 +83,6 @@ function buildCandidateSellEvent(): InvestmentEvent {
   };
 }
 
-/** 即時檢核錯誤訊息（包含超額、總和不符與全時間序後續賣出衝突） */
 const validationError = computed<string>(() => {
   const sum = lotAllocations.value.reduce((acc, item) => acc + item.quantity, 0);
   if (Math.abs(sum - sellQuantity.value) > LEDGER_EPSILON) {
@@ -133,7 +113,6 @@ const validationError = computed<string>(() => {
   return '';
 });
 
-/** 開啟原生 <dialog>（相容測試環境） */
 function openNativeDialog(): void {
   const el = dialogRef.value;
   if (!el) return;
@@ -146,7 +125,6 @@ function openNativeDialog(): void {
   }
 }
 
-/** 關閉原生 <dialog> */
 function closeNativeDialog(): void {
   const el = dialogRef.value;
   if (!el) return;

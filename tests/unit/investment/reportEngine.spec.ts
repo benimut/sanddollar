@@ -1,9 +1,3 @@
-/**
- * @file reportEngine.spec.ts
- * @description 投資報表引擎 (reportEngine) 與投資報表元件 (InvestmentReportView) 行為驗證紅燈測試
- * 驗證 XIRR 計算、區間績效總覽、4 維度資產配置、月／季／年損益與配息分桶、
- * 標的績效排行與勝率、日線走勢 LOCF 與最大回撤，以及 InvestmentReportView 互動行為。
- */
 
 import 'fake-indexeddb/auto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -26,7 +20,6 @@ import type {
   MarketFxSnapshot,
 } from '@/types/investment';
 
-// Mock Chart.js 實例追蹤陣列，用於驗證圖表渲染、資料更新與銷毀生命週期
 const mockChartInstances: Array<{
   ctx: unknown;
   config: {
@@ -68,7 +61,6 @@ vi.mock('chart.js', async (importOriginal) => {
   };
 });
 
-/** 建立測試用投資帳戶資料 */
 function makeAccount(
   id: number,
   initialCapitalTwd: number,
@@ -85,7 +77,6 @@ function makeAccount(
   };
 }
 
-/** 建立測試用投資事件資料 */
 function makeEvent(
   id: number,
   overrides: Partial<InvestmentEvent> &
@@ -99,7 +90,6 @@ function makeEvent(
   };
 }
 
-/** 建立測試用股價快照 */
 function makePrice(
   symbol: string,
   date: string,
@@ -117,7 +107,6 @@ function makePrice(
   };
 }
 
-/** 建立測試用匯率快照 */
 function makeFx(
   baseCurrency: string,
   date: string,
@@ -150,9 +139,6 @@ function computeXirrNpv(
   }, 0);
 }
 
-/**
- * 建構標準多帳戶／多幣別／多月份綜合測試資料集（所有數值皆獨立手算驗證）
- */
 function buildComprehensiveScenarioData() {
   const accounts: InvestmentAccount[] = [
     makeAccount(1, 200000, '2026-01-01', '台股主帳戶'),
@@ -160,7 +146,6 @@ function buildComprehensiveScenarioData() {
   ];
 
   const events: InvestmentEvent[] = [
-    // 1. 2026-01-05 帳戶 1 買進 2330 100 股 @ 1000，手續費 100 (總成本 100,100；剩餘 TWD 99,900)
     makeEvent(1, {
       accountId: 1,
       date: '2026-01-05',
@@ -173,7 +158,6 @@ function buildComprehensiveScenarioData() {
       unitPrice: 1000,
       fee: 100,
     }),
-    // 2. 2026-01-10 帳戶 2 入金 100,000 TWD
     makeEvent(2, {
       accountId: 2,
       date: '2026-01-10',
@@ -181,7 +165,6 @@ function buildComprehensiveScenarioData() {
       currency: 'TWD',
       amount: 100000,
     }),
-    // 3. 2026-01-10 帳戶 2 換匯 90,000 TWD -> 3,000 USD (均匯 30；TWD 剩 10,000)
     makeEvent(3, {
       accountId: 2,
       date: '2026-01-10',
@@ -192,7 +175,6 @@ function buildComprehensiveScenarioData() {
       toCurrency: 'USD',
       toAmount: 3000,
     }),
-    // 4. 2026-01-15 帳戶 2 買進 VOO 5 股 @ 500 USD，手續費 10 USD (成本 2,510 USD = 75,300 TWD；USD 剩 490)
     makeEvent(4, {
       accountId: 2,
       date: '2026-01-15',
@@ -205,7 +187,6 @@ function buildComprehensiveScenarioData() {
       unitPrice: 500,
       fee: 10,
     }),
-    // 5. 2026-02-10 帳戶 1 賣出 2330 50 股 @ 1200 TWD，手續費 50、稅 180 (淨額 59,770 - 成本 50,050 = +9,720)
     makeEvent(5, {
       accountId: 1,
       date: '2026-02-10',
@@ -220,7 +201,6 @@ function buildComprehensiveScenarioData() {
       tax: 180,
       allocationMode: 'fifo',
     }),
-    // 6. 2026-03-15 帳戶 1 買進 0050 200 股 @ 200 TWD，手續費 50 (成本 40,050；TWD 159,670 - 40,050 = 119,620)
     makeEvent(6, {
       accountId: 1,
       date: '2026-03-15',
@@ -233,7 +213,6 @@ function buildComprehensiveScenarioData() {
       unitPrice: 200,
       fee: 50,
     }),
-    // 7. 2026-03-20 帳戶 1 領取 2330 配息 1,000 TWD (TWD 120,620)
     makeEvent(7, {
       accountId: 1,
       date: '2026-03-20',
@@ -243,7 +222,6 @@ function buildComprehensiveScenarioData() {
       assetName: '台積電',
       amount: 1000,
     }),
-    // 8. 2026-04-05 帳戶 2 領取 VOO 配息 100 USD，預扣稅費 30 USD，實領 70 USD (= 2,100 TWD，費用 900 TWD；USD 560)
     makeEvent(8, {
       accountId: 2,
       date: '2026-04-05',
@@ -254,7 +232,6 @@ function buildComprehensiveScenarioData() {
       amount: 100,
       fee: 30,
     }),
-    // 9. 2026-04-20 帳戶 2 換匯 200 USD -> 6,400 TWD (成本 6,000 -> 已實現匯差 +400；USD 剩 360，TWD 16,400)
     makeEvent(9, {
       accountId: 2,
       date: '2026-04-20',
@@ -265,7 +242,6 @@ function buildComprehensiveScenarioData() {
       toCurrency: 'TWD',
       toAmount: 6400,
     }),
-    // 10. 2026-05-10 帳戶 1 買進 FUND01 1,000 單位 @ 20 TWD (成本 20,000；TWD 100,620)
     makeEvent(10, {
       accountId: 1,
       date: '2026-05-10',
@@ -278,7 +254,6 @@ function buildComprehensiveScenarioData() {
       unitPrice: 20,
       fee: 0,
     }),
-    // 11. 2026-05-20 帳戶 1 賣出 2330 20 股 @ 900 TWD，手續費 20、稅 54 (淨額 17,926 - 成本 20,020 = -2,094；TWD 118,546)
     makeEvent(11, {
       accountId: 1,
       date: '2026-05-20',
@@ -313,9 +288,7 @@ function buildComprehensiveScenarioData() {
 }
 
 describe('投資報表計算引擎 (reportEngine)', () => {
-  // ==========================================================================
   // 1. calculateXirr 年化內部報酬率
-  // ==========================================================================
   describe('calculateXirr - 年化內部報酬率計算', () => {
     it('單筆投入與一年後終值應計算出精確 XIRR（-100,000 於 2026-01-01，+120,000 於 2027-01-01 約為 0.20）', () => {
       const rate = calculateXirr([
@@ -328,7 +301,6 @@ describe('投資報表計算引擎 (reportEngine)', () => {
     });
 
     it('應正確計算多年度複利與負報酬 XIRR', () => {
-      // 兩年期（2026-01-01 ~ 2028-01-01 為 730 天 = 2.0 年）：(1 + r)^2 = 1.21 -> r = 0.10
       const twoYearPositive = calculateXirr([
         { date: '2026-01-01', amount: -100000 },
         { date: '2028-01-01', amount: 121000 },
@@ -336,7 +308,6 @@ describe('投資報表計算引擎 (reportEngine)', () => {
       expect(twoYearPositive).not.toBeNull();
       expect(twoYearPositive!).toBeCloseTo(0.1, 6);
 
-      // 一年期虧損 15%：-100,000 -> +85,000 => r = -0.15
       const oneYearLoss = calculateXirr([
         { date: '2026-01-01', amount: -100000 },
         { date: '2027-01-01', amount: 85000 },
@@ -358,11 +329,9 @@ describe('投資報表計算引擎 (reportEngine)', () => {
       expect(Number.isFinite(rate!)).toBe(true);
       expect(rate!).toBeGreaterThan(0);
 
-      // 獨立驗算 NPV 必須趨近於 0
       const npv = computeXirrNpv(cashFlows, rate!);
       expect(Math.abs(npv)).toBeLessThan(1e-3);
 
-      // 打亂順序傳入，結果應完全一致
       const shuffledRate = calculateXirr([
         cashFlows[2],
         cashFlows[0],
@@ -403,9 +372,6 @@ describe('投資報表計算引擎 (reportEngine)', () => {
     });
   });
 
-  // ==========================================================================
-  // 2. 區間績效總覽 (overview) 與 帳戶／日期篩選
-  // ==========================================================================
   describe('generateInvestmentReport - 區間績效總覽 (overview)', () => {
     it('全帳戶全區間（2026-01-01 ~ 2026-06-30）各項總覽指標與 XIRR 應與獨立手算完全相符', () => {
       const { accounts, events, priceSnapshots, fxSnapshots } =
@@ -423,7 +389,6 @@ describe('投資報表計算引擎 (reportEngine)', () => {
 
       const { overview } = report;
 
-      // 1. 期末總資產、累積淨投入、現金總約當台幣
       expect(overview.netCapitalTwd).toBe(300000);
       expect(overview.totalCashTwd).toBe(146466);
       expect(overview.totalCostTwd).toBe(165380);
@@ -431,7 +396,6 @@ describe('投資報表計算引擎 (reportEngine)', () => {
       expect(overview.unrealizedPnlTwd).toBe(18020);
       expect(overview.totalAssetsTwd).toBe(329866);
 
-      // 2. 各幣別可用現金明細（TWD 134,946；USD 360 @ 32 = 11,520）
       const twdCash = overview.cashBalances.find((c) => c.currency === 'TWD');
       const usdCash = overview.cashBalances.find((c) => c.currency === 'USD');
       expect(twdCash).toBeDefined();
@@ -442,7 +406,6 @@ describe('投資報表計算引擎 (reportEngine)', () => {
       expect(usdCash!.fxRateToTwd).toBe(32);
       expect(usdCash!.twdEquivalent).toBe(11520);
 
-      // 3. 區間已實現價差、配息、已實現匯差、總費用
       expect(overview.realizedTradingPnlTwd).toBe(7626);
       expect(overview.dividendTwd).toBe(3100);
       expect(overview.realizedFxPnlTwd).toBe(400);
@@ -480,7 +443,6 @@ describe('投資報表計算引擎 (reportEngine)', () => {
       });
 
       const { overview } = report;
-      // 帳戶 1：淨投入 200,000；現金 TWD 118,546；持倉成本 30030+40050+20000=90,080；現值 33000+42000+22000=97,000
       expect(overview.netCapitalTwd).toBe(200000);
       expect(overview.totalCashTwd).toBe(118546);
       expect(overview.totalCostTwd).toBe(90080);
@@ -507,15 +469,9 @@ describe('投資報表計算引擎 (reportEngine)', () => {
       });
 
       const { overview } = report;
-      // 期末截至 2026-06-30 之持倉與總資產仍維持完整帳戶重放結果
       expect(overview.totalAssetsTwd).toBe(329866);
       expect(overview.netCapitalTwd).toBe(300000);
 
-      // 但區間流量指標僅統計 Q2 (2026-04-01 ~ 2026-06-30)：
-      // - 5/20 賣出 2330：-2,094（排除 2/10 +9,720）
-      // - 4/05 VOO 配息：+2,100（排除 3/20 +1,000）
-      // - 4/20 USD->TWD 匯差：+400
-      // - 費用：4/05 預扣 900 + 5/20 賣出 74 = 974
       expect(overview.realizedTradingPnlTwd).toBe(-2094);
       expect(overview.dividendTwd).toBe(2100);
       expect(overview.realizedFxPnlTwd).toBe(400);
@@ -523,9 +479,6 @@ describe('投資報表計算引擎 (reportEngine)', () => {
     });
   });
 
-  // ==========================================================================
-  // 3. 4 維度資產配置 (allocations)
-  // ==========================================================================
   describe('generateInvestmentReport - 4 維度資產配置 (allocations)', () => {
     it('應正確產出 byAssetClass（股票／ETF／基金／現金）、byAccount 與 byCurrency，且各維度 ratio 加總等於 1', () => {
       const { accounts, events, priceSnapshots, fxSnapshots } =
@@ -540,7 +493,6 @@ describe('投資報表計算引擎 (reportEngine)', () => {
         endDate: '2026-06-30',
       });
 
-      // 1. byAssetClass: 股票 33,000 / ETF 128,400 / 基金 22,000 / 現金 146,466
       const stockSlice = allocations.byAssetClass.find((s) => s.label === '股票');
       const etfSlice = allocations.byAssetClass.find((s) => s.label === 'ETF');
       const fundSlice = allocations.byAssetClass.find((s) => s.label === '基金');
@@ -551,19 +503,16 @@ describe('投資報表計算引擎 (reportEngine)', () => {
       expect(fundSlice?.amountTwd).toBe(22000);
       expect(cashSlice?.amountTwd).toBe(146466);
 
-      // 2. byAccount: 帳戶 1 = 215,546；帳戶 2 = 114,320
       const acc1Slice = allocations.byAccount.find((s) => s.label === '台股主帳戶');
       const acc2Slice = allocations.byAccount.find((s) => s.label === '美股複委託');
       expect(acc1Slice?.amountTwd).toBe(215546);
       expect(acc2Slice?.amountTwd).toBe(114320);
 
-      // 3. byCurrency: TWD = 231,946；USD = 97,920
       const twdSlice = allocations.byCurrency.find((s) => s.label === 'TWD');
       const usdSlice = allocations.byCurrency.find((s) => s.label === 'USD');
       expect(twdSlice?.amountTwd).toBe(231946);
       expect(usdSlice?.amountTwd).toBe(97920);
 
-      // 4. 四個維度的 ratio 加總必須全部等於 1
       for (const dimension of [
         allocations.bySymbolTop5,
         allocations.byAssetClass,
@@ -630,15 +579,11 @@ describe('投資報表計算引擎 (reportEngine)', () => {
     });
   });
 
-  // ==========================================================================
-  // 4. 區間已實現損益與配息分桶 (periodPnlBars)
-  // ==========================================================================
   describe('generateInvestmentReport - 區間已實現損益與配息分桶 (periodPnlBars)', () => {
     it('應支援 periodBucket = "month" | "quarter" | "year" 正確分桶並彙總價差、匯差與配息', () => {
       const { accounts, events, priceSnapshots, fxSnapshots } =
         buildComprehensiveScenarioData();
 
-      // 月分桶
       const monthlyReport = generateInvestmentReport({
         accounts,
         events,
@@ -673,7 +618,6 @@ describe('投資報表計算引擎 (reportEngine)', () => {
       const mayBar = monthlyReport.periodPnlBars.find((b) => b.period === '2026-05')!;
       expect(mayBar.realizedTradingPnlTwd).toBe(-2094);
 
-      // 季分桶
       const quarterlyReport = generateInvestmentReport({
         accounts,
         events,
@@ -701,7 +645,6 @@ describe('投資報表計算引擎 (reportEngine)', () => {
         dividendTwd: 2100,
       });
 
-      // 年分桶
       const yearlyReport = generateInvestmentReport({
         accounts,
         events,
@@ -722,9 +665,6 @@ describe('投資報表計算引擎 (reportEngine)', () => {
     });
   });
 
-  // ==========================================================================
-  // 5. 標的績效排行表 (symbolRankings)
-  // ==========================================================================
   describe('generateInvestmentReport - 標的績效排行表 (symbolRankings)', () => {
     it('應正確計算各標的交易次數、已實現損益、配息、未實現損益、勝率、累計費用、總報酬率與 openLots 批次明細', () => {
       const { accounts, events, priceSnapshots, fxSnapshots } =
@@ -741,14 +681,14 @@ describe('投資報表計算引擎 (reportEngine)', () => {
 
       const tsmc = symbolRankings.find((r) => r.symbol === '2330');
       expect(tsmc).toBeDefined();
-      expect(tsmc!.tradeCount).toBe(3); // 1 買 + 2 賣
+      expect(tsmc!.tradeCount).toBe(3);
       expect(tsmc!.sellCount).toBe(2);
-      expect(tsmc!.winSellCount).toBe(1); // 2 月獲利 9720、5 月虧損 -2094
+      expect(tsmc!.winSellCount).toBe(1);
       expect(tsmc!.winRate).toBeCloseTo(0.5, 6);
       expect(tsmc!.realizedPnlTwd).toBe(7626);
       expect(tsmc!.dividendTwd).toBe(1000);
       expect(tsmc!.unrealizedPnlTwd).toBe(2970);
-      expect(tsmc!.totalFeesTwd).toBe(404); // 100 + 230 + 74
+      expect(tsmc!.totalFeesTwd).toBe(404);
       expect(tsmc!.totalReturnTwd).toBe(11596);
       expect(tsmc!.totalReturnRate).toBeCloseTo(11596 / 100100, 5);
       expect(tsmc!.openLots).toHaveLength(1);
@@ -766,16 +706,13 @@ describe('投資報表計算引擎 (reportEngine)', () => {
       expect(voo!.realizedPnlTwd).toBe(0);
       expect(voo!.dividendTwd).toBe(2100);
       expect(voo!.unrealizedPnlTwd).toBe(11100);
-      expect(voo!.totalFeesTwd).toBe(1200); // 買入手續費 10*30=300 + 配息預扣 30*30=900
+      expect(voo!.totalFeesTwd).toBe(1200);
       expect(voo!.totalReturnTwd).toBe(13200);
       expect(voo!.openLots).toHaveLength(1);
       expect(voo!.openLots[0].remainingQuantity).toBe(5);
     });
   });
 
-  // ==========================================================================
-  // 6. 日線走勢與最大回撤 (dailySeries)
-  // ==========================================================================
   describe('generateInvestmentReport - 日線走勢與最大回撤 (dailySeries)', () => {
     it('休市日應自動沿用前日市價與匯率 (LOCF)，並正確繪製每日總資產與累積淨投入及計算最大回撤', () => {
       const accounts = [makeAccount(1, 100000, '2026-01-01', '台股測試帳戶')];
@@ -794,12 +731,7 @@ describe('投資報表計算引擎 (reportEngine)', () => {
         }),
       ];
 
-      // 1/01: 100,000
-      // 1/02: 120,000 (第一波高點)
       // 1/03 ~ 1/04: 休市（無快照 -> LOCF 維持 120,000）
-      // 1/05: 96,000  (第一波回撤 24,000 / 20%)
-      // 1/06: 150,000 (第二波新高點)
-      // 1/07: 112,500 (第二波谷底：回撤 37,500 / 25% <- 應勝出為最大回撤)
       const priceSnapshots: MarketPriceSnapshot[] = [
         makePrice('2330', '2026-01-01', 1000),
         makePrice('2330', '2026-01-02', 1200),
@@ -827,15 +759,12 @@ describe('投資報表計算引擎 (reportEngine)', () => {
         '2026-01-07',
       ]);
 
-      // 驗證休市日 1/03 與 1/04 沿用 1/02 的 1,200 元市價
       expect(dailySeries.points[2].totalAssetsTwd).toBe(120000);
       expect(dailySeries.points[3].totalAssetsTwd).toBe(120000);
-      // 驗證每日累積淨投入維持 100,000
       for (const pt of dailySeries.points) {
         expect(pt.netCapitalTwd).toBe(100000);
       }
 
-      // 驗證最大回撤：peakDate = 2026-01-06 (150,000), troughDate = 2026-01-07 (112,500)
       expect(dailySeries.peakDate).toBe('2026-01-06');
       expect(dailySeries.troughDate).toBe('2026-01-07');
       expect(dailySeries.maxDrawdownAmountTwd).toBe(37500);
@@ -898,7 +827,6 @@ describe('投資報表計算引擎 (reportEngine)', () => {
     it('期間內曾出現負台幣與負外幣現金餘額（先買後補入金）時，日線走勢、overview.totalCashTwd、cashBalances 與報酬率皆須忠實扣減負現金，且外幣負餘額匯率不可退回 1', () => {
       const accounts = [makeAccount(1, 10000, '2026-01-01', '負現金測試帳戶')];
       const events: InvestmentEvent[] = [
-        // 1/02 換匯 6,000 TWD -> 200 USD（均匯 30；TWD 剩 4,000）
         makeEvent(1, {
           accountId: 1,
           date: '2026-01-02',
@@ -909,7 +837,6 @@ describe('投資報表計算引擎 (reportEngine)', () => {
           toCurrency: 'USD',
           toAmount: 200,
         }),
-        // 1/02 買入台股 2330 20 股 @ 1,000 TWD -> TWD 餘額變成 -16,000
         makeEvent(2, {
           accountId: 1,
           date: '2026-01-02',
@@ -922,7 +849,6 @@ describe('投資報表計算引擎 (reportEngine)', () => {
           unitPrice: 1000,
           fee: 0,
         }),
-        // 1/02 買入美股 AAPL 5 股 @ 100 USD -> USD 餘額變成 -300
         makeEvent(3, {
           accountId: 1,
           date: '2026-01-02',
@@ -935,7 +861,6 @@ describe('投資報表計算引擎 (reportEngine)', () => {
           unitPrice: 100,
           fee: 0,
         }),
-        // 1/04 補入金 20,000 TWD -> TWD 變為 +4,000，USD 維持 -300
         makeEvent(4, {
           accountId: 1,
           date: '2026-01-04',
@@ -965,12 +890,6 @@ describe('投資報表計算引擎 (reportEngine)', () => {
         endDate: '2026-01-05',
       });
 
-      // 1. 驗證日線資產走勢（含 1/02 雙負現金與 1/04 補入金後）
-      // 1/01: cash=10000, mv=0, total=10000
-      // 1/02: cash=-16000 + (-300*30) = -25000, mv=20000 + 15000 = 35000, total=10000
-      // 1/03: cash=-25000, mv=35000, total=10000
-      // 1/04: cash=4000 + (-9000) = -5000, mv=35000, total=30000
-      // 1/05: cash=4000 + (-300*32) = -5600, mv=22000 + 19200 = 41200, total=35600
       expect(report.dailySeries.points.map((p) => p.cashTwd)).toEqual([
         10000,
         -25000,
@@ -993,7 +912,6 @@ describe('投資報表計算引擎 (reportEngine)', () => {
         35600,
       ]);
 
-      // 2. 驗證總覽期末現金、cashBalances 與報酬率
       const { overview } = report;
       expect(overview.netCapitalTwd).toBe(30000);
       expect(overview.totalCashTwd).toBeCloseTo(-5600, 6);
@@ -1010,11 +928,9 @@ describe('投資報表計算引擎 (reportEngine)', () => {
 
       expect(usdCash).toBeDefined();
       expect(usdCash!.balance).toBeCloseTo(-300, 6);
-      // 外幣負餘額換算匯率不可錯誤退回 1
       expect(usdCash!.fxRateToTwd).toBeCloseTo(32, 6);
       expect(usdCash!.twdEquivalent).toBeCloseTo(-9600, 6);
 
-      // 3. 即使未提供任何匯率快照，負外幣現金池也應沿用 lastKnownAvgRate (30)，不可退回 1
       const noFxReport = generateInvestmentReport({
         accounts,
         events,
@@ -1033,9 +949,6 @@ describe('投資報表計算引擎 (reportEngine)', () => {
   });
 });
 
-// ============================================================================
-// 7. InvestmentReportView.vue 元件行為驗證測試
-// ============================================================================
 describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測試', () => {
   beforeEach(async () => {
     mockChartInstances.length = 0;
@@ -1134,12 +1047,10 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
     await flushAsyncWork();
 
     try {
-      // 驗證預設呈現 3 張 Chart.js 圖表之 canvas（Line、Doughnut/Pie、Bar）
       const canvases = container.querySelectorAll('canvas');
       expect(canvases.length).toBeGreaterThanOrEqual(3);
       expect(mockChartInstances.length).toBeGreaterThanOrEqual(3);
 
-      // 驗證畫面呈現從 investmentDb 載入之帳戶選項與期末總資產 329,866
       const text = container.textContent ?? '';
       expect(text).toContain('台股主帳戶');
       expect(text).toContain('美股複委託');
@@ -1171,7 +1082,6 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
       );
       expect(accountSelect).not.toBeNull();
 
-      // 選擇「台股主帳戶」(value = '1')
       const targetOption = Array.from(accountSelect!.options).find((opt) =>
         opt.textContent?.includes('台股主帳戶'),
       );
@@ -1181,8 +1091,8 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
       await flushAsyncWork();
 
       const text = (container.textContent ?? '').replace(/,/g, '');
-      expect(text).toContain('215546'); // 帳戶 1 總資產
-      expect(text).toContain('200000'); // 帳戶 1 淨投入
+      expect(text).toContain('215546');
+      expect(text).toContain('200000');
       expect(text).not.toContain('329866');
     } finally {
       cleanup();
@@ -1211,21 +1121,18 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
       expect(startInput).not.toBeNull();
       expect(endInput).not.toBeNull();
 
-      // 1. 近 1 月 (2026-05-15 ~ 2026-06-15)
       const thisMonthBtn = findButton('近1月') ?? findButton('近 1 月');
       expect(thisMonthBtn).toBeDefined();
       thisMonthBtn!.click();
       await flushAsyncWork();
       expect(startInput!.value).toBe('2026-05-15');
 
-      // 2. 近 3 月 (2026-03-15 起)
       const threeMonthBtn = findButton('近3月') ?? findButton('近 3 月');
       expect(threeMonthBtn).toBeDefined();
       threeMonthBtn!.click();
       await flushAsyncWork();
       expect(startInput!.value).toBe('2026-03-15');
 
-      // 3. 今年 (2026-01-01 起)
       const ytdBtn = findButton('今年');
       expect(ytdBtn).toBeDefined();
       ytdBtn!.click();
@@ -1236,14 +1143,12 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
       expect(overviewText).not.toContain('年化報酬率');
       expect(overviewText).not.toContain('XIRR');
 
-      // 4. 全部
       const allBtn = findButton('全部');
       expect(allBtn).toBeDefined();
       allBtn!.click();
       await flushAsyncWork();
       expect(startInput!.value).toBe('2026-01-01');
 
-      // 5. 自訂日期（例如僅查 2026-02-01 ~ 2026-02-28，該月僅有 2330 已實現獲利 9,720）
       startInput!.value = '2026-02-01';
       startInput!.dispatchEvent(new Event('input'));
       startInput!.dispatchEvent(new Event('change'));
@@ -1277,7 +1182,6 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
           .filter((inst) => types.includes(inst.config?.type ?? ''))
           .pop();
 
-      // 切換圓餅圖 4 維度（依標的 -> 依類別 -> 依帳戶 -> 依幣別）
       const pieBefore = getLatestChartByType(['doughnut', 'pie']);
       expect(pieBefore).toBeDefined();
 
@@ -1290,7 +1194,6 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
 
       expect(pieBefore!.destroy).toHaveBeenCalled();
 
-      // 最後切回「幣別」驗證 labels 包含 TWD 與 USD
       findBtnByText('幣別')!.click();
       await flushAsyncWork();
       const currencyPie = getLatestChartByType(['doughnut', 'pie']);
@@ -1298,7 +1201,6 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
         expect.arrayContaining(['TWD', 'USD']),
       );
 
-      // 切換長條圖 月／季／年
       const barBefore = getLatestChartByType(['bar']);
       expect(barBefore).toBeDefined();
 
@@ -1337,7 +1239,6 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
     await flushAsyncWork();
 
     try {
-      // 切換到 YTD / 全部確保有完整交易資料
       const allBtn = Array.from(
         container.querySelectorAll<HTMLButtonElement>('button'),
       ).find((b) => b.textContent?.trim() === '全部');
@@ -1346,7 +1247,6 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
         await flushAsyncWork();
       }
 
-      // 尋找 2330 標的之點擊展開觸發元素（按鈕或整列）
       const tsmcTrigger =
         container.querySelector<HTMLElement>('[data-testid="ranking-row-2330"]') ??
         Array.from(container.querySelectorAll<HTMLElement>('button, tr, [role="button"]')).find(
@@ -1360,7 +1260,6 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
       const rawText = container.textContent ?? '';
       expect(rawText).toContain('未賣出持倉明細');
       const text = rawText.replace(/,/g, '');
-      // 展開後應可見 2330 剩餘批次明細：買進日 2026-01-05、剩餘 30 股、單位成本 1001
       expect(text).toContain('2026-01-05');
       expect(text).toContain('30');
       expect(text).toContain('1001');
@@ -1383,7 +1282,6 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
       app.mount(container);
       await flushAsyncWork();
 
-      // 切換至「近3月」(2026-04-01 ~ 2026-06-30)，使畫面同時呈現正報酬 (+29,866) 與負已實現價差 (-2,094)
       const threeMonthBtn = Array.from(
         container.querySelectorAll<HTMLButtonElement>('button'),
       ).find((b) => b.textContent?.replace(/\s+/g, '') === '近3月');
@@ -1410,7 +1308,6 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
       };
     };
 
-    // 1. 未傳入 pnlScheme 時，預設必為綠賺紅賠
     const defaultMount = await mountWithScheme();
     try {
       expect(defaultMount.positiveEl.classList.contains('text-emerald-600')).toBe(true);
@@ -1421,7 +1318,6 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
       defaultMount.cleanup();
     }
 
-    // 2. 傳入 'green_up' 與 'intl' 時皆為綠賺紅賠
     for (const scheme of ['green_up', 'intl']) {
       const res = await mountWithScheme(scheme);
       try {
@@ -1434,7 +1330,6 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
       }
     }
 
-    // 3. 傳入 'red_up' 與 'tw' 時皆為紅賺綠賠
     for (const scheme of ['red_up', 'tw']) {
       const res = await mountWithScheme(scheme);
       try {
@@ -1452,7 +1347,6 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-06-30T12:00:00+08:00'));
 
-    // 補充一個橫跨至 2025 年的帳戶與 2025-10-15 配息事件，區分近 6 月與近 1 年的報表數據
     const extraAccountId = await addInvestmentAccount(
       {
         name: '歷史配息帳戶',
@@ -1501,7 +1395,6 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
       expect(sixMonthBtn, '畫面上應存在「近 6 月」快選按鈕').toBeDefined();
       expect(oneYearBtn, '畫面上應存在「近 1 年」快選按鈕').toBeDefined();
 
-      // 先切換至「近 1 月」（2026-05-30 ~ 2026-06-30 無配息），確保後續快選確實觸發數據重算
       const thisMonthBtn = findButtonByNormalizedText('近1月');
       expect(thisMonthBtn).toBeDefined();
       thisMonthBtn!.click();
@@ -1509,7 +1402,6 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
       expect(startInput!.value).toBe('2026-05-30');
       expect((container.textContent ?? '').replace(/,/g, '')).not.toContain('+3100');
 
-      // 1. 點擊「近 6 月」：日期應涵蓋約半年（2025-12-30 ~ 2026-01-01 起至 2026-06-30），含 2026 年配息 3,100（不含 2025-10-15）
       sixMonthBtn!.click();
       await flushAsyncWork();
       expect(endInput!.value).toBe('2026-06-30');
@@ -1518,7 +1410,6 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
       expect(sixMonthText).toContain('+3100');
       expect(sixMonthText).not.toContain('+3600');
 
-      // 2. 點擊「近 1 年」：日期應涵蓋約一年（2025-06-30 ~ 2025-07-01 起至 2026-06-30），納入 2025-10-15 配息使合計達 3,600
       oneYearBtn!.click();
       await flushAsyncWork();
       expect(endInput!.value).toBe('2026-06-30');
@@ -1531,14 +1422,10 @@ describe('InvestmentReportView.vue - 投資報表視圖互動與圖表整合測�
   });
 });
 
-// ============================================================================
-// 8. reportEngine 日線模擬對齊 ledgerEngine 一致性驗證
-// ============================================================================
 describe('reportEngine - 日線模擬對齊 ledgerEngine 一致性驗證', () => {
   it('手動指定批次 (allocationMode: "manual") 部分賣出後，無市價快照之日線應反映指定沖銷後的剩餘帳面成本（與 replayLedger 一致）', () => {
     const accounts = [makeAccount(1, 100000, '2026-01-01', '個別辨認測試帳戶')];
     const events: InvestmentEvent[] = [
-      // 批次 #1：較早買入之低成本 10 股 @ 500 (成本 5,000)
       makeEvent(1, {
         accountId: 1,
         date: '2026-01-01',
@@ -1551,7 +1438,6 @@ describe('reportEngine - 日線模擬對齊 ledgerEngine 一致性驗證', () =>
         unitPrice: 500,
         fee: 0,
       }),
-      // 批次 #2：較晚買入之高成本 10 股 @ 1,000 (成本 10,000)
       makeEvent(2, {
         accountId: 1,
         date: '2026-01-02',
@@ -1564,7 +1450,6 @@ describe('reportEngine - 日線模擬對齊 ledgerEngine 一致性驗證', () =>
         unitPrice: 1000,
         fee: 0,
       }),
-      // 2026-01-03 手動指定賣出高成本批次 #2 中的 6 股 @ 1,200 (收回現金 7,200；批次 #2 剩 4 股成本 4,000，批次 #1 仍剩 10 股成本 5,000)
       makeEvent(3, {
         accountId: 1,
         date: '2026-01-03',
@@ -1590,7 +1475,6 @@ describe('reportEngine - 日線模擬對齊 ledgerEngine 一致性驗證', () =>
       endDate: '2026-01-03',
     });
 
-    // 每日日線在無市價快照時，其現金與持倉剩餘帳面成本須與 replayLedger 完全對齊
     for (const point of report.dailySeries.points) {
       const ledgerAtDay = replayLedger(
         accounts,
@@ -1606,7 +1490,6 @@ describe('reportEngine - 日線模擬對齊 ledgerEngine 一致性驗證', () =>
       expect(point.totalAssetsTwd).toBeCloseTo(expectedCash + expectedCost, 6);
     }
 
-    // 明確檢核 2026-01-03：剩餘成本應為 5,000 + 4,000 = 9,000（而非 FIFO 錯誤扣減後的 12,000）
     const day3 = report.dailySeries.points.find((p) => p.date === '2026-01-03')!;
     expect(day3.cashTwd).toBe(92200);
     expect(day3.marketValueTwd).toBe(9000);
@@ -1616,7 +1499,6 @@ describe('reportEngine - 日線模擬對齊 ledgerEngine 一致性驗證', () =>
   it('反分割畸零股退現 (reverse_split 附 amount) 時，對各批次原幣剩餘成本的沖減比例應與 replayLedger 完全一致', () => {
     const accounts = [makeAccount(1, 0, '2026-01-01', '外幣反分割測試帳戶')];
     const events: InvestmentEvent[] = [
-      // 2026-01-01：以 1 USD = 30 TWD 換匯並買進批次 #3（5 股 @ 100 USD -> 原幣成本 500 USD，台幣成本 15,000 TWD）
       makeEvent(1, {
         accountId: 1,
         date: '2026-01-01',
@@ -1646,7 +1528,6 @@ describe('reportEngine - 日線模擬對齊 ledgerEngine 一致性驗證', () =>
         unitPrice: 100,
         fee: 0,
       }),
-      // 2026-01-02：以 1 USD = 40 TWD 換匯並買進批次 #6（10 股 @ 100 USD -> 原幣成本 1,000 USD，台幣成本 40,000 TWD）
       makeEvent(4, {
         accountId: 1,
         date: '2026-01-02',
@@ -1676,8 +1557,6 @@ describe('reportEngine - 日線模擬對齊 ledgerEngine 一致性驗證', () =>
         unitPrice: 100,
         fee: 0,
       }),
-      // 2026-01-03：4 合 1 反分割 + 畸零股退現 300 USD（佔總原幣成本 1,500 USD 之 20%）
-      // 兩批次應各自依原幣剩餘成本比例沖減 20%：#3 剩 12,000 TWD (1.25 股)，#6 剩 32,000 TWD (1.75 股)
       makeEvent(7, {
         accountId: 1,
         date: '2026-01-03',
@@ -1689,7 +1568,6 @@ describe('reportEngine - 日線模擬對齊 ledgerEngine 一致性驗證', () =>
         ratioDenominator: 4,
         amount: 300,
       }),
-      // 2026-01-04：手動賣出批次 #3 全部 1.25 股，藉此驗證個別批次在反分割後的剩餘成本亦與 replayLedger 一致
       makeEvent(8, {
         accountId: 1,
         date: '2026-01-04',
@@ -1736,11 +1614,9 @@ describe('reportEngine - 日線模擬對齊 ledgerEngine 一致性驗證', () =>
       expect(point.marketValueTwd).toBeCloseTo(expectedCostTwd, 6);
     }
 
-    // 2026-01-03 反分割後合計剩餘台幣成本應為 12,000 + 32,000 = 44,000
     const day3 = report.dailySeries.points.find((p) => p.date === '2026-01-03')!;
     expect(day3.marketValueTwd).toBeCloseTo(44000, 6);
 
-    // 2026-01-04 賣出批次 #3 後，剩餘批次 #6 之台幣成本應為 32,000
     const day4 = report.dailySeries.points.find((p) => p.date === '2026-01-04')!;
     expect(day4.marketValueTwd).toBeCloseTo(32000, 6);
   });

@@ -1,16 +1,4 @@
 <script setup lang="ts">
-/**
- * @file SettingsView.vue
- * @description Sand Dollar 設定與維護管理主視圖元件
- *
- * 核心業務職責：
- * 1. 分類管理 (Category CRUD)：支援支出分類與收入分類切換、新增、編輯名稱與刪除。
- * 2. 支付方式管理 (Payment Method CRUD)：支援自訂支付方式新增、編輯與刪除。
- * 3. 收入來源管理 (Income Source CRUD)：支援常用收入來源新增、編輯與刪除。
- * 4. 回饋來源管理 (Reward Source CRUD)：支援回饋來源名稱新增、編輯與刪除。
- * 5. 資料備份與還原：整合 exportBackupData、previewBackupImport 與 importBackupData，支援本機 JSON 備份匯出與預覽確認合併匯入。
- * 6. 危險操作區域：支援清空全庫資料 (clearAllDatabaseData)，具備嚴謹二次防呆警示機制。
- */
 
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import SettingsItemManager from './SettingsItemManager.vue';
@@ -70,44 +58,28 @@ import type {
   BackupImportPreviewData,
 } from '@/types';
 
-// ==================== 1. 分類管理狀態 ====================
-/** 當前選取的分類類別：'expense' 支出 或 'income' 收入 */
 const selectedCategoryType = ref<'expense' | 'income'>('expense');
-/** 當前分類列表 */
 const categoryList = ref<CategoryRecord[]>([]);
-/** 新增分類名稱輸入值 */
 const newCategoryName = ref('');
-/** 正在編輯中的分類 ID */
 const editingCategoryId = ref<number | null>(null);
-/** 正在編輯中的分類名稱 */
 const editingCategoryName = ref('');
 
-/** 目前生效的預設分類 ID（若無明確標記則以排序第一項為準） */
 const effectiveDefaultCategoryId = computed<number | undefined>(() => {
   const preferred = categoryList.value.find((c) => c.isPreferred === true);
   if (preferred?.id !== undefined) return preferred.id;
   return categoryList.value[0]?.id;
 });
 
-/**
- * 載入指定類型分類清單
- */
 async function loadCategories() {
   categoryList.value = sortByNameNaturally(await getCategories(selectedCategoryType.value));
 }
 
-/**
- * 切換分類類型
- */
 async function switchCategoryType(type: 'expense' | 'income') {
   selectedCategoryType.value = type;
   editingCategoryId.value = null;
   await loadCategories();
 }
 
-/**
- * 新增分類
- */
 async function handleAddCategory() {
   const name = newCategoryName.value.trim();
   if (!name) return;
@@ -124,9 +96,6 @@ async function handleAddCategory() {
   }
 }
 
-/**
- * 開始編輯分類
- */
 function startEditCategory(cat: CategoryRecord) {
   if (cat.id !== undefined) {
     editingCategoryId.value = cat.id;
@@ -134,9 +103,6 @@ function startEditCategory(cat: CategoryRecord) {
   }
 }
 
-/**
- * 儲存編輯分類
- */
 async function handleSaveCategory(id: number) {
   const name = editingCategoryName.value.trim();
   if (!name) return;
@@ -149,9 +115,6 @@ async function handleSaveCategory(id: number) {
   }
 }
 
-/**
- * 刪除分類
- */
 async function handleDeleteCategory(id: number) {
   await deleteCategory(id);
   if (editingCategoryId.value === id) {
@@ -160,29 +123,18 @@ async function handleDeleteCategory(id: number) {
   await loadCategories();
 }
 
-/**
- * 設定預設分類
- */
 async function handleSetDefaultCategory(id: number) {
   if (effectiveDefaultCategoryId.value === id) return;
   await setPreferredCategory(id);
   await loadCategories();
 }
 
-// ==================== 2. 支付方式管理狀態 ====================
-/** 當前支付方式清單列表 */
 const paymentMethodList = ref<PaymentMethodRecord[]>([]);
 
-/**
- * 載入支付方式清單
- */
 async function loadPaymentMethods() {
   paymentMethodList.value = await getPaymentMethodRecords();
 }
 
-/**
- * 新增支付方式
- */
 async function handleAddPaymentMethod(name: string) {
   try {
     await addPaymentMethod(name);
@@ -192,9 +144,6 @@ async function handleAddPaymentMethod(name: string) {
   }
 }
 
-/**
- * 儲存編輯支付方式
- */
 async function handleUpdatePaymentMethod(payload: { id: number; name: string }) {
   try {
     await updatePaymentMethod(payload.id, payload.name);
@@ -204,36 +153,22 @@ async function handleUpdatePaymentMethod(payload: { id: number; name: string }) 
   }
 }
 
-/**
- * 刪除支付方式
- */
 async function handleDeletePaymentMethod(id: number) {
   await deletePaymentMethod(id);
   await loadPaymentMethods();
 }
 
-/**
- * 設定預設支付方式
- */
 async function handleSetDefaultPaymentMethod(id: number) {
   await setPreferredPaymentMethod(id);
   await loadPaymentMethods();
 }
 
-// ==================== 3. 收入來源管理狀態 ====================
-/** 當前收入來源清單列表 */
 const incomeSourceList = ref<IncomeSourceRecord[]>([]);
 
-/**
- * 載入收入來源清單
- */
 async function loadIncomeSources() {
   incomeSourceList.value = await getIncomeSourceRecords();
 }
 
-/**
- * 新增收入來源
- */
 async function handleAddIncomeSource(name: string) {
   try {
     await addIncomeSource(name);
@@ -243,9 +178,6 @@ async function handleAddIncomeSource(name: string) {
   }
 }
 
-/**
- * 儲存編輯收入來源
- */
 async function handleUpdateIncomeSource(payload: { id: number; name: string }) {
   try {
     await updateIncomeSource(payload.id, payload.name);
@@ -255,36 +187,22 @@ async function handleUpdateIncomeSource(payload: { id: number; name: string }) {
   }
 }
 
-/**
- * 刪除收入來源
- */
 async function handleDeleteIncomeSource(id: number) {
   await deleteIncomeSource(id);
   await loadIncomeSources();
 }
 
-/**
- * 設定預設收入來源
- */
 async function handleSetDefaultIncomeSource(id: number) {
   await setPreferredIncomeSource(id);
   await loadIncomeSources();
 }
 
-// ==================== 4. 回饋來源管理狀態 ====================
-/** 當前回饋來源清單列表 */
 const rewardSourceList = ref<RewardSourceRecord[]>([]);
 
-/**
- * 載入回饋來源清單
- */
 async function loadRewardSources() {
   rewardSourceList.value = await getRewardSourceRecords();
 }
 
-/**
- * 新增回饋來源
- */
 async function handleAddRewardSource(name: string) {
   try {
     await addRewardSource(name);
@@ -294,9 +212,6 @@ async function handleAddRewardSource(name: string) {
   }
 }
 
-/**
- * 儲存編輯回饋來源
- */
 async function handleUpdateRewardSource(payload: { id: number; name: string }) {
   try {
     await updateRewardSource(payload.id, payload.name);
@@ -306,36 +221,22 @@ async function handleUpdateRewardSource(payload: { id: number; name: string }) {
   }
 }
 
-/**
- * 刪除回饋來源
- */
 async function handleDeleteRewardSource(id: number) {
   await deleteRewardSource(id);
   await loadRewardSources();
 }
 
-/**
- * 設定預設回饋來源
- */
 async function handleSetDefaultRewardSource(id: number) {
   await setPreferredRewardSource(id);
   await loadRewardSources();
 }
 
-// ==================== 4.5 店家管理狀態（多選常用） ====================
-/** 當前店家清單列表 */
 const merchantList = ref<MerchantRecord[]>([]);
 
-/**
- * 載入店家清單
- */
 async function loadMerchants() {
   merchantList.value = await getMerchantRecords();
 }
 
-/**
- * 新增店家
- */
 async function handleAddMerchant(name: string) {
   try {
     await addMerchant(name);
@@ -345,9 +246,6 @@ async function handleAddMerchant(name: string) {
   }
 }
 
-/**
- * 更新店家名稱
- */
 async function handleUpdateMerchant(payload: { id: number; name: string }) {
   try {
     await updateMerchant(payload.id, payload.name);
@@ -357,45 +255,26 @@ async function handleUpdateMerchant(payload: { id: number; name: string }) {
   }
 }
 
-/**
- * 刪除店家
- */
 async function handleDeleteMerchant(id: number) {
   await deleteMerchant(id);
   await loadMerchants();
 }
 
-/**
- * 切換店家的預設／常用狀態（多選）
- */
 async function handleTogglePreferredMerchant(id: number) {
   await togglePreferredMerchant(id);
   await loadMerchants();
 }
 
-// ==================== 5. 備份與還原管理 ====================
-/** 備份檔案輸入元素參照 (隱藏之 HTML 檔案選擇器) */
 const fileInputRef = ref<HTMLInputElement | null>(null);
-/** 備份或匯入操作之狀態提示訊息 */
 const backupStatusMessage = ref('');
-/** 標記備份或匯入是否發生錯誤之狀態布林值 */
 const isBackupError = ref(false);
-/** 是否開啟備份合併預覽確認視窗 */
 const isImportModalOpen = ref(false);
-/** 待確認匯入之原始 JSON 字串 */
 const pendingImportJson = ref('');
-/** 待確認匯入之檔案名稱 */
 const pendingImportFileName = ref('');
-/** 預覽計算出的合併新增項目與統計資訊 */
 const importPreviewData = ref<BackupImportPreviewData | null>(null);
-/** 是否正在執行備份寫入 */
 const isImportingBackup = ref(false);
-/** 預覽視窗確認寫入階段之錯誤訊息 */
 const importModalError = ref('');
 
-/**
- * 匯出本地備份檔案
- */
 async function handleExport() {
   try {
     const jsonString = await exportBackupData();
@@ -422,16 +301,10 @@ async function handleExport() {
   }
 }
 
-/**
- * 觸發檔案選擇器
- */
 function triggerFileInput() {
   fileInputRef.value?.click();
 }
 
-/**
- * 清空預覽確認暫存狀態
- */
 function resetPendingImportState() {
   isImportModalOpen.value = false;
   pendingImportJson.value = '';
@@ -440,9 +313,6 @@ function resetPendingImportState() {
   importModalError.value = '';
 }
 
-/**
- * 處理備份檔案選擇：先進行格式驗證與差異比對，開啟預覽確認視窗，確認後才寫入資料庫
- */
 async function handleFileChange(event: Event) {
   const target = event.target as HTMLInputElement;
   const file = target.files?.[0];
@@ -482,17 +352,11 @@ async function handleFileChange(event: Event) {
   reader.readAsText(file);
 }
 
-/**
- * 取消匯入並關閉預覽視窗（不異動資料庫）
- */
 function handleCancelImport() {
   if (isImportingBackup.value) return;
   resetPendingImportState();
 }
 
-/**
- * 使用者確認預覽內容後，執行實際合併寫入資料庫
- */
 async function handleConfirmImport() {
   if (isImportingBackup.value || !pendingImportJson.value) return;
 
@@ -528,37 +392,23 @@ async function handleConfirmImport() {
   }
 }
 
-// ==================== 6. 危險區域：清除所有資料 (二次同意) ====================
 /** 清除流程狀態：0 為未觸發，1 為第一次確認中，2 為第二次防呆確認中 */
 const clearConfirmStep = ref<0 | 1 | 2>(0);
-/** 清除成功訊息 */
 const clearSuccessMessage = ref('');
 
-/**
- * 觸發清除所有資料對話框
- */
 function handleStartClear() {
   clearConfirmStep.value = 1;
   clearSuccessMessage.value = '';
 }
 
-/**
- * 取消清除操作
- */
 function handleCancelClear() {
   clearConfirmStep.value = 0;
 }
 
-/**
- * 執行第一次確認，進入第二次警示確認
- */
 function handleConfirmClearStep1() {
   clearConfirmStep.value = 2;
 }
 
-/**
- * 執行第二次確認，真正執行資料庫清空
- */
 async function handleConfirmClearStep2() {
   try {
     await clearAllDatabaseData();
@@ -570,28 +420,21 @@ async function handleConfirmClearStep2() {
   }
 }
 
-// ==================== 4.5 紙本發票 AI 辨識設定 ====================
-/** 紙本發票 AI 辨識偏好（模型、思考層級、圖片解析度） */
 const aiSettings = ref<AiInvoiceSettings>(loadAiInvoiceSettings());
-/** AI 設定自動儲存回饋訊息 */
 const aiSettingsSavedNotice = ref('');
-/** AI 設定自動儲存回饋計時器 */
 let aiSettingsNoticeTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** 目前選用模型的中繼資訊 */
 const selectedAiModelOption = computed(() => {
   return (
     AI_INVOICE_MODELS.find((opt) => opt.id === aiSettings.value.model) || AI_INVOICE_MODELS[0]
   );
 });
 
-/** 依目前選定模型動態過濾出的合法思考層級清單 */
 const availableThinkingLevels = computed(() => {
   const supported = new Set(getSupportedThinkingLevels(aiSettings.value.model));
   return AI_THINKING_LEVEL_OPTIONS.filter((opt) => supported.has(opt.value));
 });
 
-/** 目前選用思考層級說明 */
 const selectedThinkingOption = computed(() => {
   return (
     availableThinkingLevels.value.find((opt) => opt.value === aiSettings.value.thinkingLevel) ||
@@ -599,7 +442,6 @@ const selectedThinkingOption = computed(() => {
   );
 });
 
-/** 目前選用圖片解析度說明 */
 const selectedResolutionOption = computed(() => {
   return (
     AI_MEDIA_RESOLUTION_OPTIONS.find((opt) => opt.value === aiSettings.value.mediaResolution) ||
@@ -607,9 +449,6 @@ const selectedResolutionOption = computed(() => {
   );
 });
 
-/**
- * 顯示 AI 設定已自動儲存提示並於 2 秒後清除
- */
 function showAiSavedFeedback() {
   aiSettingsSavedNotice.value = '已自動儲存';
   if (aiSettingsNoticeTimer) {
@@ -621,17 +460,11 @@ function showAiSavedFeedback() {
   }, 2000);
 }
 
-/**
- * 切換 AI 模型時自動正規化合法思考層級並立即儲存至 localStorage
- */
 function handleAiModelChange() {
   aiSettings.value = saveAiInvoiceSettings(aiSettings.value);
   showAiSavedFeedback();
 }
 
-/**
- * 變更思考層級或圖片解析度時立即儲存至 localStorage
- */
 function handleAiSettingsChange() {
   aiSettings.value = saveAiInvoiceSettings(aiSettings.value);
   showAiSavedFeedback();
@@ -685,10 +518,8 @@ async function handleCloudflareLogout() {
   }
 }
 
-// ==================== 5.5 問題與錯誤回報 ====================
 const props = withDefaults(
   defineProps<{
-    /** 認證導回後是否自動觸發開啟錯誤回報流程 */
     autoOpenBugReport?: boolean;
   }>(),
   {
@@ -704,9 +535,7 @@ const emit = defineEmits<{
 const isCheckingBugReportAuth = ref(false);
 /** 是否因尚未登入 Cloudflare Access 需引導使用者前往認證 */
 const bugReportNeedsAuth = ref(false);
-/** 錯誤回報區塊之離線或異常狀態訊息 */
 const bugReportStatusMessage = ref('');
-/** 是否開啟錯誤回報彈出表單 */
 const isBugReportModalOpen = ref(false);
 
 /**
@@ -742,10 +571,8 @@ async function handleOpenBugReport() {
       return;
     }
 
-    // HTTP 429 限流或 5xx 異常應明確提示，不可誤引導為未授權登入
     bugReportStatusMessage.value = classified.message;
   } catch {
-    // 跨網域 Access 登入重導向在部分瀏覽器會以 TypeError 呈現，視為尚未完成認證；若已離線則提示網路異常
     if (isBrowserOffline()) {
       bugReportStatusMessage.value = CLOUDFLARE_NETWORK_ERROR_MESSAGE;
     } else {
@@ -778,7 +605,6 @@ function consumeAutoOpenBugReport() {
   void handleOpenBugReport();
 }
 
-// ==================== 資料初始化 ====================
 async function loadAllData() {
   await Promise.all([
     loadCategories(),

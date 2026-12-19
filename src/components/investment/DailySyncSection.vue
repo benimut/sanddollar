@@ -1,15 +1,4 @@
 <script setup lang="ts">
-/**
- * @file DailySyncSection.vue
- * @description 跨帳本單向同步至日常帳本之設定區塊元件
- *
- * 核心規範（完全對齊日常支出／收入表單處理方式）：
- * 1. 預設為關閉（enabled: false），由使用者手動切換開啟。
- * 2. 開啟後動態從日常 IndexedDB 載入分類、支付方式（支出）或收入來源（收入），
- *    並自動帶入使用者設定的預設項目（isPreferred 或排序第一項）；清單為空時自動展開新增輸入區。
- * 3. 分類、支付方式與收入來源皆支援選取「+ 新增...」即時寫入日常資料庫並自動選中。
- * 4. 啟用同步時，分類與支付方式（支出）／收入來源（收入）皆為必填，缺漏即阻擋送出。
- */
 
 import { ref, computed, watch, onMounted, useId } from 'vue';
 import {
@@ -27,17 +16,11 @@ import type { DailySyncFormState } from '@/types/investment';
 
 const props = withDefaults(
   defineProps<{
-    /** 同步對應之日常紀錄類型（'expense' 支出 或 'income' 收入） */
     syncType: 'expense' | 'income';
-    /** 雙向綁定之同步設定狀態 */
     modelValue: DailySyncFormState;
-    /** 自訂同步區塊右側提示文字（未傳入時依 syncType 顯示預設文字） */
     syncHintText?: string;
-    /** 是否顯示消費店家選填輸入框（出金同步日常消費支出時開啟） */
     allowMerchantInput?: boolean;
-    /** 是否為編輯既有已同步事件模式 */
     isEditMode?: boolean;
-    /** 編輯模式下日常端對應紀錄是否已不存在 */
     syncedRecordMissing?: boolean;
   }>(),
   {
@@ -63,7 +46,6 @@ const categoryErrorId = `daily-sync-cat-error-${instanceId}`;
 const paymentErrorId = `daily-sync-pm-error-${instanceId}`;
 const sourceErrorId = `daily-sync-src-error-${instanceId}`;
 
-/** 本地同步狀態鏡像（完整保留 targetDailyType 與 merchant） */
 const localState = ref<DailySyncFormState>({
   enabled: Boolean(props.modelValue?.enabled),
   targetDailyType: props.modelValue?.targetDailyType,
@@ -73,28 +55,23 @@ const localState = ref<DailySyncFormState>({
   merchant: props.modelValue?.merchant ?? '',
 });
 
-/** 日常選項清單 */
 const categoryOptions = ref<string[]>([]);
 const paymentOptions = ref<string[]>([]);
 const incomeSourceOptions = ref<string[]>([]);
 const isLoadingOptions = ref(false);
 
-/** 內嵌新增分類狀態 */
 const showAddCategory = ref(false);
 const newCategoryName = ref('');
 const addCategoryError = ref('');
 
-/** 內嵌新增支付方式狀態 */
 const showAddPayment = ref(false);
 const newPaymentName = ref('');
 const addPaymentError = ref('');
 
-/** 內嵌新增收入來源狀態 */
 const showAddSource = ref(false);
 const newSourceName = ref('');
 const addSourceError = ref('');
 
-/** 單一欄位是否有效 */
 const isCategoryValid = computed(() => {
   if (!localState.value.enabled) return true;
   const val = (localState.value.category ?? '').trim();
@@ -113,18 +90,15 @@ const isSourceValid = computed(() => {
   return val.length > 0 && val !== '__add_new__';
 });
 
-/** 整體驗證是否通過（未啟用同步必為 true；啟用時分類與支付方式／收入來源皆必填） */
 const isValid = computed(() => {
   if (!localState.value.enabled) return true;
   return isCategoryValid.value && isPaymentValid.value && isSourceValid.value;
 });
 
-/** 發出更新事件 */
 function emitModelUpdate(): void {
   emit('update:modelValue', { ...localState.value });
 }
 
-/** 重設內嵌新增狀態 */
 function resetInlineAddStates(): void {
   showAddCategory.value = false;
   newCategoryName.value = '';
@@ -140,9 +114,6 @@ function resetInlineAddStates(): void {
 /** 載入選項請求序號，避免快速切換 syncType 時舊回應覆蓋新選項 */
 let loadOptionsSeq = 0;
 
-/**
- * 載入日常資料庫對應之分類與支付方式／收入來源選項，並比照日常表單自動帶入預設項目
- */
 async function loadDailyOptions(): Promise<void> {
   const seq = ++loadOptionsSeq;
   const activeSyncType = props.syncType;
@@ -238,9 +209,6 @@ async function loadDailyOptions(): Promise<void> {
   }
 }
 
-/**
- * 切換同步開關
- */
 async function handleToggleChange(event: Event): Promise<void> {
   const checked = (event.target as HTMLInputElement).checked;
   if (!checked) {
@@ -257,18 +225,12 @@ async function handleToggleChange(event: Event): Promise<void> {
   }
 }
 
-/**
- * 更新消費店家輸入（保留其他同步欄位）
- */
 function handleMerchantInput(event: Event): void {
   const value = (event.target as HTMLInputElement).value;
   localState.value = { ...localState.value, merchant: value };
   emitModelUpdate();
 }
 
-/**
- * 更新選擇的日常分類（選取 + 新增分類... 時展開內嵌輸入框）
- */
 function handleCategoryChange(event: Event): void {
   const value = (event.target as HTMLSelectElement).value;
   if (value === '__add_new__') {
@@ -284,9 +246,6 @@ function handleCategoryChange(event: Event): void {
   emitModelUpdate();
 }
 
-/**
- * 確認新增自訂日常分類並自動選中
- */
 async function handleConfirmAddCategory(): Promise<void> {
   const cleanName = newCategoryName.value.replace(/^[\s\u3000]+|[\s\u3000]+$/g, '').trim();
   if (!cleanName) {
@@ -308,9 +267,6 @@ async function handleConfirmAddCategory(): Promise<void> {
   }
 }
 
-/**
- * 更新選擇的支付方式（選取 + 新增支付方式... 時展開內嵌輸入框）
- */
 function handlePaymentChange(event: Event): void {
   const value = (event.target as HTMLSelectElement).value;
   if (value === '__add_new__') {
@@ -326,9 +282,6 @@ function handlePaymentChange(event: Event): void {
   emitModelUpdate();
 }
 
-/**
- * 確認新增自訂支付方式並自動選中
- */
 async function handleConfirmAddPayment(): Promise<void> {
   const cleanName = newPaymentName.value.replace(/^[\s\u3000]+|[\s\u3000]+$/g, '').trim();
   if (!cleanName) {
@@ -350,9 +303,6 @@ async function handleConfirmAddPayment(): Promise<void> {
   }
 }
 
-/**
- * 更新選擇的收入來源（選取 + 新增收入來源... 時展開內嵌輸入框）
- */
 function handleSourceChange(event: Event): void {
   const value = (event.target as HTMLSelectElement).value;
   if (value === '__add_new__') {
@@ -368,9 +318,6 @@ function handleSourceChange(event: Event): void {
   emitModelUpdate();
 }
 
-/**
- * 確認新增自訂收入來源並自動選中
- */
 async function handleConfirmAddSource(): Promise<void> {
   const cleanName = newSourceName.value.replace(/^[\s\u3000]+|[\s\u3000]+$/g, '').trim();
   if (!cleanName) {

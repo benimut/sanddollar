@@ -1,15 +1,4 @@
-/**
- * @file worker/market/providers.ts
- * @description 外部公開市場報價與匯率資料來源整合模組（支援自動降級與無例外安全回傳）。
- *
- * 資料來源與降級策略：
- * - 台股／台股 ETF（tw_stock / tw_etf）：TWSE → TPEx → Yahoo Finance（依 providerHint 調整）
- * - 美股／美股 ETF（us_stock / us_etf）：Yahoo Finance Chart API
- * - 台灣基金（fund）：公開基金淨值來源（'台灣基金淨值'），異常安全回傳 { ok: false, symbol, error }
- * - 外幣匯率（對 TWD）：Yahoo Finance（{BASE}TWD=X）→ ExchangeRate-API（open.er-api.com）
- */
 
-/** 支援之投資資產類型 */
 export type MarketAssetType = 'tw_stock' | 'tw_etf' | 'us_stock' | 'us_etf' | 'fund' | 'index';
 
 /** 固定大盤指數設定（省略 ^，查詢 Yahoo Finance 時自動補回） */
@@ -87,20 +76,16 @@ const MARKET_INDEX_BY_SYMBOL = new Map<string, MarketIndexConfig>(
   PINNED_MARKET_INDEX_CONFIGS.map((cfg) => [cfg.symbol.toUpperCase(), cfg])
 );
 
-/** 判斷代碼是否為內建固定大盤指數 */
 export function isKnownMarketIndexSymbol(symbol: string): boolean {
   return MARKET_INDEX_BY_SYMBOL.has(symbol.trim().toUpperCase());
 }
 
-/** 取得大盤指數設定（查無回傳 null） */
 export function getMarketIndexConfig(symbol: string): MarketIndexConfig | null {
   return MARKET_INDEX_BY_SYMBOL.get(symbol.trim().toUpperCase()) ?? null;
 }
 
-/** 台股市場別 */
 export type TwMarketExchange = 'TWSE' | 'TPEx';
 
-/** 台股名稱對照表單一掛牌條目 */
 export interface TwSymbolDirectoryEntry {
   symbol: string;
   name: string;
@@ -108,7 +93,6 @@ export interface TwSymbolDirectoryEntry {
   market: TwMarketExchange;
 }
 
-/** 台股名稱對照表查詢結果 */
 export interface TwSymbolDirectoryResult {
   ok: boolean;
   items: TwSymbolDirectoryEntry[];
@@ -116,14 +100,12 @@ export interface TwSymbolDirectoryResult {
   errors: string[];
 }
 
-/** 歷史股票分割查詢之去識別化標的輸入 */
 export interface SplitLookupAssetInput {
   symbol: string;
   market?: TwMarketExchange;
   assetType?: MarketAssetType;
 }
 
-/** 單筆股票分割／反分割事件 DTO */
 export interface MarketSplitEventDto {
   symbol: string;
   date: string;
@@ -132,20 +114,16 @@ export interface MarketSplitEventDto {
   ratioDenominator: number;
 }
 
-/** 歷史股票分割查詢結果 */
 export interface MarketSplitsResult {
   ok: boolean;
   splits: MarketSplitEventDto[];
   errors: Array<{ symbol: string; error: string }>;
 }
 
-/** 報價來源偏好提示 */
 export type ProviderHint = 'auto' | 'twse' | 'tpex' | 'yahoo' | 'tw_fund' | 'manual_only';
 
-/** 實際報價來源名稱 */
 export type QuoteSource = 'TWSE' | 'TPEx' | 'Yahoo Finance' | '台灣基金淨值';
 
-/** 報價查詢輸入參數 */
 export interface QuoteRequest {
   symbol: string;
   assetType: MarketAssetType;
@@ -154,15 +132,12 @@ export interface QuoteRequest {
   assetName?: string;
 }
 
-/** 外部抓取執行選項 */
 export interface ProviderOptions {
-  /** 可選自訂 fetch 函式（供單元測試注入 Mock） */
   fetcher?: typeof fetch;
   /** 指定今日日期（YYYY-MM-DD），預設取台北時區今日 */
   today?: string;
 }
 
-/** 單一標的報價查詢結果 */
 export type MarketQuoteResult =
   | {
       ok: true;
@@ -179,7 +154,6 @@ export type MarketQuoteResult =
       error: string;
     };
 
-/** 匯率查詢結果 */
 export type FxRateResult =
   | {
       ok: true;
@@ -196,13 +170,11 @@ export type FxRateResult =
       error: string;
     };
 
-/** 歷史日收盤價查詢單筆資料點 */
 export interface HistoricalPricePoint {
   date: string;
   price: number;
 }
 
-/** 歷史日收盤價查詢結果 */
 export type HistoricalPricesResult =
   | {
       ok: true;
@@ -217,13 +189,11 @@ export type HistoricalPricesResult =
       error: string;
     };
 
-/** 歷史每日匯率查詢單筆資料點 */
 export interface HistoricalFxPoint {
   date: string;
   rate: number;
 }
 
-/** 歷史每日匯率查詢結果 */
 export type HistoricalFxResult =
   | {
       ok: true;
@@ -239,17 +209,14 @@ export type HistoricalFxResult =
       error: string;
     };
 
-/** 盤中分時走勢支援之週期 */
 export type IntradayInterval = '1m' | '5m';
 
-/** 單筆盤中分時資料點 */
 export interface IntradayPoint {
   timestamp: number;
   timeLabel: string;
   price: number;
 }
 
-/** 盤中分時即時報價與走勢查詢結果 */
 export type IntradayPricesResult =
   | {
       ok: true;
@@ -274,7 +241,6 @@ export type IntradayPricesResult =
       error: string;
     };
 
-/** 台股全市場批次收盤報價查詢結果 */
 export interface TwMarketBatchQuotesResult {
   twseMap: Map<string, MarketQuoteResult & { ok: true }>;
   tpexMap: Map<string, MarketQuoteResult & { ok: true }>;
@@ -297,9 +263,6 @@ export function getTaipeiToday(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei' }).format(new Date());
 }
 
-/**
- * 安全解析正數金額／價格（移除千分位逗號並排除 NaN、0 與負數）。
- */
 function parsePositiveNumber(raw: unknown): number | null {
   if (typeof raw === 'number') {
     return Number.isFinite(raw) && raw > 0 ? raw : null;
@@ -311,15 +274,11 @@ function parsePositiveNumber(raw: unknown): number | null {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
-/**
- * 將各類日期字串（YYYY-MM-DD、YYYYMMDD、民國 115/12/01、民國 1151201）正規化為 YYYY-MM-DD。
- */
 function normalizeExternalDate(raw: unknown, fallbackDate: string): string {
   if (typeof raw !== 'string') return fallbackDate;
   const trimmed = raw.trim();
   if (!trimmed) return fallbackDate;
 
-  // 1. 西元 YYYY-MM-DD
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
     return trimmed;
   }
@@ -330,14 +289,12 @@ function normalizeExternalDate(raw: unknown, fallbackDate: string): string {
     return `${compactIso[1]}-${compactIso[2]}-${compactIso[3]}`;
   }
 
-  // 3. 民國帶斜線 YYY/MM/DD（如 '115/12/01'）
   const rocSlash = /^(\d{2,3})\/(\d{2})\/(\d{2})$/.exec(trimmed);
   if (rocSlash) {
     const year = Number(rocSlash[1]) + 1911;
     return `${year}-${rocSlash[2]}-${rocSlash[3]}`;
   }
 
-  // 4. 民國緊湊格式 YYYMMDD（如 OpenAPI 的 '1151201'）
   const rocCompact = /^(\d{3})(\d{2})(\d{2})$/.exec(trimmed);
   if (rocCompact) {
     const year = Number(rocCompact[1]) + 1911;
@@ -358,9 +315,6 @@ function unixSecondsToTaipeiDate(raw: unknown, fallbackDate: string): string {
   );
 }
 
-/**
- * 安全執行外部 JSON 請求，任何網路例外、非 2xx 狀態碼或無效 JSON 皆回傳 null 而不拋出例外。
- */
 async function safeFetchJson<T>(
   fetcher: typeof fetch,
   url: string
@@ -381,7 +335,6 @@ async function safeFetchJson<T>(
   }
 }
 
-/** MIS 即時報價細節結構（含時間 HH:mm 與昨收參考價） */
 interface MisTwseRealtimeDetail {
   ok: true;
   symbol: string;
@@ -393,7 +346,6 @@ interface MisTwseRealtimeDetail {
   assetName?: string;
 }
 
-/** 將 MIS 揭示時間（如 "13:30:00" 或 "09:05:12"）正規化為 HH:mm */
 function normalizeMisTime(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const m = /^(\d{1,2}):(\d{2})/.exec(raw.trim());
@@ -624,7 +576,6 @@ async function fetchYahooChartRaw(
   const meta = firstResult.meta ?? {};
   let price = parsePositiveNumber(meta.regularMarketPrice);
 
-  // 若 regularMarketPrice 缺漏，從最新有效日線收盤價補齊
   if (price === null) {
     const closes = firstResult.indicators?.quote?.[0]?.close ?? [];
     for (let i = closes.length - 1; i >= 0; i--) {
@@ -688,9 +639,6 @@ async function fetchTwYahooFallback(
   return { ok: false, symbol, error: lastError };
 }
 
-/**
- * 查詢台灣基金公開淨值（涵蓋鉅亨網等常見公開來源結構，查無或異常安全回傳錯誤而不拋例外）。
- */
 async function fetchTaiwanFundNav(
   fetcher: typeof fetch,
   symbol: string,
@@ -758,7 +706,6 @@ async function fetchTaiwanFundNav(
     }
   }
 
-  // 相容簡易 JSON 淨值回應格式
   const directNav = parsePositiveNumber(res.data?.nav ?? res.data?.price);
   if (directNav !== null) {
     return {
@@ -845,7 +792,6 @@ export async function fetchMarketQuote(
       return { ok: false, symbol, error: yahooRes.error };
     }
 
-    // 3. 台灣基金：公開基金淨值來源
     if (input.assetType === 'fund') {
       return await fetchTaiwanFundNav(fetcher, symbol, defaultCurrency, today);
     }
@@ -988,9 +934,6 @@ const TPEX_SYMBOL_DIRECTORY_URL = 'https://www.tpex.org.tw/openapi/v1/tpex_mainb
 /** Yahoo Finance 歷史分割查詢併發上限 */
 const SPLITS_FETCH_CONCURRENCY = 4;
 
-/**
- * 依據台股代碼推斷資產類型（符合 `00` 開頭且後接兩碼以上數字及選填英文字母者視為 `tw_etf`，其餘為 `tw_stock`）。
- */
 export function inferTwAssetType(symbol: string): 'tw_stock' | 'tw_etf' {
   const cleaned = symbol.trim();
   return /^00\d{2,}[A-Z]?$/i.test(cleaned) ? 'tw_etf' : 'tw_stock';
@@ -1211,7 +1154,6 @@ function resolveSplitCandidateSymbols(asset: SplitLookupAssetInput): string[] {
     return [symbol.toUpperCase().endsWith('.TWO') ? symbol : `${symbol}.TWO`];
   }
 
-  // 若代碼本身已含點號（如 2330.TW 或 BRK.B），直接查詢原代碼
   if (symbol.includes('.')) {
     return [symbol];
   }
@@ -1242,7 +1184,6 @@ function parseYahooSplitEvents(
     const numerator = Number(rawItem.numerator);
     const denominator = Number(rawItem.denominator);
 
-    // 排除無效數字、<= 0 或 1:1 等未實際改變股數的事件
     if (
       !Number.isFinite(numerator) ||
       !Number.isFinite(denominator) ||
@@ -1288,7 +1229,6 @@ async function fetchSingleAssetSplits(
   let lastError = 'Yahoo Finance 查無分割資料';
 
   for (const yahooSymbol of candidates) {
-    // 隱私去識別化：固定使用 range=max&interval=1mo&events=split，絕不帶入個人交易日期區間
     const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
       yahooSymbol
     )}?range=max&interval=1mo&events=split`;
@@ -1312,9 +1252,6 @@ async function fetchSingleAssetSplits(
   return { ok: false, symbol: asset.symbol, error: lastError };
 }
 
-/**
- * 批次查詢多檔標的之去識別化歷史股票分割事件（固定全歷史區間查詢，控制併發上限為 4）。
- */
 export async function fetchMarketSplits(
   assets: SplitLookupAssetInput[],
   options?: ProviderOptions
@@ -1528,9 +1465,6 @@ export async function fetchHistoricalDailyPrices(
   return { ok: false, symbol, error: lastError };
 }
 
-/**
- * 查詢指定外幣對台幣（或目標幣別）之歷史每日收盤匯率（預設 2020-01-01 至今）。
- */
 export async function fetchHistoricalDailyFx(
   input: {
     baseCurrency: string;
@@ -1613,9 +1547,6 @@ export async function fetchHistoricalDailyFx(
   };
 }
 
-/**
- * 按需查詢單一標的當日盤中分時波動與即時漲跌幅（1m / 5m），僅供 Edge Cache 短期快取，不寫入 D1 / KV。
- */
 export async function fetchIntradayPrices(
   input: {
     symbol: string;
@@ -1762,7 +1693,6 @@ export async function fetchIntradayPrices(
   }
 
   let misDetail = await misPromise;
-  // 若台股上櫃 (.TWO) 且 tse 查詢無果，補查 otc 即時報價
   if (
     isTwAsset &&
     (!misDetail || !misDetail.ok) &&

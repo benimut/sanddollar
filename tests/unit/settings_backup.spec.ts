@@ -1,7 +1,3 @@
-/**
- * @file settings_backup.spec.ts
- * @description 備份與還原工具層（切片 2：支援 incomeSources 與 rewardSources 匯出、還原與向下相容）單元測試
- */
 
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
@@ -13,7 +9,6 @@ describe('備份與合併匯入工具層 - 收入來源與回饋來源擴充 (se
   let testDb: TrackerDatabase;
 
   beforeEach(async () => {
-    // 每個測試獨立建立專屬資料庫實例，並清空資料表確保隔離性
     testDb = new TrackerDatabase(`test_settings_backup_${Date.now()}_${Math.random()}`);
     await testDb.open();
     if (testDb.expenses) await testDb.expenses.clear();
@@ -76,7 +71,6 @@ describe('備份與合併匯入工具層 - 收入來源與回饋來源擴充 (se
   describe('合併匯入與預覽測試 (previewBackupImport / importBackupData)', () => {
     describe('純合併去重 (merge)', () => {
       it('應保留既有記錄，預覽與寫入皆僅將新項目去重追加至 incomeSources、rewardSources 與 merchants', async () => {
-        // 預先寫入既有資料
         await testDb.incomeSources.add({ name: '基本工資', isDefault: true, isPreferred: true });
         await testDb.rewardSources.add({ name: '信用卡紅利', isDefault: true, isPreferred: true });
         await testDb.merchants.add({ name: '全家便利商店', isDefault: false, isPreferred: true });
@@ -107,7 +101,6 @@ describe('備份與合併匯入工具層 - 收入來源與回饋來源擴充 (se
 
         const jsonStr = JSON.stringify(backupData);
 
-        // 先驗證預覽內容準確且不寫入
         const previewRes = await previewBackupImport(jsonStr, testDb);
         expect(previewRes.success).toBe(true);
         expect(previewRes.preview?.toAdd.incomeSources.map((s) => s.name)).toEqual(['年終獎金']);
@@ -120,7 +113,6 @@ describe('備份與合併匯入工具層 - 收入來源與回饋來源擴充 (se
         });
         expect(await testDb.incomeSources.count()).toBe(1);
 
-        // 確認後實際合併匯入
         const result = await importBackupData(jsonStr, testDb);
         expect(result.success).toBe(true);
         expect(result.importedCount).toMatchObject({
@@ -158,7 +150,6 @@ describe('備份與合併匯入工具層 - 收入來源與回饋來源擴充 (se
         await testDb.incomeSources.add({ name: '既有薪資帳戶', isDefault: false });
         await testDb.rewardSources.add({ name: '既有點數平台', isDefault: false });
 
-        // 舊版備份格式完全不包含 incomeSources 與 rewardSources 欄位
         const legacyBackupData = {
           version: 1,
           exportedAt: new Date().toISOString(),
@@ -173,11 +164,9 @@ describe('備份與合併匯入工具層 - 收入來源與回饋來源擴充 (se
 
         const result = await importBackupData(JSON.stringify(legacyBackupData), testDb);
         expect(result.success).toBe(true);
-        // 原有資料必須保留不被清空
         expect((await testDb.incomeSources.toArray()).map((s) => s.name)).toContain('既有薪資帳戶');
         expect((await testDb.rewardSources.toArray()).map((s) => s.name)).toContain('既有點數平台');
 
-        // 僅缺少 incomeSources 但有 rewardSources
         const partialBackupWithoutIncomeSources = {
           version: 1,
           exportedAt: new Date().toISOString(),
@@ -201,7 +190,6 @@ describe('備份與合併匯入工具層 - 收入來源與回饋來源擴充 (se
           expect.arrayContaining(['既有點數平台', 'LINE POINTS'])
         );
 
-        // 僅缺少 rewardSources 但有 incomeSources
         const partialBackupWithoutRewardSources = {
           version: 1,
           exportedAt: new Date().toISOString(),

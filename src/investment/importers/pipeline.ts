@@ -1,13 +1,3 @@
-/**
- * @file pipeline.ts
- * @description 投資模組券商交易匯入預覽與原子寫入管線
- * 負責：
- * 1. 呼叫註冊外掛解析與格式檢核
- * 2. 與既有資料庫事件比對產生重複警示（預設略過，支援手動切換強匯）
- * 3. 全時間序帳務重放防呆驗證（阻擋資金不足、超賣與無效公司行動）
- * 4. 賣出事件自動執行 FIFO 預配對與標記 allocationMode: 'fifo'
- * 5. 在單一 IndexedDB 交易中原子寫入，並將同批買賣之臨時批次 ID 映射為真實資料庫 ID
- */
 
 import { db } from '@/db';
 import { investmentDb } from '@/db/investmentDb';
@@ -37,24 +27,14 @@ import type {
   PreviewImportRow,
 } from './types';
 
-/**
- * 將字串正規化為大寫修剪形式（用於幣別與標的比對）
- */
 function normUpper(value: string | undefined): string {
   return (value ?? '').trim().toUpperCase();
 }
 
-/**
- * 將數值正規化為有限數字或 null
- */
 function normNum(value: number | undefined): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-/**
- * 建立用於重複交易偵測之事件內容指紋
- * 忽略資料庫主鍵、時間戳記、備註，並正規化預設手續費與稅費欄位
- */
 function buildImportDuplicateFingerprint(
   event: Pick<
     InvestmentEvent,
@@ -115,9 +95,6 @@ function buildImportDuplicateFingerprint(
   });
 }
 
-/**
- * 依確定性時間序與事件類型優先序排序待寫入項目，確保同批買進先於賣出寫入
- */
 function sortCommitEntriesDeterministically<T extends { event: Omit<InvestmentEvent, 'id'>; tempId: number }>(
   entries: T[],
 ): T[] {
@@ -129,14 +106,10 @@ function sortCommitEntriesDeterministically<T extends { event: Omit<InvestmentEv
     const prioB = EVENT_TYPE_PRIORITY[b.event.type] ?? 99;
     if (prioA !== prioB) return prioA - prioB;
 
-    // 臨時 ID 為遞減負數（-1, -2, ...），反向比較可保持原 CSV 列順序
     return b.tempId - a.tempId;
   });
 }
 
-/**
- * 彙整待寫入事件與外部傳入標的字典清單，去重並補齊缺漏名稱
- */
 function mergeSymbolsToUpsert(
   events: Array<Pick<InvestmentEvent, 'symbol' | 'assetName'>>,
   explicitItems: Array<{ symbol: string; assetName?: string }> = [],
@@ -164,9 +137,6 @@ function mergeSymbolsToUpsert(
   }));
 }
 
-/**
- * 合併單列 CSV 日常同步中繼設定與批次預設值（單列有填寫時優先採用單列設定）
- */
 function mergeDailySyncMeta(
   rowMeta?: ImportRowDailySyncMeta,
   defaults?: ImportDailySyncDefaults,
@@ -187,9 +157,6 @@ function mergeDailySyncMeta(
   };
 }
 
-/**
- * 驗證合併批次預設值後之日常同步設定是否齊全
- */
 function validateMergedDailySyncMeta(meta: ImportRowDailySyncMeta): string[] {
   const errors: string[] = [];
   if (!meta.category?.trim()) {
@@ -253,7 +220,6 @@ export async function previewBrokerImport(
   const parseResult = await plugin.parse(rawData, { symbolByNameMap });
   fileErrors.push(...parseResult.errors);
 
-  // 建立既有事件重複指紋對照表（映射至既有事件 ID）與同帳戶既有公司行動去重鍵
   const existingFingerprintMap = new Map<string, number>();
   const existingCorpActionKeys = new Set<string>();
   for (const ev of existingEvents) {
@@ -359,7 +325,6 @@ export async function previewBrokerImport(
     });
 
     if (included) {
-      // 使用安全之遞減負數作為同批預配對臨時識別碼，與真實資料庫正數 ID 隔離
       const tempId = -(candidateEntries.length + 1);
       candidateEntries.push({
         rowIndex: parsedRow.rowIndex,
@@ -370,7 +335,6 @@ export async function previewBrokerImport(
     }
   }
 
-  // 合併額外附加事件（例如市場建議股票分割事件），檢查指紋與同日公司行動去重後參與重放與寫入
   const seenExtraFingerprints = new Set<string>();
   const seenCorpActionKeys = new Set<string>(existingCorpActionKeys);
   for (const entry of candidateEntries) {
@@ -412,7 +376,6 @@ export async function previewBrokerImport(
     });
   }
 
-  // 依確定性順序排列待寫入事件並以臨時負數 ID 執行全時間序帳務重放
   const sortedEntries = sortCommitEntriesDeterministically(candidateEntries);
   const simulatedIncomingEvents: InvestmentEvent[] = sortedEntries.map((entry) => ({
     ...entry.event,
@@ -424,7 +387,6 @@ export async function previewBrokerImport(
     ...simulatedIncomingEvents,
   ]);
 
-  // 從重放結果中擷取每筆待寫入賣出事件所計算出的 FIFO 配對結果
   const realizedByTempSellId = new Map<number, LotAllocationItem[]>();
   for (const trade of replayResult.realizedTrades) {
     if (trade.sellEventId < 0) {
@@ -438,7 +400,6 @@ export async function previewBrokerImport(
     }
   }
 
-  // 依原始順序將預配對結果回填至 eventsToCommit 與預覽列
   const allocationsByRowIndex = new Map<number, LotAllocationItem[]>();
   const orderedEntriesByCommitOrder = sortedEntries.map((entry) => {
     if (entry.event.type !== 'sell') {
@@ -473,7 +434,6 @@ export async function previewBrokerImport(
     !hasRowErrors &&
     replayResult.valid;
 
-  // 彙整並去重隨本次匯入需同步 upsert 至本機標的字典之項目
   const symbolsToUpsert = mergeSymbolsToUpsert(
     orderedEntriesByCommitOrder.map((entry) => entry.event),
     inputSymbolsToUpsert,
@@ -667,7 +627,6 @@ export async function commitBrokerImport(
 
     let importedCount = 0;
 
-    // 彙整本次交易結束前需同步 upsert 至本機標的字典之資料
     const symbolsToUpsertList = mergeSymbolsToUpsert(
       itemsWithDailyLink.map((item) => item.event),
       previewResult.symbolsToUpsert,
@@ -679,7 +638,6 @@ export async function commitBrokerImport(
       ...(dbInstance.symbols ? [dbInstance.symbols] : []),
     ];
 
-    // 3. 進入單一投資資料庫原子交易寫入投資事件並安全 upsert 標的字典
     await dbInstance.transaction('rw', txTables, async () => {
       const currentAccounts = await dbInstance.accounts.toArray();
       const currentEvents = await dbInstance.events.toArray();
@@ -695,7 +653,6 @@ export async function commitBrokerImport(
         throw new Error(msg);
       }
 
-      // 重新由即時重放結果取得最新賣出 FIFO 配對
       const liveFifoMap = new Map<number, LotAllocationItem[]>();
       for (const trade of liveCheck.realizedTrades) {
         if (trade.sellEventId < 0) {
@@ -723,7 +680,6 @@ export async function commitBrokerImport(
 
         const persistable = buildPersistableEvent(eventWithLatestAlloc, tempToRealIdMap);
 
-        // 雙重確認賣出配對中不殘留任何尚未映射的負數臨時買進 ID
         if (
           persistable.type === 'sell' &&
           persistable.lotAllocations?.some((alloc) => alloc.buyEventId <= 0)
@@ -736,7 +692,6 @@ export async function commitBrokerImport(
         importedCount += 1;
       }
 
-      // 單一原子交易內安全 upsert 標的字典（不存在才新增；已存在但無名稱時補寫名稱）
       if (dbInstance.symbols && symbolsToUpsertList.length > 0) {
         const upsertNow = Date.now();
         for (const { symbol, assetName } of symbolsToUpsertList) {
@@ -763,7 +718,6 @@ export async function commitBrokerImport(
       errors: [],
     };
   } catch (err) {
-    // 4. 失敗補償清理：逐筆刪除已建立的日常帳本紀錄，確保零孤兒紀錄
     for (const rec of createdDailyRecords) {
       try {
         await deleteSyncedDailyRecord(rec.type, rec.id, dailyDb);
