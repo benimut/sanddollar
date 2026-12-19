@@ -328,6 +328,8 @@ const activeAllocationSlices = computed<AllocationSlice[]>(() => {
       return allocations.byAccount;
     case 'currency':
       return allocations.byCurrency;
+    default:
+      return [];
   }
 });
 

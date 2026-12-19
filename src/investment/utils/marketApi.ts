@@ -4,6 +4,7 @@ import {
   CLOUDFLARE_NETWORK_ERROR_MESSAGE,
   isBrowserOffline,
 } from '@/utils/cloudflareApi';
+import { readLocalStorage } from '@/storage/browserStorage';
 import {
   applyMarketFullBackup,
   applyMarketIncrementalBackup,
@@ -520,22 +521,20 @@ async function extractRelevantUserSymbolsAndCurrencies(
     // 若外幣帳戶初期有入金等紀錄已於 events 涵蓋，無須額外掃描
   }
 
-  if (typeof window !== 'undefined' && window.localStorage) {
-    try {
-      const rawPref = window.localStorage.getItem(INVESTMENT_PREFERRED_SYMBOLS_STORAGE_KEY);
-      if (rawPref) {
-        const parsed = JSON.parse(rawPref) as unknown;
-        if (Array.isArray(parsed)) {
-          for (const entry of parsed) {
-            if (typeof entry === 'string' && entry.trim()) {
-              symbolSet.add(entry.trim());
-            }
+  try {
+    const rawPref = readLocalStorage(INVESTMENT_PREFERRED_SYMBOLS_STORAGE_KEY);
+    if (rawPref) {
+      const parsed = JSON.parse(rawPref) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const entry of parsed) {
+          if (typeof entry === 'string' && entry.trim()) {
+            symbolSet.add(entry.trim());
           }
         }
       }
-    } catch {
-      // localStorage 解析異常時安全略過
     }
+  } catch {
+    // 解析異常時安全略過
   }
 
   const symbols = Array.from(symbolSet)

@@ -1,9 +1,6 @@
 
 import { db } from '@/db';
-import {
-  investmentDb,
-  type InvestmentDatabase,
-} from '@/db/investmentDb';
+import { investmentDb } from '@/db/investmentDb';
 import {
   EVENT_TYPE_PRIORITY,
   replayLedger,

@@ -238,7 +238,7 @@ describe('純本地 JSON 匯出與合併匯入模組 (backup.ts)', () => {
 
       try {
         result = await importBackupData(invalidJson);
-      } catch (err) {
+      } catch {
         errorThrown = true;
       }
 

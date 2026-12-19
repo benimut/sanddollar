@@ -1,5 +1,5 @@
 
-import Dexie, { type Table, type Transaction } from 'dexie';
+import Dexie, { type Table, type Transaction, type UpdateSpec } from 'dexie';
 import type {
   ExpenseRecord,
   IncomeRecord,
@@ -139,41 +139,6 @@ export class TrackerDatabase extends Dexie {
     }).upgrade(async (trans) => {
       await migrateUniqueField(trans, 'expenses', 'merchant', 'merchants');
     });
-
-    this.setupAutoIncrementReset(this.expenses);
-    this.setupAutoIncrementReset(this.incomes);
-    this.setupAutoIncrementReset(this.rewards);
-    this.setupAutoIncrementReset(this.categories);
-    this.setupAutoIncrementReset(this.paymentMethods);
-    this.setupAutoIncrementReset(this.incomeSources);
-    this.setupAutoIncrementReset(this.rewardSources);
-    this.setupAutoIncrementReset(this.merchants);
-  }
-
-  private setupAutoIncrementReset(table: Table) {
-    if (!table) return;
-    const origClear = table.clear.bind(table);
-    (table as unknown as { clear: () => Promise<void> }).clear = async () => {
-      const res = await origClear();
-      try {
-        const backend = (
-          this as unknown as {
-            backendDB?: () => {
-              _rawDatabase?: {
-                rawObjectStores?: Map<string, { keyGenerator?: { num: number } }>;
-              };
-            };
-          }
-        ).backendDB?.();
-        const rawStore = backend?._rawDatabase?.rawObjectStores?.get(table.name);
-        if (rawStore?.keyGenerator) {
-          rawStore.keyGenerator.num = 0;
-        }
-      } catch {
-        // 在正式瀏覽器環境或不支援底層存取時安全忽略
-      }
-      return res;
-    };
   }
 }
 
@@ -194,7 +159,9 @@ async function ensurePreferredInRecords<T extends { id?: number; name: string; i
   if (records.some((r) => r.isPreferred === true)) return;
   const first = sortByNameNaturally(records)[0];
   if (first?.id !== undefined) {
-    await table.update(first.id, { isPreferred: true } as any);
+    await table.update(first.id, (obj) => {
+      obj.isPreferred = true;
+    });
   }
 }
 
@@ -217,7 +184,9 @@ async function markPreferredInRecords<T extends { id?: number; isPreferred?: boo
     if (record.id === undefined) continue;
     const shouldBePreferred = record.id === id;
     if (Boolean(record.isPreferred) !== shouldBePreferred) {
-      await table.update(record.id, { isPreferred: shouldBePreferred } as any);
+      await table.update(record.id, (obj) => {
+        obj.isPreferred = shouldBePreferred;
+      });
     }
   }
 }
@@ -533,10 +502,12 @@ async function updateItemAndSyncHistory<
   const oldName = existing.name;
 
   return await db.transaction('rw', [itemTable, historyTable], async () => {
-    await itemTable.update(id, { name: cleanName } as any);
+    await itemTable.update(id, (obj) => {
+      obj.name = cleanName;
+    });
     const histories = await historyTable.where(historyForeignKey as string).equals(oldName).toArray();
     for (const h of histories) {
-      await historyTable.update(h.id!, { [historyForeignKey]: cleanName } as any);
+      await historyTable.update(h.id!, { [historyForeignKey]: cleanName } as UpdateSpec<H>);
     }
     return 1;
   });

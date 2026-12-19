@@ -12,28 +12,21 @@ const sharedPnlScheme = ref<PnlColorScheme>(DEFAULT_PNL_SCHEME);
 
 const sharedPreferredSymbols = ref<string[]>([]);
 
+import { readLocalStorage, writeLocalStorage } from '@/storage/browserStorage';
+
+/**
+ * 安全讀取 localStorage 中的損益配色設定，無效或不存在時回退至預設值
+ */
 function readSchemeFromStorage(): PnlColorScheme {
-  if (typeof window === 'undefined' || !window.localStorage) {
-    return DEFAULT_PNL_SCHEME;
+  const raw = readLocalStorage(INVESTMENT_PNL_SCHEME_STORAGE_KEY);
+  if (raw === 'green_up' || raw === 'red_up') {
+    return raw;
   }
-  try {
-    const raw = window.localStorage.getItem(INVESTMENT_PNL_SCHEME_STORAGE_KEY);
-    if (raw === 'green_up' || raw === 'red_up') {
-      return raw;
-    }
-    return DEFAULT_PNL_SCHEME;
-  } catch {
-    return DEFAULT_PNL_SCHEME;
-  }
+  return DEFAULT_PNL_SCHEME;
 }
 
 function writeSchemeToStorage(scheme: PnlColorScheme): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
-  try {
-    window.localStorage.setItem(INVESTMENT_PNL_SCHEME_STORAGE_KEY, scheme);
-  } catch {
-    // 隱私瀏覽或受限環境下安全忽略寫入錯誤
-  }
+  writeLocalStorage(INVESTMENT_PNL_SCHEME_STORAGE_KEY, scheme);
 }
 
 function normalizeSymbolList(rawList: unknown): string[] {
@@ -51,11 +44,8 @@ function normalizeSymbolList(rawList: unknown): string[] {
 }
 
 function readPreferredSymbolsFromStorage(): string[] {
-  if (typeof window === 'undefined' || !window.localStorage) {
-    return [];
-  }
   try {
-    const raw = window.localStorage.getItem(INVESTMENT_PREFERRED_SYMBOLS_STORAGE_KEY);
+    const raw = readLocalStorage(INVESTMENT_PREFERRED_SYMBOLS_STORAGE_KEY);
     if (!raw) return [];
     return normalizeSymbolList(JSON.parse(raw));
   } catch {
@@ -64,15 +54,7 @@ function readPreferredSymbolsFromStorage(): string[] {
 }
 
 function writePreferredSymbolsToStorage(symbols: string[]): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
-  try {
-    window.localStorage.setItem(
-      INVESTMENT_PREFERRED_SYMBOLS_STORAGE_KEY,
-      JSON.stringify(symbols),
-    );
-  } catch {
-    // 隱私瀏覽或受限環境下安全忽略寫入錯誤
-  }
+  writeLocalStorage(INVESTMENT_PREFERRED_SYMBOLS_STORAGE_KEY, JSON.stringify(symbols));
 }
 
 export interface UseInvestmentPreferencesReturn {

@@ -8,6 +8,11 @@ import {
   isBrowserOffline,
   CLOUDFLARE_NETWORK_ERROR_MESSAGE,
 } from '@/utils/cloudflareApi';
+import {
+  readSessionStorage,
+  writeSessionStorage,
+  removeSessionStorage,
+} from '@/storage/browserStorage';
 
 export type BugReportCategory = 'bug' | 'ui' | 'ai-invoice' | 'enhancement' | 'other';
 
@@ -131,17 +136,7 @@ function formatLocalTimestamp(date: Date): string {
 function buildBrowserSummary(ua: string): string {
   if (!ua || ua === 'unknown') return '未知裝置與瀏覽器';
 
-  const uaData =
-    typeof navigator !== 'undefined'
-      ? (
-          navigator as unknown as {
-            userAgentData?: {
-              platform?: string;
-              mobile?: boolean;
-            };
-          }
-        ).userAgentData
-      : undefined;
+  const uaData = typeof navigator !== 'undefined' ? navigator.userAgentData : undefined;
 
   const platformRaw = typeof uaData?.platform === 'string' ? uaData.platform.trim() : '';
   let os = '';
@@ -213,7 +208,7 @@ function buildDiagnosticsPayload(): BugDiagnosticsPayload {
 
   let displayMode = 'browser';
   if (typeof window !== 'undefined') {
-    const navStandalone = (navigator as unknown as { standalone?: boolean }).standalone === true;
+    const navStandalone = navigator.standalone === true;
     const mediaStandalone =
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(display-mode: standalone)').matches;
@@ -241,9 +236,8 @@ const diagnosticsSnapshot = computed<BugDiagnosticsPayload>(() => {
 });
 
 function restoreDraftFromStorage() {
-  if (typeof window === 'undefined' || !window.sessionStorage) return;
   try {
-    const raw = window.sessionStorage.getItem(BUG_REPORT_DRAFT_STORAGE_KEY);
+    const raw = readSessionStorage(BUG_REPORT_DRAFT_STORAGE_KEY);
     if (!raw) return;
     const parsed = JSON.parse(raw) as Partial<BugReportDraft>;
     const validCategories = new Set<BugReportCategory>([
@@ -271,27 +265,17 @@ function restoreDraftFromStorage() {
 }
 
 function saveDraftToStorage() {
-  if (typeof window === 'undefined' || !window.sessionStorage) return;
   const draft: BugReportDraft = {
     category: category.value,
     title: title.value,
     description: description.value,
     includeDiagnostics: includeDiagnostics.value,
   };
-  try {
-    window.sessionStorage.setItem(BUG_REPORT_DRAFT_STORAGE_KEY, JSON.stringify(draft));
-  } catch {
-    // 無痕模式或儲存受限時安全略過
-  }
+  writeSessionStorage(BUG_REPORT_DRAFT_STORAGE_KEY, JSON.stringify(draft));
 }
 
 function clearDraftStorage() {
-  if (typeof window === 'undefined' || !window.sessionStorage) return;
-  try {
-    window.sessionStorage.removeItem(BUG_REPORT_DRAFT_STORAGE_KEY);
-  } catch {
-    // 安全略過
-  }
+  removeSessionStorage(BUG_REPORT_DRAFT_STORAGE_KEY);
 }
 
 function resetModalStateForOpen() {

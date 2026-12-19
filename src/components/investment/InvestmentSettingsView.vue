@@ -42,11 +42,11 @@ import {
 } from '@/investment/utils/marketApi';
 import InvestmentImportWizardModal from './InvestmentImportWizardModal.vue';
 import SymbolSearchInput from './SymbolSearchInput.vue';
+import { readLocalStorage } from '@/storage/browserStorage';
 
 const {
   pnlScheme,
   setPnlScheme,
-  preferredSymbols,
   togglePreferredSymbol,
   isPreferredSymbol,
 } = useInvestmentPreferences();
@@ -236,13 +236,9 @@ async function handleDeleteManagedSymbol(item: InvestmentSymbolRecord): Promise<
 }
 
 function syncLegacyPnlSchemePreference() {
-  try {
-    const saved = window.localStorage.getItem(INVESTMENT_PNL_SCHEME_STORAGE_KEY);
-    if (saved === 'tw') {
-      setPnlScheme('red_up');
-    }
-  } catch {
-    // 受限環境忽略讀取異常
+  const saved = readLocalStorage(INVESTMENT_PNL_SCHEME_STORAGE_KEY);
+  if (saved === 'tw') {
+    setPnlScheme('red_up');
   }
 }
 

@@ -6,7 +6,6 @@ import {
   updateIncome,
   getDistinctIncomeSources,
   getPreferredIncomeSource,
-  getIncomeSourceRecords,
   addIncomeSource,
 } from '@/db';
 import { useCategories } from '@/composables/useCategories';
@@ -116,20 +115,6 @@ const effectiveExchangeRate = computed(() => {
   const res = calculateForeignIncome(fAmt, twdAmt, feeRate);
 
   return fAmt > 0 ? (twdAmt + fee) / fAmt : res.effectiveRate;
-});
-
-const foreignIncomeCalc = computed(() => {
-  if (!isForeignIncome.value) return null;
-  const fAmt = Number(foreignIncomeAmount.value) || 0;
-  const twdAmt = Number(incomeAmount.value) || 0;
-  const fee = calculatedTwdFee.value;
-  const feeRate = twdAmt > 0 && fee > 0 ? fee / twdAmt : 0;
-  const baseCalc = calculateForeignIncome(fAmt, twdAmt, feeRate);
-
-  return {
-    feeAmount: fee,
-    effectiveRate: effectiveExchangeRate.value || baseCalc.effectiveRate,
-  };
 });
 
 const isListsLoaded = ref(false);

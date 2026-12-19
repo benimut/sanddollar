@@ -16,7 +16,6 @@ import {
   addPaymentMethod,
   updatePaymentMethod,
   deletePaymentMethod,
-  setPreferredPaymentMethod,
   getPreferredPaymentMethod,
   getIncomeSourceRecords,
   addIncomeSource,
@@ -114,7 +113,7 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
     });
 
     it('updateCategory 若更新目標名稱與同一 type 下之其他分類重複時，必須拋出錯誤且不更動資料', async () => {
-      const id1 = await addCategory({ name: '餐飲', type: 'expense', isDefault: false });
+      await addCategory({ name: '餐飲', type: 'expense', isDefault: false });
       const id2 = await addCategory({ name: '交通', type: 'expense', isDefault: false });
 
       await expect(updateCategory(id2, '餐飲')).rejects.toThrow(/已存在/);
@@ -299,7 +298,7 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
     });
 
     it('updatePaymentMethod 若目標名稱與其他既有支付方式重複時，必須拋出錯誤且不更動資料', async () => {
-      const id1 = await addPaymentMethod('現金');
+      await addPaymentMethod('現金');
       const id2 = await addPaymentMethod('信用卡');
 
       await expect(updatePaymentMethod(id2, '現金')).rejects.toThrow(/已存在/);
@@ -433,7 +432,7 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
     });
 
     it('updateIncomeSource 若目標名稱與其他既有收入來源重複時，必須拋出錯誤且不更動資料', async () => {
-      const id1 = await addIncomeSource('薪水');
+      await addIncomeSource('薪水');
       const id2 = await addIncomeSource('股票股利');
 
       await expect(updateIncomeSource(id2, '薪水')).rejects.toThrow(/已存在/);
@@ -488,7 +487,8 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
     });
 
     it('getDistinctIncomeSources 應只讀取 incomeSources 設定表，當自設定表刪除後立即不再出現（即使歷史表記錄中仍有該同名來源）', async () => {
-      const id1 = await addIncomeSource('薪資收入');
+      // 1. 新增設定表記錄
+      await addIncomeSource('薪資收入');
       const id2 = await addIncomeSource('外包接案');
 
       await addIncome({
@@ -626,7 +626,7 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
     });
 
     it('updateRewardSource 若目標名稱與其他既有回饋來源重複時，必須拋出錯誤且不更動資料', async () => {
-      const id1 = await addRewardSource('街口幣');
+      await addRewardSource('街口幣');
       const id2 = await addRewardSource('LINE Points');
 
       await expect(updateRewardSource(id2, '街口幣')).rejects.toThrow(/已存在/);
@@ -680,7 +680,8 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
       const getDistinctRewardSources = (dbModule as any).getDistinctRewardSources;
       expect(typeof getDistinctRewardSources, 'getDistinctRewardSources 必須為公開導出之函式').toBe('function');
 
-      const id1 = await addRewardSource('LINE Points');
+      // 1. 新增設定表記錄
+      await addRewardSource('LINE Points');
       const id2 = await addRewardSource('街口幣');
 
       await addReward({
