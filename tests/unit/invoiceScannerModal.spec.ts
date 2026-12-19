@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createApp, nextTick, type ComponentPublicInstance } from 'vue';
 import jsQR from 'jsqr';
-import InvoiceScannerModal from '@/components/InvoiceScannerModal.vue';
+import { InvoiceScannerModal } from '@/features/invoice-scanner';
 import type { ParsedInvoiceResult } from '@/utils/invoiceParser';
 
 /**

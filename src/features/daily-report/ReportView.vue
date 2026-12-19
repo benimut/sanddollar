@@ -12,7 +12,7 @@ import {
   CategoryScale,
   LinearScale,
 } from 'chart.js';
-import { getExpenses, getIncomes, getRewards } from '@/db';
+import { getExpenses, getIncomes, getRewards } from './owner';
 import { getCurrentMonthString, shiftMonth } from '@/utils/date';
 import {
   calculateFinancialSummary,
@@ -42,18 +42,16 @@ const expenses = ref<ExpenseRecord[]>([]);
 const incomes = ref<IncomeRecord[]>([]);
 const rewards = ref<MonthlyReward[]>([]);
 
-const summary = ref<FinancialSummary>({
-  totalIncome: 0,
-  totalExpense: 0,
-  balance: 0,
-});
-
 const currentMonth = getCurrentMonthString();
 const currentYear = currentMonth.slice(0, 4);
 const defaultStartMonth = `${currentYear}-01`;
 const defaultEndMonth = `${currentYear}-12`;
 
 const selectedMonth = ref<string>(currentMonth);
+
+const summary = computed<FinancialSummary>(() =>
+  calculateFinancialSummary(expenses.value, incomes.value, rewards.value, selectedMonth.value)
+);
 
 const summaryDisplayMode = ref<'percent' | 'amount'>('percent');
 
@@ -123,21 +121,10 @@ function toggleBarDataset(index: number) {
   }
 }
 
-function updateSummary() {
-  summary.value = calculateFinancialSummary(
-    expenses.value,
-    incomes.value,
-    rewards.value,
-    selectedMonth.value
-  );
-}
-
 async function loadData() {
   expenses.value = await getExpenses();
   incomes.value = await getIncomes();
   rewards.value = await getRewards();
-
-  updateSummary();
 
   await nextTick();
   renderPieChart();
@@ -326,7 +313,6 @@ watch(selectedMonth, (val) => {
     selectedMonth.value = currentMonth;
     return;
   }
-  updateSummary();
   renderPieChart();
 });
 

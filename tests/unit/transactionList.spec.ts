@@ -12,7 +12,7 @@ import {
 } from '@/db';
 import type { ExpenseRecord, IncomeRecord } from '@/types';
 import { getCurrentMonthString } from '@/utils/date';
-import TransactionList from '@/components/TransactionList.vue';
+import { TransactionList } from '@/features/daily-ledger';
 import App from '@/App.vue';
 
 describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList & App Edit Workflow)', () => {

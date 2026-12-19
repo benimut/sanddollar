@@ -1,10 +1,10 @@
 <script setup lang="ts">
 
 import { ref, onMounted } from 'vue';
-import TransactionList from './components/TransactionList.vue';
-import TransactionForm from './components/TransactionForm.vue';
-import ReportView from './components/ReportView.vue';
-import SettingsView from './components/SettingsView.vue';
+import { TransactionList } from '@/features/daily-ledger';
+import { TransactionForm } from '@/features/daily-entry';
+import { ReportView } from '@/features/daily-report';
+import { SettingsView } from '@/features/daily-settings';
 import InvestmentHoldingsView from './components/investment/InvestmentHoldingsView.vue';
 import InvestmentTransactionList from './components/investment/InvestmentTransactionList.vue';
 import InvestmentFormShell from './components/investment/InvestmentFormShell.vue';

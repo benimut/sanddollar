@@ -3,10 +3,8 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createApp, nextTick } from 'vue';
 import App from '@/App.vue';
-import SettingsView from '@/components/SettingsView.vue';
-import ExpenseForm from '@/components/ExpenseForm.vue';
-import IncomeForm from '@/components/IncomeForm.vue';
-import RewardForm from '@/components/RewardForm.vue';
+import { SettingsView } from '@/features/daily-settings';
+import { ExpenseForm, IncomeForm, RewardForm } from '@/features/daily-entry';
 import { db } from '@/db';
 import * as dbModule from '@/db';
 
