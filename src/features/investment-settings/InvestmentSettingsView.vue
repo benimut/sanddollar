@@ -14,7 +14,7 @@ import {
   getMarketSyncMetadata,
   investmentDb,
   updateInvestmentAccount,
-} from '@/db/investmentDb';
+} from './owner';
 import { replayLedger, validateLedgerMutation } from '@/investment/engine/ledgerEngine';
 import {
   exportInvestmentBackupData,
@@ -40,8 +40,8 @@ import {
   fetchTrackedAssets,
   type TrackedAssetItem,
 } from '@/investment/utils/marketApi';
-import InvestmentImportWizardModal from './InvestmentImportWizardModal.vue';
-import SymbolSearchInput from './SymbolSearchInput.vue';
+import { InvestmentImportWizardModal } from '@/features/investment-import';
+import { SymbolSearchInput } from '@/features/investment-market';
 import { readLocalStorage } from '@/storage/browserStorage';
 
 const {

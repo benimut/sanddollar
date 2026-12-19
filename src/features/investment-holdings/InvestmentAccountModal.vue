@@ -2,7 +2,7 @@
 
 import { ref, computed, watch, onMounted } from 'vue';
 import type { InvestmentAccount, InvestmentEvent } from '@/types/investment';
-import { addInvestmentAccount, updateInvestmentAccount } from '@/db/investmentDb';
+import { addInvestmentAccount, updateInvestmentAccount } from './owner';
 import { validateLedgerMutation } from '@/investment/engine/ledgerEngine';
 import { getTodayDateString } from '@/utils/date';
 

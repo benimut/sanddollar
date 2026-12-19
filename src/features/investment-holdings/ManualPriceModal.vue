@@ -1,7 +1,7 @@
 <script setup lang="ts">
 
 import { ref, computed, watch, onMounted } from 'vue';
-import { upsertPriceSnapshot, upsertFxSnapshot } from '@/db/investmentDb';
+import { upsertPriceSnapshot, upsertFxSnapshot } from './owner';
 import { getTodayDateString } from '@/utils/date';
 
 export type ManualPriceModalTarget =

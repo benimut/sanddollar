@@ -18,7 +18,7 @@ import {
   getAllTrackedAssetsCache,
   getInvestmentEvents,
   getMarketSyncMetadata,
-} from '@/db/investmentDb';
+} from './owner';
 import { useInvestmentPreferences } from '@/investment/composables/useInvestmentPreferences';
 import {
   buildMultiTargetComparisonSeries,

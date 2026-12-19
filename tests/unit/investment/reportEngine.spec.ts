@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createApp, nextTick } from 'vue';
 import { calculateXirr, generateInvestmentReport } from '@/investment/engine/reportEngine';
 import { replayLedger } from '@/investment/engine/ledgerEngine';
-import InvestmentReportView from '@/components/investment/InvestmentReportView.vue';
+import { InvestmentReportView } from '@/features/investment-report';
 import {
   investmentDb,
   addInvestmentAccount,

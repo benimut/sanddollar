@@ -34,7 +34,7 @@ import {
   commitBrokerImport,
 } from '@/investment/importers/pipeline';
 import * as marketApi from '@/investment/utils/marketApi';
-import InvestmentImportWizardModal from '@/components/investment/InvestmentImportWizardModal.vue';
+import { InvestmentImportWizardModal } from '@/features/investment-import';
 
 interface MountResult {
   app: ReturnType<typeof createApp>;

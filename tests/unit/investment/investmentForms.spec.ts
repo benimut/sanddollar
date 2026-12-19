@@ -29,15 +29,9 @@ import {
   updateSyncedDailyRecord,
   deleteSyncedDailyRecord,
 } from '@/investment/utils/dailySync';
-import DailySyncSection from '@/components/investment/DailySyncSection.vue';
-import LotAllocationPicker from '@/components/investment/LotAllocationPicker.vue';
-import InvestmentTradeForm from '@/components/investment/InvestmentTradeForm.vue';
-import InvestmentCashForm from '@/components/investment/InvestmentCashForm.vue';
-import InvestmentDividendForm from '@/components/investment/InvestmentDividendForm.vue';
-import InvestmentCorporateActionForm from '@/components/investment/InvestmentCorporateActionForm.vue';
-import InvestmentFormShell from '@/components/investment/InvestmentFormShell.vue';
-import InvestmentTransactionList from '@/components/investment/InvestmentTransactionList.vue';
-import LotReallocateModal from '@/components/investment/LotReallocateModal.vue';
+import { DailySyncSection, InvestmentTradeForm, InvestmentCashForm, InvestmentDividendForm, InvestmentCorporateActionForm, InvestmentFormShell } from '@/features/investment-entry';
+import LotAllocationPicker from '@/shared/ui/LotAllocationPicker.vue';
+import { InvestmentTransactionList, LotReallocateModal } from '@/features/investment-ledger';
 
 type SyncedInvestmentEvent = InvestmentEvent & {
   syncedDailyType?: 'expense' | 'income';

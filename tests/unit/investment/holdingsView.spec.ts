@@ -28,9 +28,7 @@ import {
   INVESTMENT_PNL_SCHEME_STORAGE_KEY,
   useInvestmentPreferences,
 } from '@/investment/composables/useInvestmentPreferences';
-import InvestmentAccountModal from '@/components/investment/InvestmentAccountModal.vue';
-import ManualPriceModal from '@/components/investment/ManualPriceModal.vue';
-import InvestmentHoldingsView from '@/components/investment/InvestmentHoldingsView.vue';
+import { InvestmentAccountModal, ManualPriceModal, InvestmentHoldingsView } from '@/features/investment-holdings';
 import * as marketApi from '@/investment/utils/marketApi';
 
 interface MountResult {

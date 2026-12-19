@@ -1,7 +1,7 @@
 <script setup lang="ts">
 
 import { ref, computed, watch, onMounted, onBeforeUnmount, useId } from 'vue';
-import { getAllTrackedAssetsCache } from '@/db/investmentDb';
+import { getAllTrackedAssetsCache } from './owner';
 import { fetchSymbolDirectory } from '@/investment/utils/marketApi';
 import type { InvestmentAssetType, SymbolDirectoryItem } from '@/types/investment';
 
