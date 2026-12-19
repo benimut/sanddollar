@@ -26,29 +26,8 @@ import {
   isBrowserOffline,
   CLOUDFLARE_NETWORK_ERROR_MESSAGE,
 } from '@/utils/cloudflareApi';
+import { readLocalStorage, writeLocalStorage } from '@/storage/browserStorage';
 import ReceiptCropper, { type CroppedImagePayload } from './ReceiptCropper.vue';
-
-/** 瀏覽器原生 BarcodeDetector 單筆偵測結果介面 */
-interface DetectedBarcode {
-  rawValue?: string;
-  boundingBox?: {
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-  };
-}
-
-/** 瀏覽器原生 BarcodeDetector 實例介面 */
-interface BarcodeDetectorInstance {
-  detect(source: ImageBitmapSource): Promise<DetectedBarcode[]>;
-}
-
-/** 瀏覽器原生 BarcodeDetector 建構子介面 */
-interface BarcodeDetectorConstructor {
-  new (options?: { formats?: string[] }): BarcodeDetectorInstance;
-  getSupportedFormats?: () => Promise<string[]>;
-}
 
 /** 擴充 MediaTrackCapabilities（涵蓋行動瀏覽器對焦能力屬性） */
 interface ExtendedTrackCapabilities extends MediaTrackCapabilities {
@@ -276,11 +255,7 @@ const triedNonAfDeviceIds = new Set<string>();
  * 安全讀取曾成功掃出發票的記憶鏡頭 deviceId
  */
 function readVerifiedCameraId(): string {
-  try {
-    return window.localStorage.getItem(VERIFIED_CAMERA_STORAGE_KEY) || '';
-  } catch {
-    return '';
-  }
+  return readLocalStorage(VERIFIED_CAMERA_STORAGE_KEY) || '';
 }
 
 /**
@@ -288,20 +263,14 @@ function readVerifiedCameraId(): string {
  */
 function saveVerifiedCameraId(deviceId: string) {
   if (!deviceId) return;
-  try {
-    window.localStorage.setItem(VERIFIED_CAMERA_STORAGE_KEY, deviceId);
-  } catch {
-    // 無痕模式或儲存受限時安全略過
-  }
+  writeLocalStorage(VERIFIED_CAMERA_STORAGE_KEY, deviceId);
 }
 
 /**
  * 嘗試初始化瀏覽器原生 BarcodeDetector（僅偵測 qr_code 格式以提升速度與精準度）
  */
 async function initBarcodeDetector(): Promise<BarcodeDetectorInstance | null> {
-  const DetectorCtor = (
-    window as unknown as { BarcodeDetector?: BarcodeDetectorConstructor }
-  ).BarcodeDetector;
+  const DetectorCtor = window.BarcodeDetector;
   if (!DetectorCtor) {
     return null;
   }

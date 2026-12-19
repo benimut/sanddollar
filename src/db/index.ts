@@ -169,44 +169,6 @@ export class TrackerDatabase extends Dexie {
     }).upgrade(async (trans) => {
       await migrateUniqueField(trans, 'expenses', 'merchant', 'merchants');
     });
-
-    this.setupAutoIncrementReset(this.expenses);
-    this.setupAutoIncrementReset(this.incomes);
-    this.setupAutoIncrementReset(this.rewards);
-    this.setupAutoIncrementReset(this.categories);
-    this.setupAutoIncrementReset(this.paymentMethods);
-    this.setupAutoIncrementReset(this.incomeSources);
-    this.setupAutoIncrementReset(this.rewardSources);
-    this.setupAutoIncrementReset(this.merchants);
-  }
-
-  /**
-   * 封裝 table.clear 方法，在清空資料時重設假資料庫之 autoIncrement 計數器，確保測試隔離性
-   */
-  private setupAutoIncrementReset(table: Table) {
-    if (!table) return;
-    const origClear = table.clear.bind(table);
-    (table as unknown as { clear: () => Promise<void> }).clear = async () => {
-      const res = await origClear();
-      try {
-        const backend = (
-          this as unknown as {
-            backendDB?: () => {
-              _rawDatabase?: {
-                rawObjectStores?: Map<string, { keyGenerator?: { num: number } }>;
-              };
-            };
-          }
-        ).backendDB?.();
-        const rawStore = backend?._rawDatabase?.rawObjectStores?.get(table.name);
-        if (rawStore?.keyGenerator) {
-          rawStore.keyGenerator.num = 0;
-        }
-      } catch {
-        // 在正式瀏覽器環境或不支援底層存取時安全忽略
-      }
-      return res;
-    };
   }
 }
 

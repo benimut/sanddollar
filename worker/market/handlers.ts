@@ -972,8 +972,7 @@ const MAX_SPLITS_SYMBOLS = 20;
 function getEdgeCache(deps?: MarketHandlerDeps): Cache | undefined {
   if (deps?.edgeCache) return deps.edgeCache;
   if (typeof caches === 'undefined') return undefined;
-  const cacheStorage = caches as unknown as { default?: Cache };
-  return cacheStorage?.default;
+  return 'default' in caches ? (caches.default as Cache | undefined) : undefined;
 }
 
 /**

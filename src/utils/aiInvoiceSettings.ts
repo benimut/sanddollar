@@ -192,6 +192,8 @@ export function normalizeAiInvoiceSettings(
   };
 }
 
+import { readLocalStorage, writeLocalStorage } from '@/storage/browserStorage';
+
 /**
  * 從 localStorage 安全讀取並正規化紙本發票 AI 設定
  * 若無痕模式、尚未設定或內容損毀，安全回傳 DEFAULT_AI_INVOICE_SETTINGS。
@@ -200,10 +202,7 @@ export function normalizeAiInvoiceSettings(
  */
 export function loadAiInvoiceSettings(): AiInvoiceSettings {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) {
-      return { ...DEFAULT_AI_INVOICE_SETTINGS };
-    }
-    const rawText = window.localStorage.getItem(AI_INVOICE_SETTINGS_STORAGE_KEY);
+    const rawText = readLocalStorage(AI_INVOICE_SETTINGS_STORAGE_KEY);
     if (!rawText) {
       return { ...DEFAULT_AI_INVOICE_SETTINGS };
     }
@@ -222,12 +221,6 @@ export function loadAiInvoiceSettings(): AiInvoiceSettings {
  */
 export function saveAiInvoiceSettings(settings: Partial<AiInvoiceSettings>): AiInvoiceSettings {
   const normalized = normalizeAiInvoiceSettings(settings);
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      window.localStorage.setItem(AI_INVOICE_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
-    }
-  } catch {
-    // 無痕模式或儲存受限時安全略過
-  }
+  writeLocalStorage(AI_INVOICE_SETTINGS_STORAGE_KEY, JSON.stringify(normalized));
   return normalized;
 }
