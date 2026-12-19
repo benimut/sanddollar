@@ -14,9 +14,6 @@ const sharedPreferredSymbols = ref<string[]>([]);
 
 import { readLocalStorage, writeLocalStorage } from '@/storage/browserStorage';
 
-/**
- * 安全讀取 localStorage 中的損益配色設定，無效或不存在時回退至預設值
- */
 function readSchemeFromStorage(): PnlColorScheme {
   const raw = readLocalStorage(INVESTMENT_PNL_SCHEME_STORAGE_KEY);
   if (raw === 'green_up' || raw === 'red_up') {

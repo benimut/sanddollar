@@ -487,7 +487,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
     });
 
     it('getDistinctIncomeSources 應只讀取 incomeSources 設定表，當自設定表刪除後立即不再出現（即使歷史表記錄中仍有該同名來源）', async () => {
-      // 1. 新增設定表記錄
       await addIncomeSource('薪資收入');
       const id2 = await addIncomeSource('外包接案');
 
@@ -680,7 +679,6 @@ describe('Sand Dollar 設定頁面資料庫 CRUD 與全庫清空單元測試 (se
       const getDistinctRewardSources = (dbModule as any).getDistinctRewardSources;
       expect(typeof getDistinctRewardSources, 'getDistinctRewardSources 必須為公開導出之函式').toBe('function');
 
-      // 1. 新增設定表記錄
       await addRewardSource('LINE Points');
       const id2 = await addRewardSource('街口幣');
 

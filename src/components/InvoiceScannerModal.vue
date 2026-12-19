@@ -19,7 +19,6 @@ import {
 import { readLocalStorage, writeLocalStorage } from '@/storage/browserStorage';
 import ReceiptCropper, { type CroppedImagePayload } from './ReceiptCropper.vue';
 
-/** 擴充 MediaTrackCapabilities（涵蓋行動瀏覽器對焦能力屬性） */
 interface ExtendedTrackCapabilities extends MediaTrackCapabilities {
   focusMode?: string[];
 }
