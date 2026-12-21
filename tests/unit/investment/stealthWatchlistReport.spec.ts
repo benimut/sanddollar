@@ -759,5 +759,87 @@ describe('常用標的技術文件偽裝報表與批次即時報價 (stealthWatc
         mounted.container.querySelector('[data-testid="stealth-indices-table"]')?.textContent ?? '',
       ).toContain('Cluster-AP-East');
     });
+
+    it('GET /api/market/tracked 在 D1 尚未種入指數時應自動補齊 7 大固定指數，且設定頁投資標的管理與公開行情皆應直接顯示指數', async () => {
+      const { createMockD1Database } = await import('./helpers/mockCloudflare');
+      const db = createMockD1Database();
+
+      const trackedUrl = new URL('https://example.com/api/market/tracked');
+      const res1 = await handleMarketRequest(
+        new Request(trackedUrl, { method: 'GET' }),
+        { MARKET_DB: db },
+        trackedUrl,
+        { nowIso: '2026-12-21T04:00:00.000Z' },
+      );
+      expect(res1.status).toBe(200);
+      const data1 = (await res1.json()) as { items: Array<{ symbol: string; assetType: string }> };
+      const indexSymbols = data1.items
+        .filter((item) => item.assetType === 'index')
+        .map((item) => item.symbol);
+      expect(indexSymbols).toEqual(expect.arrayContaining(['TWII', 'DJI', 'GSPC', 'IXIC', 'SOX', 'N225', 'KS11']));
+
+      const writesAfterFirst = db.writeCount;
+      const res2 = await handleMarketRequest(
+        new Request(trackedUrl, { method: 'GET' }),
+        { MARKET_DB: db },
+        trackedUrl,
+        { nowIso: '2026-12-21T04:05:00.000Z' },
+      );
+      expect(res2.status).toBe(200);
+      expect(db.writeCount).toBe(writesAfterFirst);
+
+      // 設定頁：投資標的管理應顯示系統追蹤各國指數，且公開行情追蹤清單預設將指數置頂並支援「大盤指數」篩選
+      await investmentDb.trackedAssets.bulkPut([
+        {
+          symbol: '0050',
+          assetName: '元大台灣50',
+          assetType: 'tw_etf',
+          currency: 'TWD',
+          providerHint: 'auto',
+          lastSource: 'TWSE',
+          isPinned: true,
+          isActive: true,
+          lastFetchedDate: '2026-12-21',
+          lastError: null,
+          updatedAt: '2026-12-21T04:00:00.000Z',
+        },
+        {
+          symbol: 'TWII',
+          assetName: '台灣加權指數',
+          assetType: 'index',
+          currency: 'TWD',
+          providerHint: 'auto',
+          lastSource: 'TWSE',
+          isPinned: true,
+          isActive: true,
+          lastFetchedDate: '2026-12-21',
+          lastError: null,
+          updatedAt: '2026-12-21T04:00:00.000Z',
+        },
+      ]);
+
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const app = createApp(InvestmentSettingsView);
+      app.mount(container);
+      cleanups.push(() => {
+        app.unmount();
+        container.remove();
+      });
+      await flushAsync(60);
+
+      expect(container.querySelector('[data-testid="managed-index-TWII"]')).not.toBeNull();
+      const trackedItems = Array.from(
+        container.querySelectorAll('[data-testid^="tracked-asset-"]'),
+      ).map((el) => el.getAttribute('data-testid'));
+      expect(trackedItems[0]).toBe('tracked-asset-TWII');
+
+      container.querySelector<HTMLButtonElement>('[data-testid="tracked-filter-index"]')?.click();
+      await nextTick();
+      const onlyIndexItems = Array.from(
+        container.querySelectorAll('[data-testid^="tracked-asset-"]'),
+      ).map((el) => el.getAttribute('data-testid'));
+      expect(onlyIndexItems).toEqual(['tracked-asset-TWII']);
+    });
   });
 });

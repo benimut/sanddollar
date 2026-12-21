@@ -36,6 +36,7 @@ import {
   useInvestmentPreferences,
 } from '@/investment/composables/useInvestmentPreferences';
 import {
+  DEFAULT_TRACKED_MARKET_INDICES,
   generateDefaultStealthAlias,
   MAX_SYMBOL_ALIAS_LENGTH,
 } from '@/investment/utils/stealthAlias';
@@ -129,15 +130,60 @@ const isSyncingBackup = ref(false);
 const trackedAssets = ref<TrackedAssetItem[]>([]);
 const isLoadingTracked = ref(false);
 const trackedErrorMessage = ref('');
+type TrackedTypeFilter = 'all' | 'index' | 'tw' | 'us_other';
+const trackedTypeFilter = ref<TrackedTypeFilter>('all');
+
+const managedMarketIndices = computed<Array<{ symbol: string; assetName: string }>>(() => {
+  const activeTrackedIndices = trackedAssets.value.filter(
+    (item) => item.isActive && item.assetType === 'index',
+  );
+  if (activeTrackedIndices.length > 0) {
+    return activeTrackedIndices.map((item) => ({
+      symbol: item.symbol,
+      assetName: item.assetName || item.symbol,
+    }));
+  }
+  return DEFAULT_TRACKED_MARKET_INDICES.map((seed) => ({
+    symbol: seed.symbol,
+    assetName: seed.name,
+  }));
+});
+
+const trackedIndexCount = computed(
+  () => trackedAssets.value.filter((item) => item.assetType === 'index').length,
+);
 
 const filteredTrackedAssets = computed<TrackedAssetItem[]>(() => {
   const q = trackedSearchQuery.value.trim().toLowerCase();
-  if (!q) return trackedAssets.value;
-  return trackedAssets.value.filter(
-    (item) =>
+  const filter = trackedTypeFilter.value;
+
+  const filtered = trackedAssets.value.filter((item) => {
+    if (filter === 'index' && item.assetType !== 'index') return false;
+    if (filter === 'tw' && item.assetType !== 'tw_stock' && item.assetType !== 'tw_etf') {
+      return false;
+    }
+    if (
+      filter === 'us_other' &&
+      (item.assetType === 'index' || item.assetType === 'tw_stock' || item.assetType === 'tw_etf')
+    ) {
+      return false;
+    }
+    if (!q) return true;
+    return (
       item.symbol.toLowerCase().includes(q) ||
-      (item.assetName || '').toLowerCase().includes(q),
-  );
+      (item.assetName || '').toLowerCase().includes(q) ||
+      getTrackedAssetTypeLabel(item.assetType).toLowerCase().includes(q)
+    );
+  });
+
+  return [...filtered].sort((a, b) => {
+    const aIdx = a.assetType === 'index' ? 0 : 1;
+    const bIdx = b.assetType === 'index' ? 0 : 1;
+    if (aIdx !== bIdx) return aIdx - bIdx;
+    if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
+    if (a.isActive !== b.isActive) return a.isActive ? -1 : 1;
+    return a.symbol.localeCompare(b.symbol);
+  });
 });
 
 const activeTrackedCount = computed(
@@ -1158,6 +1204,83 @@ onMounted(async () => {
           </div>
         </li>
       </ul>
+      <div class="pt-2 border-t border-slate-100 space-y-2" data-testid="managed-market-indices-section">
+        <div class="flex items-center justify-between">
+          <h3 class="text-xs font-bold text-slate-700">系統追蹤各國指數</h3>
+          <span class="text-[11px] text-slate-400">固定顯示於文件檢視（可自訂假名）</span>
+        </div>
+        <ul class="divide-y divide-slate-100 rounded-xl border border-slate-200 max-h-56 overflow-y-auto">
+          <li
+            v-for="idx in managedMarketIndices"
+            :key="`managed-idx-${idx.symbol}`"
+            :data-testid="`managed-index-${idx.symbol}`"
+            class="p-2.5 space-y-2"
+          >
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <div class="min-w-0 flex items-center gap-2">
+                <span class="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 shrink-0">
+                  指數
+                </span>
+                <span class="font-bold text-slate-900">{{ idx.symbol }}</span>
+                <span class="text-slate-500 truncate">{{ idx.assetName }}</span>
+                <span
+                  :data-testid="`managed-symbol-alias-${idx.symbol}`"
+                  class="hidden sm:inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-500 truncate max-w-[120px]"
+                  title="文件檢視顯示代稱"
+                >
+                  {{ getEffectiveSymbolAlias(idx.symbol) }}
+                </span>
+              </div>
+              <button
+                type="button"
+                :data-testid="`btn-edit-alias-${idx.symbol}`"
+                class="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-800 shrink-0"
+                @click="
+                  editingAliasSymbol === idx.symbol
+                    ? cancelEditSymbolAlias()
+                    : startEditSymbolAlias(idx.symbol)
+                "
+              >
+                假名
+              </button>
+            </div>
+
+            <div
+              v-if="editingAliasSymbol === idx.symbol"
+              :data-testid="`alias-editor-${idx.symbol}`"
+              class="flex flex-wrap items-center gap-1.5 rounded-lg bg-slate-50 border border-slate-200 p-2 text-xs"
+            >
+              <input
+                v-model="editingAliasDraft"
+                type="text"
+                :data-testid="`input-alias-${idx.symbol}`"
+                :maxlength="MAX_SYMBOL_ALIAS_LENGTH"
+                :placeholder="`預設：${generateDefaultStealthAlias(idx.symbol)}`"
+                aria-label="自訂文件假名"
+                class="flex-1 min-w-[140px] rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-mono text-slate-800 focus:border-teal-500 focus:outline-none"
+                @keyup.enter="saveEditSymbolAlias(idx.symbol)"
+                @keyup.esc="cancelEditSymbolAlias"
+              />
+              <button
+                type="button"
+                :data-testid="`btn-save-alias-${idx.symbol}`"
+                class="rounded-md bg-teal-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-700"
+                @click="saveEditSymbolAlias(idx.symbol)"
+              >
+                儲存
+              </button>
+              <button
+                type="button"
+                :data-testid="`btn-reset-alias-${idx.symbol}`"
+                class="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                @click="resetEditSymbolAlias(idx.symbol)"
+              >
+                重設
+              </button>
+            </div>
+          </li>
+        </ul>
+      </div>
     </section>
 
     <!-- 4. 公開行情追蹤清單（Cloudflare D1 500 檔排程用） -->
@@ -1183,14 +1306,68 @@ onMounted(async () => {
         </button>
       </header>
 
-      <div v-if="trackedAssets.length > 0">
+      <div v-if="trackedAssets.length > 0" class="space-y-2">
         <input
           v-model="trackedSearchQuery"
           type="search"
           data-testid="input-search-tracked-assets"
-          placeholder="依代號或名稱篩選追蹤清單..."
+          placeholder="依代號、名稱或類型（如 指數）篩選追蹤清單..."
           class="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-800 focus:border-teal-500 focus:bg-white focus:outline-none"
         />
+        <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <button
+            type="button"
+            data-testid="tracked-filter-all"
+            class="rounded-lg border px-2.5 py-1 font-semibold transition-colors"
+            :class="
+              trackedTypeFilter === 'all'
+                ? 'border-teal-600 bg-teal-50 text-teal-800'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+            "
+            @click="trackedTypeFilter = 'all'"
+          >
+            全部 ({{ trackedAssets.length }})
+          </button>
+          <button
+            type="button"
+            data-testid="tracked-filter-index"
+            class="rounded-lg border px-2.5 py-1 font-semibold transition-colors"
+            :class="
+              trackedTypeFilter === 'index'
+                ? 'border-teal-600 bg-teal-50 text-teal-800'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+            "
+            @click="trackedTypeFilter = 'index'"
+          >
+            大盤指數 ({{ trackedIndexCount }})
+          </button>
+          <button
+            type="button"
+            data-testid="tracked-filter-tw"
+            class="rounded-lg border px-2.5 py-1 font-semibold transition-colors"
+            :class="
+              trackedTypeFilter === 'tw'
+                ? 'border-teal-600 bg-teal-50 text-teal-800'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+            "
+            @click="trackedTypeFilter = 'tw'"
+          >
+            台股
+          </button>
+          <button
+            type="button"
+            data-testid="tracked-filter-us-other"
+            class="rounded-lg border px-2.5 py-1 font-semibold transition-colors"
+            :class="
+              trackedTypeFilter === 'us_other'
+                ? 'border-teal-600 bg-teal-50 text-teal-800'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+            "
+            @click="trackedTypeFilter = 'us_other'"
+          >
+            美股與其他
+          </button>
+        </div>
       </div>
 
       <div

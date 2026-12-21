@@ -33,6 +33,7 @@ import {
   getTaipeiToday,
   inferTwAssetType,
   isKnownMarketIndexSymbol,
+  PINNED_MARKET_INDEX_CONFIGS,
   type IntradayInterval,
   type MarketAssetType,
   type MarketQuoteResult,
@@ -670,12 +671,15 @@ async function handleMarketHistory(
 async function handleMarketTracked(
   request: Request,
   url: URL,
-  store: ReturnType<typeof createD1MarketStore>
+  store: ReturnType<typeof createD1MarketStore>,
+  deps?: MarketHandlerDeps
 ): Promise<Response> {
   const pathname = url.pathname.replace(/\/+$/, '');
 
   if (pathname === '/api/market/tracked') {
     if (request.method === 'GET') {
+      const nowIso = deps?.nowIso || new Date().toISOString();
+      await store.ensurePinnedMarketIndices(PINNED_MARKET_INDEX_CONFIGS, nowIso);
       const rows = await store.getTrackedAssets();
       return jsonResponse({ items: rows.map(toTrackedAssetDto) }, 200);
     }
@@ -1435,7 +1439,7 @@ export async function handleMarketRequest(
     }
 
     if (pathname === '/api/market/tracked' || pathname.startsWith('/api/market/tracked/')) {
-      return await handleMarketTracked(request, url, store);
+      return await handleMarketTracked(request, url, store, deps);
     }
 
     return jsonResponse({ error: '找不到對應的市場行情 API 路徑' }, 404);
