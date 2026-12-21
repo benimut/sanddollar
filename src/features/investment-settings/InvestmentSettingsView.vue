@@ -36,6 +36,10 @@ import {
   useInvestmentPreferences,
 } from '@/investment/composables/useInvestmentPreferences';
 import {
+  generateDefaultStealthAlias,
+  MAX_SYMBOL_ALIAS_LENGTH,
+} from '@/investment/utils/stealthAlias';
+import {
   checkAndSyncMarketBackup,
   fetchTrackedAssets,
   type TrackedAssetItem,
@@ -49,14 +53,42 @@ const {
   setPnlScheme,
   togglePreferredSymbol,
   isPreferredSymbol,
+  setSymbolAlias,
+  clearSymbolAlias,
+  getCustomSymbolAlias,
+  getEffectiveSymbolAlias,
 } = useInvestmentPreferences();
 
 const accounts = ref<InvestmentAccount[]>([]);
 const managedSymbols = ref<InvestmentSymbolRecord[]>([]);
 const newSymbolInput = ref('');
 const newPublicAssetName = ref('');
+const editingAliasSymbol = ref<string | null>(null);
+const editingAliasDraft = ref('');
 const trackedSearchQuery = ref('');
 const symbolFeedback = ref<{ type: 'success' | 'error'; message: string } | null>(null);
+
+function startEditSymbolAlias(symbol: string): void {
+  editingAliasSymbol.value = symbol;
+  editingAliasDraft.value = getCustomSymbolAlias(symbol);
+}
+
+function saveEditSymbolAlias(symbol: string): void {
+  setSymbolAlias(symbol, editingAliasDraft.value);
+  editingAliasSymbol.value = null;
+  editingAliasDraft.value = '';
+}
+
+function resetEditSymbolAlias(symbol: string): void {
+  clearSymbolAlias(symbol);
+  editingAliasDraft.value = '';
+  editingAliasSymbol.value = null;
+}
+
+function cancelEditSymbolAlias(): void {
+  editingAliasSymbol.value = null;
+  editingAliasDraft.value = '';
+}
 
 const eventCount = ref(0);
 const snapshotCount = ref(0);
@@ -1031,12 +1063,12 @@ onMounted(async () => {
         尚無已管理的投資標的（記帳時也會自動記錄）。
       </div>
 
-      <ul v-else class="divide-y divide-slate-100 rounded-xl border border-slate-200 max-h-60 overflow-y-auto">
+      <ul v-else class="divide-y divide-slate-100 rounded-xl border border-slate-200 max-h-72 overflow-y-auto">
         <li
           v-for="sym in managedSymbols"
           :key="sym.id ?? sym.symbol"
           :data-testid="`managed-symbol-${sym.symbol}`"
-          class="p-2.5"
+          class="p-2.5 space-y-2"
         >
           <div class="flex items-center justify-between gap-2 text-xs">
             <div class="min-w-0 flex items-center gap-2">
@@ -1058,8 +1090,27 @@ onMounted(async () => {
               </button>
               <span class="font-bold text-slate-900">{{ sym.symbol }}</span>
               <span v-if="sym.assetName" class="text-slate-500 truncate">{{ sym.assetName }}</span>
+              <span
+                :data-testid="`managed-symbol-alias-${sym.symbol}`"
+                class="hidden sm:inline-block rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-500 truncate max-w-[120px]"
+                title="文件檢視顯示代稱"
+              >
+                {{ getEffectiveSymbolAlias(sym.symbol) }}
+              </span>
             </div>
             <div class="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                :data-testid="`btn-edit-alias-${sym.symbol}`"
+                class="rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                @click="
+                  editingAliasSymbol === sym.symbol
+                    ? cancelEditSymbolAlias()
+                    : startEditSymbolAlias(sym.symbol)
+                "
+              >
+                假名
+              </button>
               <button
                 v-if="sym.id !== undefined"
                 type="button"
@@ -1070,6 +1121,40 @@ onMounted(async () => {
                 刪除
               </button>
             </div>
+          </div>
+
+          <div
+            v-if="editingAliasSymbol === sym.symbol"
+            :data-testid="`alias-editor-${sym.symbol}`"
+            class="flex flex-wrap items-center gap-1.5 rounded-lg bg-slate-50 border border-slate-200 p-2 text-xs"
+          >
+            <input
+              v-model="editingAliasDraft"
+              type="text"
+              :data-testid="`input-alias-${sym.symbol}`"
+              :maxlength="MAX_SYMBOL_ALIAS_LENGTH"
+              :placeholder="`預設：${generateDefaultStealthAlias(sym.symbol)}`"
+              aria-label="自訂文件假名"
+              class="flex-1 min-w-[140px] rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-mono text-slate-800 focus:border-teal-500 focus:outline-none"
+              @keyup.enter="saveEditSymbolAlias(sym.symbol)"
+              @keyup.esc="cancelEditSymbolAlias"
+            />
+            <button
+              type="button"
+              :data-testid="`btn-save-alias-${sym.symbol}`"
+              class="rounded-md bg-teal-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-teal-700"
+              @click="saveEditSymbolAlias(sym.symbol)"
+            >
+              儲存
+            </button>
+            <button
+              type="button"
+              :data-testid="`btn-reset-alias-${sym.symbol}`"
+              class="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+              @click="resetEditSymbolAlias(sym.symbol)"
+            >
+              重設
+            </button>
           </div>
         </li>
       </ul>

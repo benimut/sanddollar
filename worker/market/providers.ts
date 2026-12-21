@@ -241,6 +241,34 @@ export type IntradayPricesResult =
       error: string;
     };
 
+export interface RealtimeQuoteAssetInput {
+  symbol: string;
+  assetType?: MarketAssetType;
+}
+
+export interface RealtimeQuoteItem {
+  symbol: string;
+  assetName?: string;
+  currency: string;
+  asOfDate: string;
+  asOfTime: string;
+  openPrice: number | null;
+  previousClose: number | null;
+  highPrice: number | null;
+  lowPrice: number | null;
+  latestPrice: number;
+  amplitudePercent: number | null;
+  changeAmount: number | null;
+  changePercent: number | null;
+  marketState: string;
+  source: string;
+}
+
+export interface RealtimeQuotesBatchResult {
+  quotes: RealtimeQuoteItem[];
+  errors: Array<{ symbol: string; error: string }>;
+}
+
 export interface TwMarketBatchQuotesResult {
   twseMap: Map<string, MarketQuoteResult & { ok: true }>;
   tpexMap: Map<string, MarketQuoteResult & { ok: true }>;
@@ -335,10 +363,27 @@ async function safeFetchJson<T>(
   }
 }
 
+interface MisTwseRawRow {
+  c?: string;
+  n?: string;
+  z?: string;
+  y?: string;
+  o?: string;
+  h?: string;
+  l?: string;
+  a?: string;
+  b?: string;
+  d?: string;
+  t?: string;
+}
+
 interface MisTwseRealtimeDetail {
   ok: true;
   symbol: string;
   price: number;
+  openPrice: number | null;
+  highPrice: number | null;
+  lowPrice: number | null;
   previousClose: number | null;
   date: string;
   time: string;
@@ -353,9 +398,46 @@ function normalizeMisTime(raw: unknown): string {
   return `${m[1].padStart(2, '0')}:${m[2]}`;
 }
 
-/**
- * 解析 MIS TWSE/TPEx 即時報價 API 回應（保留揭示時間與昨收價供盤中即時使用）。
- */
+function parseMisFirstBookPrice(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null;
+  for (const part of raw.split('_')) {
+    const parsed = parsePositiveNumber(part);
+    if (parsed !== null) return parsed;
+  }
+  return null;
+}
+
+function parseMisRealtimeRow(
+  matched: MisTwseRawRow,
+  symbol: string,
+  source: 'TWSE' | 'TPEx',
+  today: string
+): MisTwseRealtimeDetail | null {
+  const price =
+    parsePositiveNumber(matched.z) ??
+    parseMisFirstBookPrice(matched.b) ??
+    parseMisFirstBookPrice(matched.a) ??
+    parsePositiveNumber(matched.o) ??
+    parsePositiveNumber(matched.y);
+  if (price === null) {
+    return null;
+  }
+
+  return {
+    ok: true,
+    symbol,
+    price,
+    openPrice: parsePositiveNumber(matched.o),
+    highPrice: parsePositiveNumber(matched.h),
+    lowPrice: parsePositiveNumber(matched.l),
+    previousClose: parsePositiveNumber(matched.y),
+    date: normalizeExternalDate(matched.d, today),
+    time: normalizeMisTime(matched.t),
+    source,
+    assetName: typeof matched.n === 'string' && matched.n.trim() ? matched.n.trim() : undefined,
+  };
+}
+
 async function fetchMisTwseRealtimeDetail(
   fetcher: typeof fetch,
   exCh: string,
@@ -368,7 +450,7 @@ async function fetchMisTwseRealtimeDetail(
   )}&json=1&delay=0`;
   const res = await safeFetchJson<{
     rtcode?: string;
-    msgArray?: Array<{ c?: string; n?: string; z?: string; y?: string; d?: string; t?: string }>;
+    msgArray?: MisTwseRawRow[];
   }>(fetcher, url);
 
   if (!res.ok) {
@@ -382,22 +464,53 @@ async function fetchMisTwseRealtimeDetail(
     return { ok: false, symbol, error: `${source} 查無即時報價` };
   }
 
-  // 盤中優先取成交價 z，盤後或尚未撮合時降級取昨收參考價 y
-  const price = parsePositiveNumber(matched.z) ?? parsePositiveNumber(matched.y);
-  if (price === null) {
+  const parsed = parseMisRealtimeRow(matched, symbol, source, today);
+  if (!parsed) {
     return { ok: false, symbol, error: `${source} 回傳價格無效` };
   }
 
-  return {
-    ok: true,
-    symbol,
-    price,
-    previousClose: parsePositiveNumber(matched.y),
-    date: normalizeExternalDate(matched.d, today),
-    time: normalizeMisTime(matched.t),
-    source,
-    assetName: typeof matched.n === 'string' && matched.n.trim() ? matched.n.trim() : undefined,
-  };
+  return parsed;
+}
+
+async function fetchMisTwseBatchRealtimeDetails(
+  fetcher: typeof fetch,
+  items: Array<{ symbol: string; exCh: string; matchCode: string }>,
+  source: 'TWSE' | 'TPEx',
+  today: string
+): Promise<Map<string, MisTwseRealtimeDetail>> {
+  const resultMap = new Map<string, MisTwseRealtimeDetail>();
+  if (items.length === 0) return resultMap;
+
+  const exChJoined = items.map((it) => it.exCh).join('|');
+  const url = `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${encodeURIComponent(
+    exChJoined
+  )}&json=1&delay=0`;
+  const res = await safeFetchJson<{
+    rtcode?: string;
+    msgArray?: MisTwseRawRow[];
+  }>(fetcher, url);
+
+  if (!res.ok) return resultMap;
+  const rows = Array.isArray(res.data?.msgArray) ? res.data.msgArray : [];
+  if (rows.length === 0) return resultMap;
+
+  const byMatchCode = new Map<string, { symbol: string; exCh: string; matchCode: string }>();
+  for (const it of items) {
+    byMatchCode.set(it.matchCode.toUpperCase(), it);
+  }
+
+  for (const row of rows) {
+    const code = String(row.c ?? '').trim().toUpperCase();
+    if (!code) continue;
+    const target = byMatchCode.get(code);
+    if (!target) continue;
+    const parsed = parseMisRealtimeRow(row, target.symbol, source, today);
+    if (parsed) {
+      resultMap.set(target.symbol.toUpperCase(), parsed);
+    }
+  }
+
+  return resultMap;
 }
 
 /**
@@ -532,13 +645,21 @@ interface YahooChartResponse {
         exchangeTimezoneName?: string;
         marketState?: string;
         regularMarketPrice?: number;
+        regularMarketOpen?: number;
+        regularMarketDayHigh?: number;
+        regularMarketDayLow?: number;
         chartPreviousClose?: number;
         previousClose?: number;
         regularMarketTime?: number;
       };
       timestamp?: number[];
       indicators?: {
-        quote?: Array<{ close?: Array<number | null> }>;
+        quote?: Array<{
+          open?: Array<number | null>;
+          high?: Array<number | null>;
+          low?: Array<number | null>;
+          close?: Array<number | null>;
+        }>;
       };
       events?: {
         splits?: Record<string, YahooChartSplitEventRaw>;
@@ -1784,4 +1905,351 @@ export async function fetchIntradayPrices(
     source: 'Yahoo Finance',
     points: yahooParsed.points,
   };
+}
+
+const REALTIME_YAHOO_CONCURRENCY = 6;
+
+export function computeRealtimeMetrics(input: {
+  latestPrice: number;
+  previousClose: number | null;
+  highPrice: number | null;
+  lowPrice: number | null;
+}): {
+  amplitudePercent: number | null;
+  changeAmount: number | null;
+  changePercent: number | null;
+} {
+  const { latestPrice, previousClose, highPrice, lowPrice } = input;
+  const changeAmount =
+    previousClose !== null ? Number((latestPrice - previousClose).toFixed(6)) : null;
+  const changePercent =
+    previousClose !== null && previousClose > 0
+      ? Number((((latestPrice - previousClose) / previousClose) * 100).toFixed(2))
+      : null;
+  const amplitudePercent =
+    highPrice !== null && lowPrice !== null && previousClose !== null && previousClose > 0
+      ? Number(((Math.max(0, highPrice - lowPrice) / previousClose) * 100).toFixed(2))
+      : null;
+
+  return { amplitudePercent, changeAmount, changePercent };
+}
+
+async function fetchYahooRealtimeSnapshot(
+  fetcher: typeof fetch,
+  symbol: string,
+  assetType: MarketAssetType,
+  today: string
+): Promise<{ ok: true; item: RealtimeQuoteItem } | { ok: false; symbol: string; error: string }> {
+  const idxCfg = getMarketIndexConfig(symbol);
+  const isTwAsset = assetType === 'tw_stock' || assetType === 'tw_etf';
+  const candidates = resolveYahooCandidateSymbols(symbol, assetType);
+  let lastError = 'Yahoo Finance 查無即時報價資料';
+
+  for (const yahooSymbol of candidates) {
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+      yahooSymbol
+    )}?range=1d&interval=5m`;
+    const res = await safeFetchJson<YahooChartResponse>(fetcher, url);
+    if (!res.ok) {
+      lastError = `Yahoo Finance 連線失敗：${res.error}`;
+      continue;
+    }
+
+    const firstResult = res.data?.chart?.result?.[0];
+    if (!firstResult) {
+      const desc = res.data?.chart?.error?.description;
+      lastError = desc ? `Yahoo Finance 查無標的：${desc}` : 'Yahoo Finance 查無即時報價資料';
+      continue;
+    }
+
+    const meta = firstResult.meta ?? {};
+    const quoteSeries = firstResult.indicators?.quote?.[0];
+    const opens = quoteSeries?.open ?? [];
+    const highs = quoteSeries?.high ?? [];
+    const lows = quoteSeries?.low ?? [];
+    const closes = quoteSeries?.close ?? [];
+    const timestamps = Array.isArray(firstResult.timestamp) ? firstResult.timestamp : [];
+
+    let latestFromSeries: number | null = null;
+    for (let i = closes.length - 1; i >= 0; i--) {
+      const candidate = parsePositiveNumber(closes[i]);
+      if (candidate !== null) {
+        latestFromSeries = candidate;
+        break;
+      }
+    }
+
+    const latestPrice = parsePositiveNumber(meta.regularMarketPrice) ?? latestFromSeries;
+    if (latestPrice === null) {
+      lastError = 'Yahoo Finance 回傳即時價格無效';
+      continue;
+    }
+
+    let openPrice = parsePositiveNumber(meta.regularMarketOpen);
+    if (openPrice === null) {
+      for (const raw of opens) {
+        const parsed = parsePositiveNumber(raw);
+        if (parsed !== null) {
+          openPrice = parsed;
+          break;
+        }
+      }
+    }
+    if (openPrice === null) {
+      for (const raw of closes) {
+        const parsed = parsePositiveNumber(raw);
+        if (parsed !== null) {
+          openPrice = parsed;
+          break;
+        }
+      }
+    }
+
+    let highPrice = parsePositiveNumber(meta.regularMarketDayHigh);
+    if (highPrice === null) {
+      for (const raw of highs) {
+        const parsed = parsePositiveNumber(raw);
+        if (parsed !== null && (highPrice === null || parsed > highPrice)) {
+          highPrice = parsed;
+        }
+      }
+    }
+
+    let lowPrice = parsePositiveNumber(meta.regularMarketDayLow);
+    if (lowPrice === null) {
+      for (const raw of lows) {
+        const parsed = parsePositiveNumber(raw);
+        if (parsed !== null && (lowPrice === null || parsed < lowPrice)) {
+          lowPrice = parsed;
+        }
+      }
+    }
+
+    const previousClose =
+      parsePositiveNumber(meta.chartPreviousClose) ?? parsePositiveNumber(meta.previousClose);
+
+    const timezone =
+      idxCfg?.timezone ||
+      (isTwAsset
+        ? 'Asia/Taipei'
+        : typeof meta.exchangeTimezoneName === 'string' && meta.exchangeTimezoneName.trim()
+          ? meta.exchangeTimezoneName.trim()
+          : 'America/New_York');
+    const lastTs =
+      meta.regularMarketTime ?? (timestamps.length > 0 ? timestamps[timestamps.length - 1] : undefined);
+    const asOfDate = unixSecondsToTaipeiDate(lastTs, today);
+    const asOfTime =
+      typeof lastTs === 'number' && Number.isFinite(lastTs) && lastTs > 0
+        ? formatUnixTimeLabel(lastTs, timezone)
+        : '';
+    const currency =
+      idxCfg?.currency ||
+      (isTwAsset
+        ? 'TWD'
+        : typeof meta.currency === 'string' && meta.currency.trim()
+          ? meta.currency.trim().toUpperCase()
+          : 'USD');
+    const rawName =
+      idxCfg?.name ||
+      (typeof meta.shortName === 'string' && meta.shortName.trim()) ||
+      (typeof meta.longName === 'string' && meta.longName.trim()) ||
+      '';
+
+    const metrics = computeRealtimeMetrics({
+      latestPrice,
+      previousClose,
+      highPrice,
+      lowPrice,
+    });
+
+    return {
+      ok: true,
+      item: {
+        symbol,
+        ...(rawName ? { assetName: rawName } : {}),
+        currency,
+        asOfDate,
+        asOfTime,
+        openPrice,
+        previousClose,
+        highPrice,
+        lowPrice,
+        latestPrice,
+        ...metrics,
+        marketState: typeof meta.marketState === 'string' ? meta.marketState : 'REGULAR',
+        source: 'Yahoo Finance',
+      },
+    };
+  }
+
+  return { ok: false, symbol, error: lastError };
+}
+
+export async function fetchRealtimeQuotesBatch(
+  assets: RealtimeQuoteAssetInput[],
+  options?: ProviderOptions
+): Promise<RealtimeQuotesBatchResult> {
+  if (!Array.isArray(assets) || assets.length === 0) {
+    return { quotes: [], errors: [] };
+  }
+
+  const fetcher = options?.fetcher ?? fetch;
+  const today = options?.today || getTaipeiToday();
+
+  const normalizedAssets = assets.map((entry) => {
+    const symbol = entry.symbol.trim();
+    const idxCfg = getMarketIndexConfig(symbol);
+    const assetType: MarketAssetType =
+      entry.assetType ??
+      (idxCfg ? 'index' : /^\d{4,6}[A-Z]?$/i.test(symbol) ? inferTwAssetType(symbol) : 'us_stock');
+    return { symbol, assetType, idxCfg };
+  });
+
+  const resolvedMap = new Map<string, RealtimeQuoteItem>();
+  const errorMap = new Map<string, string>();
+
+  const twTargets = normalizedAssets.filter(
+    (a) => a.idxCfg?.misExCh || a.assetType === 'tw_stock' || a.assetType === 'tw_etf'
+  );
+  const fundTargets = normalizedAssets.filter((a) => a.assetType === 'fund');
+  const yahooTargets: Array<{ symbol: string; assetType: MarketAssetType }> = normalizedAssets
+    .filter(
+      (a) =>
+        !a.idxCfg?.misExCh &&
+        a.assetType !== 'tw_stock' &&
+        a.assetType !== 'tw_etf' &&
+        a.assetType !== 'fund'
+    )
+    .map((a) => ({ symbol: a.symbol, assetType: a.assetType }));
+
+  if (twTargets.length > 0) {
+    const tseItems = twTargets.map((t) => {
+      if (t.idxCfg?.misExCh) {
+        const matchCode = t.idxCfg.misExCh.replace(/^(tse|otc)_|\.tw$/gi, '').toUpperCase();
+        return { symbol: t.symbol, exCh: t.idxCfg.misExCh, matchCode };
+      }
+      return { symbol: t.symbol, exCh: `tse_${t.symbol}.tw`, matchCode: t.symbol.toUpperCase() };
+    });
+
+    const tseMap = await fetchMisTwseBatchRealtimeDetails(fetcher, tseItems, 'TWSE', today);
+    const missingForOtc = twTargets.filter(
+      (t) => !t.idxCfg?.misExCh && !tseMap.has(t.symbol.toUpperCase())
+    );
+
+    const otcMap =
+      missingForOtc.length > 0
+        ? await fetchMisTwseBatchRealtimeDetails(
+            fetcher,
+            missingForOtc.map((t) => ({
+              symbol: t.symbol,
+              exCh: `otc_${t.symbol}.tw`,
+              matchCode: t.symbol.toUpperCase(),
+            })),
+            'TPEx',
+            today
+          )
+        : new Map<string, MisTwseRealtimeDetail>();
+
+    for (const target of twTargets) {
+      const key = target.symbol.toUpperCase();
+      const misDetail = tseMap.get(key) ?? otcMap.get(key);
+      if (misDetail) {
+        const metrics = computeRealtimeMetrics({
+          latestPrice: misDetail.price,
+          previousClose: misDetail.previousClose,
+          highPrice: misDetail.highPrice,
+          lowPrice: misDetail.lowPrice,
+        });
+        const assetName = target.idxCfg?.name || misDetail.assetName;
+        resolvedMap.set(key, {
+          symbol: target.symbol,
+          ...(assetName ? { assetName } : {}),
+          currency: target.idxCfg?.currency || 'TWD',
+          asOfDate: misDetail.date,
+          asOfTime: misDetail.time,
+          openPrice: misDetail.openPrice,
+          previousClose: misDetail.previousClose,
+          highPrice: misDetail.highPrice,
+          lowPrice: misDetail.lowPrice,
+          latestPrice: misDetail.price,
+          ...metrics,
+          marketState: 'REGULAR',
+          source: misDetail.source,
+        });
+      } else {
+        yahooTargets.push({ symbol: target.symbol, assetType: target.assetType });
+      }
+    }
+  }
+
+  if (yahooTargets.length > 0) {
+    let nextIndex = 0;
+    const workerCount = Math.min(REALTIME_YAHOO_CONCURRENCY, yahooTargets.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const current = nextIndex;
+        nextIndex += 1;
+        if (current >= yahooTargets.length) break;
+
+        const target = yahooTargets[current];
+        const key = target.symbol.toUpperCase();
+        try {
+          const res = await fetchYahooRealtimeSnapshot(fetcher, target.symbol, target.assetType, today);
+          if (res.ok) {
+            resolvedMap.set(key, res.item);
+          } else {
+            errorMap.set(key, res.error);
+          }
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err || '查詢即時報價失敗');
+          errorMap.set(key, msg.slice(0, 160));
+        }
+      }
+    });
+    await Promise.all(workers);
+  }
+
+  for (const target of fundTargets) {
+    const key = target.symbol.toUpperCase();
+    const res = await fetchTaiwanFundNav(fetcher, target.symbol, 'TWD', today);
+    if (res.ok) {
+      resolvedMap.set(key, {
+        symbol: target.symbol,
+        ...(res.assetName ? { assetName: res.assetName } : {}),
+        currency: res.currency,
+        asOfDate: res.date,
+        asOfTime: '',
+        openPrice: null,
+        previousClose: null,
+        highPrice: null,
+        lowPrice: null,
+        latestPrice: res.price,
+        amplitudePercent: null,
+        changeAmount: null,
+        changePercent: null,
+        marketState: 'CLOSED',
+        source: res.source,
+      });
+    } else {
+      errorMap.set(key, res.error);
+    }
+  }
+
+  const quotes: RealtimeQuoteItem[] = [];
+  const errors: Array<{ symbol: string; error: string }> = [];
+
+  for (const asset of normalizedAssets) {
+    const key = asset.symbol.toUpperCase();
+    const quote = resolvedMap.get(key);
+    if (quote) {
+      quotes.push(quote);
+    } else {
+      errors.push({
+        symbol: asset.symbol,
+        error: errorMap.get(key) || '查無即時報價資料',
+      });
+    }
+  }
+
+  return { quotes, errors };
 }
