@@ -689,6 +689,137 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
         expect(items[0].name).toBe(`商品_${i}`);
       }
     });
+
+    it('getItemsByMerchant 支援查詢歷史折扣，且商品與折扣同名紀錄皆取最新一筆', async () => {
+      const clearMerchantItemsCache = (dbModule as any).clearMerchantItemsCache;
+      clearMerchantItemsCache();
+
+      await addExpense({
+        date: '2026-11-05',
+        merchant: '全聯',
+        paymentMethod: '現金',
+        totalAmount: 180,
+        isForeign: false,
+        items: [
+          {
+            id: 'item-new',
+            type: 'item',
+            name: '鮮奶',
+            quantity: 1,
+            unitPrice: 95,
+            subtotal: 95,
+            category: '生活',
+          },
+          {
+            id: 'disc-new',
+            type: 'discount',
+            name: '會員點數折抵',
+            quantity: 1,
+            unitPrice: -30,
+            subtotal: -30,
+            category: '生活',
+          },
+        ],
+        createdAt: 200,
+        updatedAt: 200,
+      });
+
+      // 故意在較晚時間補記較舊消費日期的記錄，確認仍以較新消費日期為準
+      await addExpense({
+        date: '2026-11-01',
+        merchant: '全聯',
+        paymentMethod: '現金',
+        totalAmount: 150,
+        isForeign: false,
+        items: [
+          {
+            id: 'item-old',
+            type: 'item',
+            name: '鮮奶',
+            quantity: 1,
+            unitPrice: 80,
+            subtotal: 80,
+            category: '餐飲',
+          },
+          {
+            id: 'disc-old',
+            type: 'discount',
+            name: '會員點數折抵',
+            quantity: 1,
+            unitPrice: -10,
+            subtotal: -10,
+            category: '餐飲',
+          },
+          {
+            id: 'disc-other',
+            type: 'discount',
+            name: '滿百折十',
+            quantity: 1,
+            unitPrice: -10,
+            subtotal: -10,
+            category: '餐飲',
+          },
+        ],
+        createdAt: 300,
+        updatedAt: 300,
+      });
+
+      await addExpense({
+        date: '2026-11-06',
+        merchant: '其他店家',
+        paymentMethod: '現金',
+        totalAmount: 50,
+        isForeign: false,
+        items: [
+          {
+            id: 'disc-alien',
+            type: 'discount',
+            name: '他店折扣',
+            quantity: 1,
+            unitPrice: -5,
+            subtotal: -5,
+            category: '餐飲',
+          },
+        ],
+        createdAt: 400,
+        updatedAt: 400,
+      });
+
+      const items = await getItemsByMerchant('全聯');
+      expect(items).toEqual([{ name: '鮮奶', unitPrice: 95, category: '生活' }]);
+
+      const discounts = await getItemsByMerchant('全聯', 'discount');
+      expect(discounts).toEqual([
+        { name: '會員點數折抵', unitPrice: 30, category: '生活' },
+        { name: '滿百折十', unitPrice: 10, category: '餐飲' },
+      ]);
+    });
+
+    it('cacheMerchantItems 應同時快取商品與折扣，重複寫入同名項目時覆寫為最新值', async () => {
+      const clearMerchantItemsCache = (dbModule as any).clearMerchantItemsCache;
+      const cacheMerchantItems = (dbModule as any).cacheMerchantItems;
+      clearMerchantItemsCache();
+
+      cacheMerchantItems('快取超商', [
+        { id: '1', type: 'item', name: '茶葉蛋', quantity: 1, unitPrice: 10, subtotal: 10, category: '餐飲' },
+        { id: '2', type: 'discount', name: '環保杯折抵', quantity: 1, unitPrice: -5, subtotal: -5, category: '餐飲' },
+      ]);
+      cacheMerchantItems('快取超商', [
+        { id: '3', type: 'item', name: '茶葉蛋', quantity: 1, unitPrice: 13, subtotal: 13, category: '餐飲' },
+        { id: '4', type: 'discount', name: '環保杯折抵', quantity: 1, unitPrice: -8, subtotal: -8, category: '生活' },
+      ]);
+
+      expect(await getItemsByMerchant('快取超商')).toEqual([
+        { name: '茶葉蛋', unitPrice: 13, category: '餐飲' },
+      ]);
+      expect(await getItemsByMerchant('快取超商', 'discount')).toEqual([
+        { name: '環保杯折抵', unitPrice: 8, category: '生活' },
+      ]);
+
+      clearMerchantItemsCache();
+      expect(await getItemsByMerchant('快取超商', 'discount')).toEqual([]);
+    });
   });
 });
+
 

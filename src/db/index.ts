@@ -840,32 +840,53 @@ export async function togglePreferredMerchant(id: number): Promise<void> {
   await db.merchants.update(id, { isPreferred: !record.isPreferred });
 }
 
+interface CachedMerchantEntry {
+  type: 'item' | 'discount';
+  name: string;
+  unitPrice: number;
+  category: string;
+}
+
 const MAX_MERCHANT_CACHE_SIZE = 100;
-const merchantItemsCache = new Map<string, Array<{ name: string; unitPrice: number; category: string }>>();
+const merchantItemsCache = new Map<string, CachedMerchantEntry[]>();
 
 export function clearMerchantItemsCache(): void {
   merchantItemsCache.clear();
 }
 
 export function cacheMerchantItems(merchant: string, items: ExpenseItem[]): void {
-  if (!merchant || !items || items.length === 0) return;
-  const list = merchantItemsCache.get(merchant) || [];
+  const cleanMerchant = merchant ? merchant.trim() : '';
+  if (!cleanMerchant || !items || items.length === 0) return;
+  const list = [...(merchantItemsCache.get(cleanMerchant) || [])];
   for (const it of items) {
-    if (it.type !== 'discount' && it.name && !list.some(x => x.name === it.name)) {
-      list.push({ name: it.name, unitPrice: it.unitPrice, category: it.category });
+    const cleanName = it.name ? it.name.trim() : '';
+    if (!cleanName) continue;
+    const entryType: 'item' | 'discount' = it.type === 'discount' ? 'discount' : 'item';
+    const entry: CachedMerchantEntry = {
+      type: entryType,
+      name: cleanName,
+      unitPrice: entryType === 'discount' ? Math.abs(it.unitPrice) : it.unitPrice,
+      category: it.category,
+    };
+    const existingIdx = list.findIndex((x) => x.type === entryType && x.name === cleanName);
+    if (existingIdx >= 0) {
+      list[existingIdx] = entry;
+    } else {
+      list.push(entry);
     }
   }
-  if (!merchantItemsCache.has(merchant) && merchantItemsCache.size >= MAX_MERCHANT_CACHE_SIZE) {
+  if (!merchantItemsCache.has(cleanMerchant) && merchantItemsCache.size >= MAX_MERCHANT_CACHE_SIZE) {
     const oldestKey = merchantItemsCache.keys().next().value;
     if (oldestKey !== undefined) {
       merchantItemsCache.delete(oldestKey);
     }
   }
-  merchantItemsCache.set(merchant, list);
+  merchantItemsCache.set(cleanMerchant, list);
 }
 
 export async function getItemsByMerchant(
-  merchant: string
+  merchant: string,
+  type: 'item' | 'discount' = 'item'
 ): Promise<Array<{ name: string; unitPrice: number; category: string }>> {
   if (!merchant || merchant.trim() === '') {
     return [];
@@ -877,7 +898,12 @@ export async function getItemsByMerchant(
   const cached = merchantItemsCache.get(cleanMerchant);
   if (cached && Array.isArray(cached)) {
     for (const it of cached) {
-      itemMap.set(it.name, it);
+      if (it.type !== type) continue;
+      itemMap.set(it.name, {
+        name: it.name,
+        unitPrice: type === 'discount' ? Math.abs(it.unitPrice) : it.unitPrice,
+        category: it.category,
+      });
     }
   }
 
@@ -886,20 +912,30 @@ export async function getItemsByMerchant(
     .equals(cleanMerchant)
     .toArray();
 
+  expenses.sort((a, b) => {
+    const dateDiff = (a.date || '').localeCompare(b.date || '');
+    if (dateDiff !== 0) return dateDiff;
+    const timeDiff = (a.updatedAt ?? a.createdAt ?? 0) - (b.updatedAt ?? b.createdAt ?? 0);
+    if (timeDiff !== 0) return timeDiff;
+    return (a.id ?? 0) - (b.id ?? 0);
+  });
+
   for (const expense of expenses) {
     if (!expense.items || !Array.isArray(expense.items)) {
       continue;
     }
 
     for (const item of expense.items) {
-      if (item.type === 'discount') {
+      const itemType: 'item' | 'discount' = item.type === 'discount' ? 'discount' : 'item';
+      if (itemType !== type) {
         continue;
       }
 
-      if (item.name && !itemMap.has(item.name)) {
-        itemMap.set(item.name, {
-          name: item.name,
-          unitPrice: item.unitPrice,
+      const cleanName = item.name ? item.name.trim() : '';
+      if (cleanName) {
+        itemMap.set(cleanName, {
+          name: cleanName,
+          unitPrice: type === 'discount' ? Math.abs(item.unitPrice) : item.unitPrice,
           category: item.category,
         });
       }
