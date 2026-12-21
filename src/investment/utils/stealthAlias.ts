@@ -95,7 +95,7 @@ export function generateDefaultStealthAlias(symbol: string): string {
   const h2 = fnv1a32(`${key}::docs`);
   const prefix = ALIAS_PREFIXES[h1 % ALIAS_PREFIXES.length];
   const suffix = ALIAS_SUFFIXES[h2 % ALIAS_SUFFIXES.length];
-  const num = String(((h1 ^ h2) % 89) + 10);
+  const num = String((((h1 ^ h2) >>> 0) % 89) + 10);
   return `${prefix}-${suffix}-${num}`;
 }
 

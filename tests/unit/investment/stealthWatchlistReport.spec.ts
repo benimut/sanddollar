@@ -314,6 +314,9 @@ describe('常用標的技術文件偽裝報表與批次即時報價 (stealthWatc
       const a2 = generateDefaultStealthAlias('2330');
       expect(a1).toBe(a2);
       expect(a1).not.toContain('2330');
+      for (const sym of ['2330', '0050', 'AAPL', 'DJI', 'SOX', 'GSPC', 'TWII']) {
+        expect(generateDefaultStealthAlias(sym)).toMatch(/^[A-Za-z]+-[A-Za-z]+-\d{2}$/);
+      }
 
       const uniqueMap = resolveUniqueStealthAliasMap(['2330', '0050'], {
         '2330': 'Auth-Node',
