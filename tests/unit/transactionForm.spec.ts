@@ -2133,6 +2133,111 @@ describe('Milestone 5: TransactionForm 模組化拆分與歷史選單單元測�
         cleanup();
       }
     });
+
+    it('折抵項目點擊 [選擇] 應依店家載入歷史折扣，並依有效分類與金額上限套用回填', async () => {
+      vi.mocked(dbModule.getCategories).mockResolvedValue([
+        { id: 1, name: '餐飲', type: 'expense', isDefault: true },
+        { id: 2, name: '生活', type: 'expense', isDefault: true },
+        { id: 3, name: '薪資', type: 'income', isDefault: true },
+      ]);
+      vi.mocked(dbModule.getItemsByMerchant).mockImplementation(async (_merchant, type) => {
+        if (type === 'discount') {
+          return [
+            { name: '環保杯折抵', unitPrice: 15, category: '餐飲' },
+            { name: '滿額大折抵', unitPrice: 200, category: '醫療' },
+          ];
+        }
+        return [{ name: '美式咖啡', unitPrice: 80, category: '餐飲' }];
+      });
+
+      const { container, cleanup } = mountComponent(ExpenseForm);
+      await flushAsync();
+
+      try {
+        const merchantInput = container.querySelector('#merchant-input') as HTMLInputElement;
+        merchantInput.value = '星巴克';
+        merchantInput.dispatchEvent(new Event('input'));
+
+        const itemNameInput = container.querySelector('#expense-name') as HTMLInputElement;
+        itemNameInput.value = '衛生紙';
+        itemNameInput.dispatchEvent(new Event('input'));
+
+        const itemCatSelect = container.querySelector('#expense-category') as HTMLSelectElement;
+        itemCatSelect.value = '生活';
+        itemCatSelect.dispatchEvent(new Event('change'));
+
+        const itemPriceInput = container.querySelector('#expense-amount') as HTMLInputElement;
+        itemPriceInput.value = '100';
+        itemPriceInput.dispatchEvent(new Event('input'));
+
+        const addItemBtn = container.querySelector('#btn-add-item') as HTMLButtonElement;
+        addItemBtn.click();
+        await flushAsync();
+
+        const item2NameInput = container.querySelector('#item-name-1') as HTMLInputElement;
+        item2NameInput.value = '拿鐵';
+        item2NameInput.dispatchEvent(new Event('input'));
+
+        const item2CatSelect = container.querySelector('#item-cat-1') as HTMLSelectElement;
+        item2CatSelect.value = '餐飲';
+        item2CatSelect.dispatchEvent(new Event('change'));
+
+        const item2PriceInput = container.querySelector('#item-price-1') as HTMLInputElement;
+        item2PriceInput.value = '100';
+        item2PriceInput.dispatchEvent(new Event('input'));
+        await flushAsync();
+
+        const addDiscountBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes('+ 新增折扣')
+        ) as HTMLButtonElement;
+        expect(addDiscountBtn).toBeDefined();
+        addDiscountBtn.click();
+        await flushAsync();
+
+        const selectDiscountBtn = container.querySelector('.btn-select-discount') as HTMLButtonElement;
+        expect(selectDiscountBtn).not.toBeNull();
+        selectDiscountBtn.click();
+        await flushAsync();
+
+        expect(dbModule.getItemsByMerchant).toHaveBeenCalledWith('星巴克', 'discount');
+        const dialog = container.querySelector('[role="dialog"]') as HTMLElement;
+        expect(dialog).not.toBeNull();
+        expect(dialog.textContent).toContain('選擇折扣');
+        expect(dialog.textContent).toContain('環保杯折抵');
+        expect(dialog.textContent).toContain('折抵: $15 | 分類: 餐飲');
+
+        // 選取分類相符且未超限的折扣，應自預設「生活」切換為「餐飲」
+        const ecoOption = Array.from(dialog.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes('環保杯折抵')
+        ) as HTMLButtonElement;
+        ecoOption.click();
+        await flushAsync();
+
+        const discNameInput = container.querySelector('#disc-name-0') as HTMLInputElement;
+        const discCatSelect = container.querySelector('#disc-cat-0') as HTMLSelectElement;
+        const discAmtInput = container.querySelector('#disc-amount-0') as HTMLInputElement;
+        expect(discNameInput.value).toBe('環保杯折抵');
+        expect(discCatSelect.value).toBe('餐飲');
+        expect(discAmtInput.value).toBe('15');
+
+        // 再選取分類不在本筆有效分類內且金額超過該分類小計 (100) 的歷史折扣
+        selectDiscountBtn.click();
+        await flushAsync();
+        const dialog2 = container.querySelector('[role="dialog"]') as HTMLElement;
+        const bigOption = Array.from(dialog2.querySelectorAll('button')).find((b) =>
+          b.textContent?.includes('滿額大折抵')
+        ) as HTMLButtonElement;
+        bigOption.click();
+        await flushAsync();
+
+        expect(discNameInput.value).toBe('滿額大折抵');
+        expect(discCatSelect.value).toBe('餐飲');
+        expect(discAmtInput.value).toBe('100');
+      } finally {
+        cleanup();
+      }
+    });
   });
 });
+
 

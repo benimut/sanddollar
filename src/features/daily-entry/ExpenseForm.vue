@@ -156,6 +156,7 @@ interface HistoryItemRaw {
   category?: string;
 }
 const isItemModalOpen = ref(false);
+const itemModalType = ref<'item' | 'discount'>('item');
 const itemOptions = ref<SelectItem<HistoryItemRaw>[]>([]);
 const activeItemIndex = ref<number>(0);
 
@@ -464,13 +465,20 @@ onMounted(async () => {
   }
 });
 
-async function openItemSelectModal(index: number) {
+async function openItemSelectModal(index: number, type: 'item' | 'discount' = 'item') {
+  itemModalType.value = type;
   activeItemIndex.value = index;
   try {
-    const historyItems = await getItemsByMerchant(merchant.value);
+    const historyItems =
+      type === 'discount'
+        ? await getItemsByMerchant(merchant.value, 'discount')
+        : await getItemsByMerchant(merchant.value);
     itemOptions.value = historyItems.map((it) => ({
       name: it.name,
-      detail: `單價: $${it.unitPrice} | 分類: ${it.category}`,
+      detail:
+        type === 'discount'
+          ? `折抵: $${Math.abs(it.unitPrice)} | 分類: ${it.category}`
+          : `單價: $${it.unitPrice} | 分類: ${it.category}`,
       raw: it,
     }));
   } catch {
@@ -480,6 +488,22 @@ async function openItemSelectModal(index: number) {
 }
 
 function handleSelectItem(item: SelectItem<HistoryItemRaw>) {
+  if (itemModalType.value === 'discount') {
+    const target = discounts.value[activeItemIndex.value];
+    if (target) {
+      target.name = item.name;
+      if (item.raw) {
+        const histCat = item.raw.category?.trim() || '';
+        if (histCat && availableDiscountCategories.value.includes(histCat)) {
+          target.category = histCat;
+        }
+        target.amount = Math.abs(item.raw.unitPrice || 0);
+        clampDiscountsToCategoryLimits();
+      }
+    }
+    return;
+  }
+
   const target = items.value[activeItemIndex.value];
   if (target) {
     target.name = item.name;
@@ -1251,14 +1275,23 @@ async function handleSaveExpense() {
         >
           <div class="flex items-center justify-between">
             <span class="text-xs text-rose-700 font-semibold">折抵項目 {{ dIdx + 1 }}</span>
-            <button
-              type="button"
-              class="text-xs text-rose-500 hover:text-rose-700 font-medium px-2 py-1 rounded hover:bg-rose-50"
-              @click="removeDiscount(dIdx)"
-              aria-label="刪除此折扣"
-            >
-              刪除
-            </button>
+            <div class="flex items-center gap-1.5">
+              <button
+                type="button"
+                class="btn-select-discount text-xs text-teal-600 hover:text-teal-800 font-semibold px-2 py-1 bg-teal-50 hover:bg-teal-100 rounded-lg transition-colors"
+                @click="openItemSelectModal(dIdx, 'discount')"
+              >
+                [選擇]
+              </button>
+              <button
+                type="button"
+                class="text-xs text-rose-500 hover:text-rose-700 font-medium px-2 py-1 rounded hover:bg-rose-50"
+                @click="removeDiscount(dIdx)"
+                aria-label="刪除此折扣"
+              >
+                刪除
+              </button>
+            </div>
           </div>
 
           <div class="grid grid-cols-12 gap-2">
@@ -1482,12 +1515,12 @@ async function handleSaveExpense() {
       @close="isMerchantModalOpen = false"
     />
 
-    <!-- 商品全螢幕挑選彈窗 (依名稱自然排序) -->
+    <!-- 商品 / 折扣全螢幕挑選彈窗 (依名稱自然排序) -->
     <SelectModal
       :is-open="isItemModalOpen"
-      title="選擇商品"
+      :title="itemModalType === 'discount' ? '選擇折扣' : '選擇商品'"
       :items="itemOptions"
-      placeholder="搜尋品項名稱..."
+      :placeholder="itemModalType === 'discount' ? '搜尋折扣名稱...' : '搜尋品項名稱...'"
       @select="handleSelectItem"
       @close="isItemModalOpen = false"
     />
