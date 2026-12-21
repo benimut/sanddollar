@@ -1,6 +1,6 @@
 <script setup lang="ts" generic="T = unknown">
 
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { naturalCompare } from '@/utils/sort';
 
 export interface SelectItem<T = unknown> {
@@ -27,6 +27,15 @@ const emit = defineEmits<{
 }>();
 
 const searchQuery = ref('');
+
+watch(
+  () => props.isOpen,
+  (open) => {
+    if (!open) {
+      searchQuery.value = '';
+    }
+  }
+);
 
 const sortedFilteredItems = computed(() => {
   const query = searchQuery.value.trim().toLowerCase();
