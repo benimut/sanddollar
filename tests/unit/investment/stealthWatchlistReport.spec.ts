@@ -760,35 +760,7 @@ describe('常用標的技術文件偽裝報表與批次即時報價 (stealthWatc
       ).toContain('Cluster-AP-East');
     });
 
-    it('GET /api/market/tracked 在 D1 尚未種入指數時應自動補齊 7 大固定指數，且設定頁投資標的管理與公開行情皆應直接顯示指數', async () => {
-      const { createMockD1Database } = await import('./helpers/mockCloudflare');
-      const db = createMockD1Database();
-
-      const trackedUrl = new URL('https://example.com/api/market/tracked');
-      const res1 = await handleMarketRequest(
-        new Request(trackedUrl, { method: 'GET' }),
-        { MARKET_DB: db },
-        trackedUrl,
-        { nowIso: '2026-12-21T04:00:00.000Z' },
-      );
-      expect(res1.status).toBe(200);
-      const data1 = (await res1.json()) as { items: Array<{ symbol: string; assetType: string }> };
-      const indexSymbols = data1.items
-        .filter((item) => item.assetType === 'index')
-        .map((item) => item.symbol);
-      expect(indexSymbols).toEqual(expect.arrayContaining(['TWII', 'DJI', 'GSPC', 'IXIC', 'SOX', 'N225', 'KS11']));
-
-      const writesAfterFirst = db.writeCount;
-      const res2 = await handleMarketRequest(
-        new Request(trackedUrl, { method: 'GET' }),
-        { MARKET_DB: db },
-        trackedUrl,
-        { nowIso: '2026-12-21T04:05:00.000Z' },
-      );
-      expect(res2.status).toBe(200);
-      expect(db.writeCount).toBe(writesAfterFirst);
-
-      // 設定頁：投資標的管理應顯示系統追蹤各國指數，且公開行情追蹤清單預設將指數置頂並支援「大盤指數」篩選
+    it('設定頁投資標的管理應顯示系統追蹤各國指數，且公開行情追蹤清單應將大盤指數置頂並支援搜尋', async () => {
       await investmentDb.trackedAssets.bulkPut([
         {
           symbol: '0050',
@@ -834,7 +806,14 @@ describe('常用標的技術文件偽裝報表與批次即時報價 (stealthWatc
       ).map((el) => el.getAttribute('data-testid'));
       expect(trackedItems[0]).toBe('tracked-asset-TWII');
 
-      container.querySelector<HTMLButtonElement>('[data-testid="tracked-filter-index"]')?.click();
+      const searchInput = container.querySelector<HTMLInputElement>(
+        '[data-testid="input-search-tracked-assets"]',
+      );
+      expect(searchInput).not.toBeNull();
+      if (searchInput) {
+        searchInput.value = '指數';
+        searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+      }
       await nextTick();
       const onlyIndexItems = Array.from(
         container.querySelectorAll('[data-testid^="tracked-asset-"]'),

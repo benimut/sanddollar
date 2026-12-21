@@ -498,44 +498,6 @@ export function createD1MarketStore(db: D1DatabaseLike) {
       return { pinnedCount: validItems.length, unpinnedCount: toUnpin.length };
     },
 
-    async ensurePinnedMarketIndices(
-      indices: ReadonlyArray<{ symbol: string; name: string; currency: string }>,
-      nowIso = new Date().toISOString()
-    ): Promise<number> {
-      const valid = indices.filter((idx) => isValidMarketSymbol(idx.symbol.trim()));
-      if (valid.length === 0) return 0;
-
-      const existing = await this.getTrackedAssets({
-        symbols: valid.map((idx) => idx.symbol.trim()),
-      });
-      const existingSet = new Set(existing.map((row) => row.symbol.trim().toUpperCase()));
-      const missing = valid.filter((idx) => !existingSet.has(idx.symbol.trim().toUpperCase()));
-      if (missing.length === 0) return 0;
-
-      const stmts = missing.map((idx) =>
-        db
-          .prepare(
-            `INSERT OR IGNORE INTO market_tracked_assets (
-              symbol, asset_name, asset_type, currency, provider_hint, last_source,
-              is_pinned, is_active, evicted_by_lru, created_at, last_accessed_at,
-              backfill_status, backfill_attempts, backfill_last_attempt_at, history_backfilled_from,
-              last_fetched_date, last_error, updated_at
-            ) VALUES (?, ?, 'index', ?, 'auto', '', 1, 1, 0, ?, ?, 'pending', 0, NULL, NULL, NULL, NULL, ?)`
-          )
-          .bind(
-            idx.symbol.trim(),
-            idx.name.trim(),
-            idx.currency.trim().toUpperCase() || 'USD',
-            nowIso,
-            nowIso,
-            nowIso
-          )
-      );
-
-      await executeBatchedStatements(db, stmts);
-      return missing.length;
-    },
-
     async patchTrackedAsset(
       symbol: string,
       patch: Partial<

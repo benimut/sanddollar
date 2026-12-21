@@ -130,8 +130,6 @@ const isSyncingBackup = ref(false);
 const trackedAssets = ref<TrackedAssetItem[]>([]);
 const isLoadingTracked = ref(false);
 const trackedErrorMessage = ref('');
-type TrackedTypeFilter = 'all' | 'index' | 'tw' | 'us_other';
-const trackedTypeFilter = ref<TrackedTypeFilter>('all');
 
 const managedMarketIndices = computed<Array<{ symbol: string; assetName: string }>>(() => {
   const activeTrackedIndices = trackedAssets.value.filter(
@@ -149,32 +147,16 @@ const managedMarketIndices = computed<Array<{ symbol: string; assetName: string 
   }));
 });
 
-const trackedIndexCount = computed(
-  () => trackedAssets.value.filter((item) => item.assetType === 'index').length,
-);
-
 const filteredTrackedAssets = computed<TrackedAssetItem[]>(() => {
   const q = trackedSearchQuery.value.trim().toLowerCase();
-  const filter = trackedTypeFilter.value;
-
-  const filtered = trackedAssets.value.filter((item) => {
-    if (filter === 'index' && item.assetType !== 'index') return false;
-    if (filter === 'tw' && item.assetType !== 'tw_stock' && item.assetType !== 'tw_etf') {
-      return false;
-    }
-    if (
-      filter === 'us_other' &&
-      (item.assetType === 'index' || item.assetType === 'tw_stock' || item.assetType === 'tw_etf')
-    ) {
-      return false;
-    }
-    if (!q) return true;
-    return (
-      item.symbol.toLowerCase().includes(q) ||
-      (item.assetName || '').toLowerCase().includes(q) ||
-      getTrackedAssetTypeLabel(item.assetType).toLowerCase().includes(q)
-    );
-  });
+  const filtered = q
+    ? trackedAssets.value.filter(
+        (item) =>
+          item.symbol.toLowerCase().includes(q) ||
+          (item.assetName || '').toLowerCase().includes(q) ||
+          getTrackedAssetTypeLabel(item.assetType).toLowerCase().includes(q),
+      )
+    : trackedAssets.value;
 
   return [...filtered].sort((a, b) => {
     const aIdx = a.assetType === 'index' ? 0 : 1;
@@ -1306,7 +1288,7 @@ onMounted(async () => {
         </button>
       </header>
 
-      <div v-if="trackedAssets.length > 0" class="space-y-2">
+      <div v-if="trackedAssets.length > 0">
         <input
           v-model="trackedSearchQuery"
           type="search"
@@ -1314,60 +1296,6 @@ onMounted(async () => {
           placeholder="依代號、名稱或類型（如 指數）篩選追蹤清單..."
           class="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-800 focus:border-teal-500 focus:bg-white focus:outline-none"
         />
-        <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
-          <button
-            type="button"
-            data-testid="tracked-filter-all"
-            class="rounded-lg border px-2.5 py-1 font-semibold transition-colors"
-            :class="
-              trackedTypeFilter === 'all'
-                ? 'border-teal-600 bg-teal-50 text-teal-800'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-            "
-            @click="trackedTypeFilter = 'all'"
-          >
-            全部 ({{ trackedAssets.length }})
-          </button>
-          <button
-            type="button"
-            data-testid="tracked-filter-index"
-            class="rounded-lg border px-2.5 py-1 font-semibold transition-colors"
-            :class="
-              trackedTypeFilter === 'index'
-                ? 'border-teal-600 bg-teal-50 text-teal-800'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-            "
-            @click="trackedTypeFilter = 'index'"
-          >
-            大盤指數 ({{ trackedIndexCount }})
-          </button>
-          <button
-            type="button"
-            data-testid="tracked-filter-tw"
-            class="rounded-lg border px-2.5 py-1 font-semibold transition-colors"
-            :class="
-              trackedTypeFilter === 'tw'
-                ? 'border-teal-600 bg-teal-50 text-teal-800'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-            "
-            @click="trackedTypeFilter = 'tw'"
-          >
-            台股
-          </button>
-          <button
-            type="button"
-            data-testid="tracked-filter-us-other"
-            class="rounded-lg border px-2.5 py-1 font-semibold transition-colors"
-            :class="
-              trackedTypeFilter === 'us_other'
-                ? 'border-teal-600 bg-teal-50 text-teal-800'
-                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-            "
-            @click="trackedTypeFilter = 'us_other'"
-          >
-            美股與其他
-          </button>
-        </div>
       </div>
 
       <div
