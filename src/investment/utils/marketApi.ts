@@ -24,6 +24,8 @@ import type {
   InvestmentAssetType,
   MarketBackupResponseDto,
   MarketIntradayResponseDto,
+  MarketRealtimeQuoteItem,
+  MarketRealtimeResponseDto,
   MarketSyncMetadata,
   MarketSyncStatusDto,
   SymbolDirectoryItem,
@@ -1186,6 +1188,100 @@ export async function fetchMarketSplits(
     message: '',
     splits: allSplits,
     errors: allErrors,
+  };
+}
+
+export interface MarketRealtimeAssetInput {
+  symbol: string;
+  assetType?: InvestmentAssetType;
+}
+
+export interface FetchMarketRealtimeBatchOptions {
+  assets: MarketRealtimeAssetInput[];
+  fetcher?: typeof fetch;
+}
+
+export interface FetchMarketRealtimeBatchResult {
+  ok: boolean;
+  statusKind: MarketApiStatusKind;
+  message: string;
+  quotes: MarketRealtimeQuoteItem[];
+  errors: Array<{ symbol: string; error: string }>;
+  cachedAt: string;
+}
+
+const MARKET_REALTIME_BATCH_SIZE = 30;
+
+export async function fetchMarketRealtimeBatch(
+  options: FetchMarketRealtimeBatchOptions,
+): Promise<FetchMarketRealtimeBatchResult> {
+  const dedupedMap = new Map<string, MarketRealtimeAssetInput>();
+  for (const item of options.assets ?? []) {
+    if (!item || typeof item.symbol !== 'string') continue;
+    const symbol = item.symbol.trim();
+    if (!symbol) continue;
+    const key = symbol.toUpperCase();
+    if (!dedupedMap.has(key)) {
+      dedupedMap.set(key, {
+        symbol,
+        ...(item.assetType ? { assetType: item.assetType } : {}),
+      });
+    }
+  }
+
+  const dedupedAssets = Array.from(dedupedMap.values());
+  if (dedupedAssets.length === 0) {
+    return {
+      ok: true,
+      statusKind: 'ok',
+      message: '',
+      quotes: [],
+      errors: [],
+      cachedAt: '',
+    };
+  }
+
+  const allQuotes: MarketRealtimeQuoteItem[] = [];
+  const allErrors: Array<{ symbol: string; error: string }> = [];
+  let latestCachedAt = '';
+
+  for (let i = 0; i < dedupedAssets.length; i += MARKET_REALTIME_BATCH_SIZE) {
+    const batch = dedupedAssets.slice(i, i + MARKET_REALTIME_BATCH_SIZE);
+    const res = await requestMarketJson<MarketRealtimeResponseDto>('/api/market/realtime', {
+      method: 'POST',
+      body: { assets: batch },
+      fetcher: options.fetcher,
+    });
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        statusKind: res.statusKind,
+        message: res.message,
+        quotes: allQuotes,
+        errors: allErrors,
+        cachedAt: latestCachedAt,
+      };
+    }
+
+    if (Array.isArray(res.data?.quotes)) {
+      allQuotes.push(...res.data.quotes);
+    }
+    if (Array.isArray(res.data?.errors)) {
+      allErrors.push(...res.data.errors);
+    }
+    if (typeof res.data?.cachedAt === 'string' && res.data.cachedAt) {
+      latestCachedAt = res.data.cachedAt;
+    }
+  }
+
+  return {
+    ok: true,
+    statusKind: 'ok',
+    message: '',
+    quotes: allQuotes,
+    errors: allErrors,
+    cachedAt: latestCachedAt,
   };
 }
 

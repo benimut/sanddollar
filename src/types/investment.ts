@@ -488,6 +488,30 @@ export interface MarketIntradayResponseDto {
   cachedAt: string;
 }
 
+export interface MarketRealtimeQuoteItem {
+  symbol: string;
+  assetName?: string;
+  currency: string;
+  asOfDate: string;
+  asOfTime: string;
+  openPrice: number | null;
+  previousClose: number | null;
+  highPrice: number | null;
+  lowPrice: number | null;
+  latestPrice: number;
+  amplitudePercent: number | null;
+  changeAmount: number | null;
+  changePercent: number | null;
+  marketState: string;
+  source: string;
+}
+
+export interface MarketRealtimeResponseDto {
+  quotes: MarketRealtimeQuoteItem[];
+  errors: Array<{ symbol: string; error: string }>;
+  cachedAt: string;
+}
+
 export interface InvestmentReportPreset {
   subTab?: 'performance' | 'market';
   symbol?: string;

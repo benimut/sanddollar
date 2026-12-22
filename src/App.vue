@@ -26,6 +26,9 @@ const InvestmentFormShell = defineAsyncComponent(() =>
 const InvestmentReportView = defineAsyncComponent(() =>
   import('@/features/investment-report').then((m) => m.InvestmentReportView)
 );
+const StealthWatchlistReport = defineAsyncComponent(() =>
+  import('@/features/investment-report').then((m) => m.StealthWatchlistReport)
+);
 const InvestmentSettingsView = defineAsyncComponent(() =>
   import('@/features/investment-settings').then((m) => m.InvestmentSettingsView)
 );
@@ -44,18 +47,23 @@ function readInitialRouteIntent(): {
   mode: AppMode;
   openSettings: boolean;
   openBugReport: boolean;
+  openStealthDocs: boolean;
 } {
   if (typeof window === 'undefined') {
-    return { mode: 'daily', openSettings: false, openBugReport: false };
+    return { mode: 'daily', openSettings: false, openBugReport: false, openStealthDocs: false };
   }
   const params = new URLSearchParams(window.location.search);
-  const mode: AppMode = params.get('mode') === 'investment' ? 'investment' : 'daily';
+  const openStealthDocs = params.get('view') === 'docs' || params.get('mode') === 'docs';
+  const mode: AppMode =
+    openStealthDocs || params.get('mode') === 'investment' ? 'investment' : 'daily';
   const openBugReport = params.get('reportBug') === '1';
   const openSettings = openBugReport || params.get('tab') === 'settings';
-  return { mode, openSettings, openBugReport };
+  return { mode, openSettings, openBugReport, openStealthDocs };
 }
 
 const initialIntent = readInitialRouteIntent();
+
+const isStealthDocsOpen = ref<boolean>(initialIntent.openStealthDocs);
 
 const appMode = ref<AppMode>(initialIntent.mode);
 
@@ -63,7 +71,7 @@ const currentTab = ref<'list' | 'transaction' | 'report' | 'settings'>(
   initialIntent.openSettings ? 'settings' : 'transaction'
 );
 
-const investmentTab = ref<InvestmentTab>('holdings');
+const investmentTab = ref<InvestmentTab>(initialIntent.openStealthDocs ? 'report' : 'holdings');
 
 const { pnlScheme } = useInvestmentPreferences();
 
@@ -77,6 +85,39 @@ const autoOpenBugReport = ref(initialIntent.openBugReport);
 
 const editingTransaction = ref<TransactionEditTarget | null>(null);
 
+function syncStealthQueryParam(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  const params = new URLSearchParams(window.location.search);
+  if (enabled) {
+    params.set('view', 'docs');
+    params.delete('mode');
+  } else {
+    params.delete('view');
+    if (params.get('mode') === 'docs') {
+      params.delete('mode');
+    }
+  }
+  const nextQuery = params.toString();
+  const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash || ''}`;
+  try {
+    window.history.replaceState(window.history.state, '', nextUrl);
+  } catch {
+    // 測試或受限環境下安全忽略
+  }
+}
+
+function handleOpenStealthDocs(): void {
+  isStealthDocsOpen.value = true;
+  syncStealthQueryParam(true);
+}
+
+function handleExitStealthDocs(targetTab: InvestmentTab = 'report'): void {
+  isStealthDocsOpen.value = false;
+  appMode.value = 'investment';
+  investmentTab.value = targetTab;
+  syncStealthQueryParam(false);
+}
+
 onMounted(() => {
   void checkAndSyncMarketBackup().catch(() => undefined);
 
@@ -84,10 +125,15 @@ onMounted(() => {
   const params = new URLSearchParams(window.location.search);
   if (!params.has('tab') && !params.has('reportBug') && !params.has('mode')) return;
 
-  // 立即清理網址參數，避免使用者重新整理頁面時重複觸發初始意圖
+  // 立即清理網址參數（保留 ?view=docs 方便上班書籤直達）
   params.delete('tab');
   params.delete('reportBug');
-  params.delete('mode');
+  if (params.get('mode') === 'docs') {
+    params.delete('mode');
+    params.set('view', 'docs');
+  } else {
+    params.delete('mode');
+  }
   const nextQuery = params.toString();
   const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash || ''}`;
   try {
@@ -184,7 +230,12 @@ function handleTransactionCancel() {
 </script>
 
 <template>
-  <div class="min-h-screen bg-slate-100 flex flex-col font-sans text-slate-800 pb-20">
+  <StealthWatchlistReport
+    v-if="isStealthDocsOpen"
+    @exit="handleExitStealthDocs('report')"
+    @go-to-settings="handleExitStealthDocs('settings')"
+  />
+  <div v-else class="min-h-screen bg-slate-100 flex flex-col font-sans text-slate-800 pb-20">
     <!-- 頂部應用程式列（依模式切換 Teal / Cyan-900 主題色） -->
     <header
       class="text-white shadow-sm sticky top-0 z-30 transition-colors"
@@ -273,6 +324,7 @@ function handleTransactionCancel() {
           v-else-if="investmentTab === 'report'"
           :pnl-scheme="pnlScheme"
           :preset="investmentReportPreset"
+          @open-stealth-report="handleOpenStealthDocs"
         />
         <InvestmentSettingsView
           v-else-if="investmentTab === 'settings'"
