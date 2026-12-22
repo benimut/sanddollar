@@ -3,6 +3,7 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount, useId } from 'vue';
 import { getAllTrackedAssetsCache } from './owner';
 import { fetchSymbolDirectory } from '@/investment/utils/marketApi';
+import { DEFAULT_TRACKED_MARKET_INDICES } from '@/investment/utils/stealthAlias';
 import type { InvestmentAssetType, SymbolDirectoryItem } from '@/types/investment';
 
 export interface SymbolSearchSelectPayload {
@@ -73,6 +74,14 @@ const ASSET_TYPE_BADGE_LABELS: Record<string, string> = {
 
 const mergedDirectory = computed<SymbolDirectoryItem[]>(() => {
   const map = new Map<string, SymbolDirectoryItem>();
+
+  for (const seed of DEFAULT_TRACKED_MARKET_INDICES) {
+    map.set(seed.symbol.toUpperCase(), {
+      symbol: seed.symbol,
+      name: seed.name,
+      assetType: 'index',
+    });
+  }
 
   for (const item of props.localSymbols) {
     const sym = item.symbol?.trim();
@@ -147,7 +156,8 @@ const filteredSuggestions = computed<SymbolDirectoryItem[]>(() => {
     ? mergedDirectory.value.filter(
         (item) =>
           item.symbol.toLowerCase().includes(qLower) ||
-          item.name.toLowerCase().includes(qLower),
+          item.name.toLowerCase().includes(qLower) ||
+          (ASSET_TYPE_BADGE_LABELS[item.assetType] ?? '').toLowerCase().includes(qLower),
       )
     : [...mergedDirectory.value];
 

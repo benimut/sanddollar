@@ -26,6 +26,7 @@ import {
   fetchIntradayPrices,
   fetchMarketQuote,
   fetchMarketSplits,
+  fetchRealtimeQuotesBatch,
   fetchTwMarketBatchQuotes,
   fetchTwSymbolDirectory,
   getMarketIndexConfig,
@@ -36,6 +37,7 @@ import {
   type MarketAssetType,
   type MarketQuoteResult,
   type ProviderHint,
+  type RealtimeQuoteAssetInput,
   type SplitLookupAssetInput,
   type TwMarketBatchQuotesResult,
   type TwMarketExchange,
@@ -1082,6 +1084,124 @@ async function handleMarketIntraday(
   return jsonResponse(responsePayload, 200, 'private, max-age=60');
 }
 
+const MAX_REALTIME_SYMBOLS = 30;
+
+async function handleMarketRealtime(
+  request: Request,
+  deps?: MarketHandlerDeps
+): Promise<Response> {
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: '僅支援 POST 請求' }, 405);
+  }
+
+  const parsed = await parseJsonObjectBody(request);
+  if (!parsed.ok) return parsed.response;
+
+  const rawList = Array.isArray(parsed.body.assets)
+    ? parsed.body.assets
+    : Array.isArray(parsed.body.symbols)
+      ? parsed.body.symbols
+      : null;
+
+  if (!rawList) {
+    return jsonResponse({ error: '請提供有效的查詢標的陣列' }, 400);
+  }
+
+  const seen = new Set<string>();
+  const assets: RealtimeQuoteAssetInput[] = [];
+
+  for (const entry of rawList) {
+    let rawSymbol = '';
+    let rawAssetType: unknown;
+
+    if (typeof entry === 'string') {
+      rawSymbol = entry.trim();
+    } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      const obj = entry as Record<string, unknown>;
+      if (typeof obj.symbol !== 'string') {
+        return jsonResponse({ error: '標的代碼格式不合法' }, 400);
+      }
+      rawSymbol = obj.symbol.trim();
+      rawAssetType = obj.assetType;
+    } else {
+      return jsonResponse({ error: '查詢標的項目格式不合法' }, 400);
+    }
+
+    if (!isValidMarketSymbol(rawSymbol)) {
+      return jsonResponse({ error: '包含無效的標的代碼格式' }, 400);
+    }
+
+    const assetTypeStr = typeof rawAssetType === 'string' ? rawAssetType.trim() : '';
+    const assetType = VALID_ASSET_TYPES.has(assetTypeStr as MarketAssetType)
+      ? (assetTypeStr as MarketAssetType)
+      : undefined;
+
+    const dedupeKey = rawSymbol.toUpperCase();
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    assets.push({
+      symbol: rawSymbol,
+      ...(assetType ? { assetType } : {}),
+    });
+
+    if (assets.length > MAX_REALTIME_SYMBOLS) {
+      return jsonResponse({ error: `單次查詢標的數量不可超過 ${MAX_REALTIME_SYMBOLS} 檔` }, 400);
+    }
+  }
+
+  const nowIso = deps?.nowIso || new Date().toISOString();
+  if (assets.length === 0) {
+    return jsonResponse({ quotes: [], errors: [], cachedAt: nowIso }, 200);
+  }
+
+  const edgeCache = getEdgeCache(deps);
+  const normalizedCacheKey = [...assets]
+    .sort((a, b) => a.symbol.localeCompare(b.symbol))
+    .map((item) => `${item.symbol.toUpperCase()}:${item.assetType ?? ''}`)
+    .join(',');
+  const cacheKeyRequest = new Request(
+    `https://market-cache.internal/api/market/realtime/v1?q=${encodeURIComponent(normalizedCacheKey)}`,
+    { method: 'GET' }
+  );
+
+  if (edgeCache) {
+    try {
+      const cachedRes = await edgeCache.match(cacheKeyRequest);
+      if (cachedRes && cachedRes.ok) {
+        const cachedPayload = (await cachedRes.json()) as unknown;
+        return jsonResponse(cachedPayload, 200, 'private, max-age=30');
+      }
+    } catch {
+      // Cache API 異常時安全略過
+    }
+  }
+
+  const result = await fetchRealtimeQuotesBatch(assets, {
+    fetcher: deps?.fetcher,
+    today: deps?.today,
+  });
+
+  const responsePayload = {
+    quotes: result.quotes,
+    errors: result.errors,
+    cachedAt: nowIso,
+  };
+
+  if (edgeCache && result.quotes.length > 0 && result.errors.length === 0) {
+    try {
+      await edgeCache.put(
+        cacheKeyRequest,
+        jsonResponse(responsePayload, 200, 'public, max-age=30')
+      );
+    } catch {
+      // Cache API 寫入異常時安全略過
+    }
+  }
+
+  return jsonResponse(responsePayload, 200, 'private, max-age=30');
+}
+
 async function handleMarketSplits(
   request: Request,
   deps?: MarketHandlerDeps
@@ -1264,6 +1384,14 @@ export async function handleMarketRequest(
   if (pathname === '/api/market/intraday') {
     try {
       return await handleMarketIntraday(request, url, deps);
+    } catch (err: unknown) {
+      return buildSafeErrorResponse(err);
+    }
+  }
+
+  if (pathname === '/api/market/realtime') {
+    try {
+      return await handleMarketRealtime(request, deps);
     } catch (err: unknown) {
       return buildSafeErrorResponse(err);
     }

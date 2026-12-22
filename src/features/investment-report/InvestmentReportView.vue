@@ -73,6 +73,10 @@ const props = withDefaults(
   },
 );
 
+const emit = defineEmits<{
+  (e: 'open-stealth-report'): void;
+}>();
+
 const activeSubTab = ref<'performance' | 'market'>(
   props.preset?.subTab === 'market' ? 'market' : 'performance',
 );
@@ -674,7 +678,7 @@ onUnmounted(() => {
 <template>
   <div class="space-y-4">
     <!-- ==================== 頂部報表子頁籤切換 ==================== -->
-    <div class="grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xs">
+    <div class="grid grid-cols-3 gap-1.5 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xs">
       <button
         type="button"
         data-testid="report-subtab-performance"
@@ -702,6 +706,15 @@ onUnmounted(() => {
         @click="activeSubTab = 'market'"
       >
         行情報表
+      </button>
+      <button
+        type="button"
+        data-testid="report-subtab-stealth-docs"
+        title="切換為技術文件風格的常用即時報表"
+        class="rounded-xl px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50 transition-colors"
+        @click="emit('open-stealth-report')"
+      >
+        文件檢視
       </button>
     </div>
 

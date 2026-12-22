@@ -2,6 +2,9 @@
 import { investmentDb, type InvestmentDatabase } from '@/db/investmentDb';
 import { EVENT_TYPE_PRIORITY, replayLedger } from '@/investment/engine/ledgerEngine';
 import { ensureUtf8Bom, formatCsvRow } from '@/investment/importers/utils';
+import { INVESTMENT_SYMBOL_ALIASES_STORAGE_KEY } from '@/investment/composables/useInvestmentPreferences';
+import { sanitizeSymbolAliasMap } from '@/investment/utils/stealthAlias';
+import { readLocalStorage, writeLocalStorage } from '@/storage/browserStorage';
 import {
   normalizeEventIncomeCategoryForFingerprint,
   normalizeEventTradeKindForFingerprint,
@@ -22,6 +25,7 @@ export interface InvestmentBackupPayload {
     priceSnapshots: MarketPriceSnapshot[];
     fxSnapshots: MarketFxSnapshot[];
     symbols?: InvestmentSymbolRecord[];
+    symbolAliases?: Record<string, string>;
   };
 }
 
@@ -255,6 +259,8 @@ function parseAndValidateBackupJson(
     }
   }
 
+  const sanitizedAliases = sanitizeSymbolAliasMap(raw.data.symbolAliases);
+
   return {
     valid: true,
     payload: {
@@ -266,6 +272,7 @@ function parseAndValidateBackupJson(
         priceSnapshots,
         fxSnapshots,
         ...(Array.isArray(symbols) ? { symbols } : {}),
+        ...(Object.keys(sanitizedAliases).length > 0 ? { symbolAliases: sanitizedAliases } : {}),
       },
     },
   };
@@ -593,6 +600,35 @@ async function computeInvestmentMergePlan(
   };
 }
 
+function readStoredSymbolAliases(): Record<string, string> {
+  try {
+    const raw = readLocalStorage(INVESTMENT_SYMBOL_ALIASES_STORAGE_KEY);
+    if (!raw) return {};
+    return sanitizeSymbolAliasMap(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
+
+function mergeRestoredSymbolAliases(incomingRaw: unknown): void {
+  const incoming = sanitizeSymbolAliasMap(incomingRaw);
+  const incomingKeys = Object.keys(incoming);
+  if (incomingKeys.length === 0) return;
+
+  const existing = readStoredSymbolAliases();
+  let changed = false;
+  const merged = { ...existing };
+  for (const key of incomingKeys) {
+    if (!merged[key]) {
+      merged[key] = incoming[key];
+      changed = true;
+    }
+  }
+  if (changed) {
+    writeLocalStorage(INVESTMENT_SYMBOL_ALIASES_STORAGE_KEY, JSON.stringify(merged));
+  }
+}
+
 export async function exportInvestmentBackupData(
   dbInstance: InvestmentDatabase = investmentDb,
 ): Promise<string> {
@@ -604,6 +640,8 @@ export async function exportInvestmentBackupData(
     dbInstance.symbols ? dbInstance.symbols.toArray() : Promise.resolve([]),
   ]);
 
+  const symbolAliases = readStoredSymbolAliases();
+
   const payload: InvestmentBackupPayload = {
     version: 1,
     exportedAt: new Date().toISOString(),
@@ -613,6 +651,7 @@ export async function exportInvestmentBackupData(
       priceSnapshots,
       fxSnapshots,
       symbols,
+      ...(Object.keys(symbolAliases).length > 0 ? { symbolAliases } : {}),
     },
   };
 
@@ -780,6 +819,8 @@ export async function importInvestmentBackupData(
         skippedCount = plan.skippedCount;
       },
     );
+
+    mergeRestoredSymbolAliases(validated.payload.data.symbolAliases);
 
     return {
       success: true,
