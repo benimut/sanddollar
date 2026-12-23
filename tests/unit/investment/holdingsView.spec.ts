@@ -1187,85 +1187,63 @@ describe('Sand Dollar 投資模組 PR 2 行為驗證測試 (holdingsView.spec.ts
     });
   });
 
-  describe('6. 根元件日常／投資雙模式切換 (src/App.vue)', () => {
-    it('預設應處於日常模式，頂部模式切換按鈕不得使用 role="tab"，且保留日常 4 個底部導覽分頁', async () => {
+  describe('6. 根元件統一導覽與帳戶切換 (src/App.vue)', () => {
+    it('預設應渲染統一 5 個底部導覽分頁，且頂部不再出現日常／投資雙模式切換按鈕', async () => {
       const { container, cleanup } = mountComponent(App);
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      const tabs = Array.from(container.querySelectorAll('button[role="tab"]')) as HTMLButtonElement[];
+      const nav = container.querySelector('nav');
+      expect(nav).not.toBeNull();
+      const tabs = Array.from(nav!.querySelectorAll('button[role="tab"]')) as HTMLButtonElement[];
       const tabLabels = tabs.map((t) => (t.textContent || '').trim());
-      expect(tabLabels.some((t) => t.includes('明細'))).toBe(true);
-      expect(tabLabels.some((t) => t.includes('記帳'))).toBe(true);
-      expect(tabLabels.some((t) => t.includes('報表'))).toBe(true);
-      expect(tabLabels.some((t) => t.includes('設定'))).toBe(true);
-      expect(tabLabels.some((t) => t.includes('持倉'))).toBe(false);
+      expect(tabLabels).toEqual(['明細', '記帳', '資產', '報表', '設定']);
 
       const header = container.querySelector('header');
       expect(header).not.toBeNull();
-      const headerButtons = Array.from(header!.querySelectorAll('button')) as HTMLButtonElement[];
-      const investSwitchBtn = headerButtons.find((b) => b.textContent?.includes('投資'));
-      expect(investSwitchBtn).toBeDefined();
-      expect(investSwitchBtn!.getAttribute('role')).not.toBe('tab');
+      expect(header!.textContent).toContain('Sand Dollar');
+      expect(header!.querySelectorAll('button').length).toBe(0);
     });
 
-    it('點擊頂部「投資」切換鈕應切入投資模式並預設顯示「持倉」與 5 個投資分頁，點回「日常」可切回日常模式', async () => {
+    it('點擊底部「資產」分頁應直接顯示投資持倉視圖，點擊「設定」可切換至設定頁', async () => {
       const { container, cleanup } = mountComponent(App);
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      const header = container.querySelector('header')!;
-      const investSwitchBtn = Array.from(header.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('投資'),
+      const nav = container.querySelector('nav')!;
+      const assetsTab = Array.from(nav.querySelectorAll('button[role="tab"]')).find((b) =>
+        b.textContent?.includes('資產'),
       ) as HTMLButtonElement;
-      expect(investSwitchBtn).toBeDefined();
+      expect(assetsTab).toBeDefined();
 
-      investSwitchBtn.click();
+      assetsTab.click();
       await flushAsync();
 
-      const invNav = container.querySelector('nav');
-      expect(invNav).not.toBeNull();
-      const invNavText = invNav!.textContent || '';
-      expect(invNavText).toContain('持倉');
-      expect(invNavText).toContain('明細');
-      expect(invNavText).toContain('紀錄');
-      expect(invNavText).toContain('報表');
-      expect(invNavText).toContain('管理');
-
-      const holdingsTab = Array.from(invNav!.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('持倉'),
-      );
-      expect(holdingsTab?.getAttribute('aria-selected')).toBe('true');
-
+      expect(assetsTab.getAttribute('aria-selected')).toBe('true');
       expect(getVisibleText(container)).toMatch(/建立.*帳戶|持倉/);
 
-      const dailySwitchBtn = Array.from(header.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('日常'),
+      const settingsTab = Array.from(nav.querySelectorAll('button[role="tab"]')).find((b) =>
+        b.textContent?.includes('設定'),
       ) as HTMLButtonElement;
-      expect(dailySwitchBtn).toBeDefined();
-      dailySwitchBtn.click();
+      settingsTab.click();
       await flushAsync();
 
-      const dailyTabs = Array.from(container.querySelectorAll('button[role="tab"]')) as HTMLButtonElement[];
-      expect(dailyTabs.some((t) => t.textContent?.includes('設定'))).toBe(true);
+      expect(settingsTab.getAttribute('aria-selected')).toBe('true');
     });
 
-    it('網址帶有 ?mode=investment 時，掛載 App.vue 應直接切入投資模式並預設顯示「持倉」分頁', async () => {
+    it('網址帶有 ?mode=investment 時，掛載 App.vue 應直接切至「資產」分頁', async () => {
       window.history.replaceState(null, '', '/?mode=investment');
 
       const { container, cleanup } = mountComponent(App);
       activeCleanups.push(cleanup);
       await flushAsync();
 
-      const invNav = container.querySelector('nav');
-      expect(invNav).not.toBeNull();
-      expect(invNav!.textContent).toContain('持倉');
-      expect(invNav!.textContent).toContain('管理');
-
-      const holdingsTab = Array.from(invNav!.querySelectorAll('button')).find((b) =>
-        b.textContent?.includes('持倉'),
+      const nav = container.querySelector('nav');
+      expect(nav).not.toBeNull();
+      const assetsTab = Array.from(nav!.querySelectorAll('button[role="tab"]')).find((b) =>
+        b.textContent?.includes('資產'),
       );
-      expect(holdingsTab?.getAttribute('aria-selected')).toBe('true');
+      expect(assetsTab?.getAttribute('aria-selected')).toBe('true');
     });
   });
 });

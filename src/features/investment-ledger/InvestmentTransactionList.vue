@@ -31,10 +31,12 @@ const props = withDefaults(
   defineProps<{
     initialMonth?: string;
     initialShowAllTime?: boolean;
+    externalAccountId?: number | null;
   }>(),
   {
     initialMonth: '',
     initialShowAllTime: false,
+    externalAccountId: undefined,
   },
 );
 
@@ -171,6 +173,15 @@ watch(
   (val) => {
     applyQuickRange(val ? 'all' : 'month');
   },
+);
+
+watch(
+  () => props.externalAccountId,
+  (val) => {
+    if (val === undefined) return;
+    selectedAccountId.value = val === null ? '' : String(val);
+  },
+  { immediate: true },
 );
 
 const accountNameMap = computed<Map<number, string>>(() => {

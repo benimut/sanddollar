@@ -1,37 +1,23 @@
 <script setup lang="ts">
-
-import { ref, onMounted, defineAsyncComponent } from 'vue';
-import { TransactionForm } from '@/features/daily-entry';
+import { ref, computed, onMounted, defineAsyncComponent } from 'vue';
+import { List, Plus, Wallet, LineChart, Settings } from 'lucide-vue-next';
+import {
+  UnifiedLedgerView,
+  UnifiedEntryView,
+  UnifiedAssetsView,
+  UnifiedReportView,
+  UnifiedSettingsView,
+  loadUnifiedAccountOptions,
+  DEFAULT_DAILY_ACCOUNT_ID,
+  ALL_INVESTMENT_ACCOUNT_ID,
+  buildInvestmentAccountOptionId,
+  type UnifiedTab,
+  type UnifiedAccountOption,
+  type ReportSubTab,
+  type SettingsSubTab,
+} from '@/features/unified-shell';
 import { useInvestmentPreferences } from './investment/composables/useInvestmentPreferences';
 import { checkAndSyncMarketBackup } from './investment/utils/marketApi';
-
-const TransactionList = defineAsyncComponent(() =>
-  import('@/features/daily-ledger').then((m) => m.TransactionList)
-);
-const ReportView = defineAsyncComponent(() =>
-  import('@/features/daily-report').then((m) => m.ReportView)
-);
-const SettingsView = defineAsyncComponent(() =>
-  import('@/features/daily-settings').then((m) => m.SettingsView)
-);
-const InvestmentHoldingsView = defineAsyncComponent(() =>
-  import('@/features/investment-holdings').then((m) => m.InvestmentHoldingsView)
-);
-const InvestmentTransactionList = defineAsyncComponent(() =>
-  import('@/features/investment-ledger').then((m) => m.InvestmentTransactionList)
-);
-const InvestmentFormShell = defineAsyncComponent(() =>
-  import('@/features/investment-entry').then((m) => m.InvestmentFormShell)
-);
-const InvestmentReportView = defineAsyncComponent(() =>
-  import('@/features/investment-report').then((m) => m.InvestmentReportView)
-);
-const StealthWatchlistReport = defineAsyncComponent(() =>
-  import('@/features/investment-report').then((m) => m.StealthWatchlistReport)
-);
-const InvestmentSettingsView = defineAsyncComponent(() =>
-  import('@/features/investment-settings').then((m) => m.InvestmentSettingsView)
-);
 import type { TransactionEditTarget } from './types';
 import type {
   InvestmentEvent,
@@ -39,51 +25,92 @@ import type {
   InvestmentReportPreset,
 } from './types/investment';
 
-type AppMode = 'daily' | 'investment';
-
-type InvestmentTab = 'holdings' | 'list' | 'trade' | 'report' | 'settings';
+const StealthWatchlistReport = defineAsyncComponent(() =>
+  import('@/features/investment-report').then((m) => m.StealthWatchlistReport)
+);
 
 function readInitialRouteIntent(): {
-  mode: AppMode;
-  openSettings: boolean;
+  tab: UnifiedTab;
+  reportSubTab: ReportSubTab;
+  settingsSubTab: SettingsSubTab;
   openBugReport: boolean;
   openStealthDocs: boolean;
 } {
   if (typeof window === 'undefined') {
-    return { mode: 'daily', openSettings: false, openBugReport: false, openStealthDocs: false };
+    return {
+      tab: 'entry',
+      reportSubTab: 'daily',
+      settingsSubTab: 'daily',
+      openBugReport: false,
+      openStealthDocs: false,
+    };
   }
   const params = new URLSearchParams(window.location.search);
   const openStealthDocs = params.get('view') === 'docs' || params.get('mode') === 'docs';
-  const mode: AppMode =
-    openStealthDocs || params.get('mode') === 'investment' ? 'investment' : 'daily';
   const openBugReport = params.get('reportBug') === '1';
   const openSettings = openBugReport || params.get('tab') === 'settings';
-  return { mode, openSettings, openBugReport, openStealthDocs };
+  const openInvestment = params.get('mode') === 'investment';
+
+  let tab: UnifiedTab = 'entry';
+  if (openStealthDocs) tab = 'report';
+  else if (openSettings) tab = 'settings';
+  else if (openInvestment) tab = 'assets';
+
+  return {
+    tab,
+    reportSubTab: openStealthDocs || openInvestment ? 'investment' : 'daily',
+    settingsSubTab: 'daily',
+    openBugReport,
+    openStealthDocs,
+  };
 }
 
 const initialIntent = readInitialRouteIntent();
 
 const isStealthDocsOpen = ref<boolean>(initialIntent.openStealthDocs);
+const activeTab = ref<UnifiedTab>(initialIntent.tab);
+const reportSubTab = ref<ReportSubTab>(initialIntent.reportSubTab);
+const settingsSubTab = ref<SettingsSubTab>(initialIntent.settingsSubTab);
 
-const appMode = ref<AppMode>(initialIntent.mode);
-
-const currentTab = ref<'list' | 'transaction' | 'report' | 'settings'>(
-  initialIntent.openSettings ? 'settings' : 'transaction'
-);
-
-const investmentTab = ref<InvestmentTab>(initialIntent.openStealthDocs ? 'report' : 'holdings');
+const accounts = ref<UnifiedAccountOption[]>([
+  { id: DEFAULT_DAILY_ACCOUNT_ID, name: '台幣日常', kind: 'daily', currency: 'TWD' },
+  { id: ALL_INVESTMENT_ACCOUNT_ID, name: '全部投資', kind: 'investment', currency: 'TWD' },
+]);
+const selectedAccountId = ref<string>(DEFAULT_DAILY_ACCOUNT_ID);
 
 const { pnlScheme } = useInvestmentPreferences();
-
 const investmentFormPreset = ref<InvestmentFormPreset | undefined>(undefined);
-
 const investmentReportPreset = ref<InvestmentReportPreset | undefined>(undefined);
-
 const editingInvestmentEvent = ref<InvestmentEvent | null>(null);
-
+const editingTransaction = ref<TransactionEditTarget | null>(null);
 const autoOpenBugReport = ref(initialIntent.openBugReport);
 
-const editingTransaction = ref<TransactionEditTarget | null>(null);
+const entryAccounts = computed<UnifiedAccountOption[]>(() => {
+  const hasSpecificInv = accounts.value.some(
+    (a) => a.kind === 'investment' && a.investmentAccountId !== undefined
+  );
+  if (!hasSpecificInv) return accounts.value;
+  return accounts.value.filter((a) => a.id !== ALL_INVESTMENT_ACCOUNT_ID);
+});
+
+const effectiveEntryAccountId = computed<string>(() => {
+  if (entryAccounts.value.some((a) => a.id === selectedAccountId.value)) {
+    return selectedAccountId.value;
+  }
+  const firstInv = entryAccounts.value.find((a) => a.kind === 'investment');
+  if (selectedAccountId.value === ALL_INVESTMENT_ACCOUNT_ID && firstInv) {
+    return firstInv.id;
+  }
+  return DEFAULT_DAILY_ACCOUNT_ID;
+});
+
+async function refreshAccounts(): Promise<void> {
+  const list = await loadUnifiedAccountOptions({ includeAllInvestment: true });
+  accounts.value = list;
+  if (!list.some((a) => a.id === selectedAccountId.value)) {
+    selectedAccountId.value = DEFAULT_DAILY_ACCOUNT_ID;
+  }
+}
 
 function syncStealthQueryParam(enabled: boolean): void {
   if (typeof window === 'undefined') return;
@@ -102,7 +129,7 @@ function syncStealthQueryParam(enabled: boolean): void {
   try {
     window.history.replaceState(window.history.state, '', nextUrl);
   } catch {
-    // 測試或受限環境下安全忽略
+    // 測試或受限環境下忽略 history 寫入限制
   }
 }
 
@@ -111,21 +138,22 @@ function handleOpenStealthDocs(): void {
   syncStealthQueryParam(true);
 }
 
-function handleExitStealthDocs(targetTab: InvestmentTab = 'report'): void {
+function handleExitStealthDocs(target: 'report' | 'settings' = 'report'): void {
   isStealthDocsOpen.value = false;
-  appMode.value = 'investment';
-  investmentTab.value = targetTab;
+  activeTab.value = target;
+  if (target === 'report') reportSubTab.value = 'investment';
+  if (target === 'settings') settingsSubTab.value = 'investment';
   syncStealthQueryParam(false);
 }
 
 onMounted(() => {
+  void refreshAccounts();
   void checkAndSyncMarketBackup().catch(() => undefined);
 
   if (typeof window === 'undefined' || !window.location.search) return;
   const params = new URLSearchParams(window.location.search);
   if (!params.has('tab') && !params.has('reportBug') && !params.has('mode')) return;
 
-  // 立即清理網址參數（保留 ?view=docs 方便上班書籤直達）
   params.delete('tab');
   params.delete('reportBug');
   if (params.get('mode') === 'docs') {
@@ -139,94 +167,108 @@ onMounted(() => {
   try {
     window.history.replaceState(window.history.state, '', nextUrl);
   } catch {
-    // 測試或受限環境下安全忽略
+    // 測試或受限環境下忽略 history 寫入限制
   }
 });
 
-function switchAppMode(targetMode: AppMode) {
-  appMode.value = targetMode;
-  if (targetMode === 'investment') {
-    investmentTab.value = 'holdings';
-    editingInvestmentEvent.value = null;
-    investmentFormPreset.value = undefined;
-    investmentReportPreset.value = undefined;
-  }
-}
-
-function switchInvestmentTab(targetTab: InvestmentTab) {
-  investmentTab.value = targetTab;
+function switchTab(targetTab: UnifiedTab): void {
+  activeTab.value = targetTab;
   editingInvestmentEvent.value = null;
   investmentFormPreset.value = undefined;
   investmentReportPreset.value = undefined;
+  if (targetTab === 'list' || targetTab === 'entry' || targetTab === 'assets') {
+    void refreshAccounts();
+  }
 }
 
 function handleGoToInvestmentTrade(payload?: {
   mode: 'buy' | 'sell';
   accountId?: number;
   symbol?: string;
-}) {
+}): void {
   editingInvestmentEvent.value = null;
+  editingTransaction.value = null;
   investmentReportPreset.value = undefined;
+  if (payload?.accountId !== undefined) {
+    selectedAccountId.value = buildInvestmentAccountOptionId(payload.accountId);
+  } else {
+    selectedAccountId.value = ALL_INVESTMENT_ACCOUNT_ID;
+  }
   investmentFormPreset.value = {
     tab: 'trade',
     tradeSide: payload?.mode ?? 'buy',
     accountId: payload?.accountId,
     symbol: payload?.symbol,
   };
-  investmentTab.value = 'trade';
+  activeTab.value = 'entry';
 }
 
-function handleGoToMarketChart(payload: { symbol: string }) {
+function handleGoToMarketChart(payload: { symbol: string }): void {
   editingInvestmentEvent.value = null;
   investmentFormPreset.value = undefined;
   investmentReportPreset.value = {
     subTab: 'market',
     symbol: payload.symbol,
   };
-  investmentTab.value = 'report';
+  reportSubTab.value = 'investment';
+  activeTab.value = 'report';
 }
 
-function handleGoToInvestmentImport() {
+function handleGoToInvestmentImport(): void {
   editingInvestmentEvent.value = null;
   investmentFormPreset.value = undefined;
   investmentReportPreset.value = undefined;
-  investmentTab.value = 'settings';
+  settingsSubTab.value = 'investment';
+  activeTab.value = 'settings';
 }
 
-function handleEditInvestmentEvent(event: InvestmentEvent) {
+function handleEditInvestmentEvent(event: InvestmentEvent): void {
+  editingTransaction.value = null;
   investmentFormPreset.value = undefined;
   editingInvestmentEvent.value = event;
-  investmentTab.value = 'trade';
+  selectedAccountId.value = buildInvestmentAccountOptionId(event.accountId);
+  activeTab.value = 'entry';
 }
 
-function handleInvestmentFormSaved() {
+function handleInvestmentFormSaved(): void {
   editingInvestmentEvent.value = null;
   investmentFormPreset.value = undefined;
-  investmentTab.value = 'list';
+  activeTab.value = 'list';
 }
 
-function handleInvestmentFormCancel() {
+function handleInvestmentFormCancel(): void {
   const wasEditing = Boolean(editingInvestmentEvent.value);
   editingInvestmentEvent.value = null;
   investmentFormPreset.value = undefined;
   if (wasEditing) {
-    investmentTab.value = 'list';
+    activeTab.value = 'list';
   }
 }
 
-function handleEditTransaction(payload: TransactionEditTarget) {
+function handleEditTransaction(payload: TransactionEditTarget): void {
+  editingInvestmentEvent.value = null;
   editingTransaction.value = payload;
-  currentTab.value = 'transaction';
+  selectedAccountId.value = DEFAULT_DAILY_ACCOUNT_ID;
+  activeTab.value = 'entry';
 }
 
-function handleTransactionSaved() {
+function handleTransactionSaved(): void {
   editingTransaction.value = null;
-  currentTab.value = 'list';
+  selectedAccountId.value = DEFAULT_DAILY_ACCOUNT_ID;
+  activeTab.value = 'list';
 }
 
-function handleTransactionCancel() {
+function handleTransactionCancel(): void {
   editingTransaction.value = null;
 }
+
+const navItems = [
+  { key: 'list', label: '明細', icon: List },
+  { key: 'entry', label: '記帳', icon: Plus },
+  { key: 'assets', label: '資產', icon: Wallet },
+  { key: 'report', label: '報表', icon: LineChart },
+  { key: 'settings', label: '設定', icon: Settings },
+] as const;
 </script>
 
 <template>
@@ -235,231 +277,90 @@ function handleTransactionCancel() {
     @exit="handleExitStealthDocs('report')"
     @go-to-settings="handleExitStealthDocs('settings')"
   />
-  <div v-else class="min-h-screen bg-slate-100 flex flex-col font-sans text-slate-800 pb-20">
-    <!-- 頂部應用程式列（依模式切換 Teal / Cyan-900 主題色） -->
-    <header
-      class="text-white shadow-sm sticky top-0 z-30 transition-colors"
-      :class="appMode === 'investment' ? 'bg-cyan-900' : 'bg-teal-700'"
-    >
-      <div class="max-w-md mx-auto px-4 py-3 flex items-center justify-between gap-2">
-        <h1 class="text-lg font-bold tracking-tight">Sand Dollar</h1>
-
-        <!-- 頂部雙模式切換（不可使用 role="tab"，以免干擾底部導覽列語意） -->
-        <div
-          class="inline-flex items-center rounded-xl bg-black/20 p-0.5 text-xs font-bold"
-          aria-label="帳本模式切換"
-        >
-          <button
-            type="button"
-            :aria-pressed="appMode === 'daily'"
-            class="rounded-lg px-2.5 py-1 transition-colors"
-            :class="
-              appMode === 'daily'
-                ? 'bg-white text-teal-800 shadow-xs'
-                : 'text-white/80 hover:text-white'
-            "
-            @click="switchAppMode('daily')"
-          >
-            💰 日常
-          </button>
-          <button
-            type="button"
-            :aria-pressed="appMode === 'investment'"
-            class="rounded-lg px-2.5 py-1 transition-colors"
-            :class="
-              appMode === 'investment'
-                ? 'bg-white text-cyan-900 shadow-xs'
-                : 'text-white/80 hover:text-white'
-            "
-            @click="switchAppMode('investment')"
-          >
-            📈 投資
-          </button>
+  <div v-else class="min-h-screen bg-sand-bg flex flex-col font-sans text-sand-ink pb-20">
+    <header class="bg-white border-b border-sand-border sticky top-0 z-30">
+      <div class="max-w-md mx-auto px-4 py-3 flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <img
+            src="/favicon.png"
+            alt=""
+            class="w-6 h-6 rounded-md"
+          />
+          <h1 class="text-base font-bold tracking-tight text-sand-ink">Sand Dollar</h1>
         </div>
+        <span class="text-xs font-semibold text-sand-muted">
+          {{ navItems.find((n) => n.key === activeTab)?.label }}
+        </span>
       </div>
     </header>
 
-    <!-- 主要內容區 -->
-    <main class="flex-1 max-w-md mx-auto w-full p-4">
-      <!-- 日常記帳模式視圖 -->
-      <template v-if="appMode === 'daily'">
-        <TransactionList
-          v-if="currentTab === 'list'"
-          @edit="handleEditTransaction"
-        />
-        <TransactionForm
-          v-else-if="currentTab === 'transaction'"
-          :edit-target="editingTransaction"
-          @saved="handleTransactionSaved"
-          @cancel="handleTransactionCancel"
-        />
-        <ReportView v-else-if="currentTab === 'report'" />
-        <SettingsView
-          v-else-if="currentTab === 'settings'"
-          :auto-open-bug-report="autoOpenBugReport"
-          @bug-report-handled="autoOpenBugReport = false"
-        />
-      </template>
-
-      <!-- 投資帳本模式視圖 -->
-      <template v-else>
-        <InvestmentHoldingsView
-          v-if="investmentTab === 'holdings'"
-          @go-to-trade="handleGoToInvestmentTrade"
-          @go-to-import="handleGoToInvestmentImport"
-          @go-to-market-chart="handleGoToMarketChart"
-        />
-        <InvestmentTransactionList
-          v-else-if="investmentTab === 'list'"
-          @edit="handleEditInvestmentEvent"
-        />
-        <InvestmentFormShell
-          v-else-if="investmentTab === 'trade'"
-          :preset="investmentFormPreset"
-          :edit-event="editingInvestmentEvent"
-          @saved="handleInvestmentFormSaved"
-          @cancel="handleInvestmentFormCancel"
-        />
-        <InvestmentReportView
-          v-else-if="investmentTab === 'report'"
-          :pnl-scheme="pnlScheme"
-          :preset="investmentReportPreset"
-          @open-stealth-report="handleOpenStealthDocs"
-        />
-        <InvestmentSettingsView
-          v-else-if="investmentTab === 'settings'"
-        />
-      </template>
+    <main class="flex-1 max-w-md mx-auto w-full px-4 py-4">
+      <UnifiedLedgerView
+        v-if="activeTab === 'list'"
+        :accounts="accounts"
+        :selected-account-id="selectedAccountId"
+        @update:selected-account-id="selectedAccountId = $event"
+        @edit-daily="handleEditTransaction"
+        @edit-investment="handleEditInvestmentEvent"
+      />
+      <UnifiedEntryView
+        v-else-if="activeTab === 'entry'"
+        :accounts="entryAccounts"
+        :selected-account-id="effectiveEntryAccountId"
+        :edit-daily-target="editingTransaction"
+        :edit-investment-event="editingInvestmentEvent"
+        :investment-preset="investmentFormPreset"
+        @update:selected-account-id="selectedAccountId = $event"
+        @saved-daily="handleTransactionSaved"
+        @cancel-daily="handleTransactionCancel"
+        @saved-investment="handleInvestmentFormSaved"
+        @cancel-investment="handleInvestmentFormCancel"
+      />
+      <UnifiedAssetsView
+        v-else-if="activeTab === 'assets'"
+        @go-to-trade="handleGoToInvestmentTrade"
+        @go-to-import="handleGoToInvestmentImport"
+        @go-to-market-chart="handleGoToMarketChart"
+      />
+      <UnifiedReportView
+        v-else-if="activeTab === 'report'"
+        :sub-tab="reportSubTab"
+        :pnl-scheme="pnlScheme"
+        :investment-preset="investmentReportPreset"
+        @update:sub-tab="reportSubTab = $event"
+        @open-stealth-report="handleOpenStealthDocs"
+      />
+      <UnifiedSettingsView
+        v-else-if="activeTab === 'settings'"
+        :sub-tab="settingsSubTab"
+        :auto-open-bug-report="autoOpenBugReport"
+        @update:sub-tab="settingsSubTab = $event"
+        @bug-report-handled="autoOpenBugReport = false"
+      />
     </main>
 
-    <!-- 底部導覽列：日常模式（4 分頁） -->
     <nav
-      v-if="appMode === 'daily'"
-      class="fixed bottom-0 left-0 right-0 bg-white/95 backdrop-blur-md border-t border-slate-200 z-40 max-w-md mx-auto"
+      class="fixed bottom-0 left-0 right-0 bg-white/95 backdrop-blur-md border-t border-sand-border z-40 max-w-md mx-auto"
       role="navigation"
       aria-label="主要導覽"
     >
-      <div class="flex justify-around items-center h-16 px-2">
-        <!-- 明細列表分頁按鈕 -->
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="currentTab === 'list'"
-          class="flex flex-col items-center justify-center flex-1 py-1 rounded-xl transition-all"
-          :class="currentTab === 'list' ? 'text-teal-700 font-bold' : 'text-slate-400 hover:text-slate-600 font-medium'"
-          @click="currentTab = 'list'"
-        >
-          <span class="text-lg">📋</span>
-          <span class="text-xs mt-0.5">明細</span>
-        </button>
-
-        <!-- 記帳分頁按鈕 -->
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="currentTab === 'transaction'"
-          class="flex flex-col items-center justify-center flex-1 py-1 rounded-xl transition-all"
-          :class="currentTab === 'transaction' ? 'text-teal-700 font-bold' : 'text-slate-400 hover:text-slate-600 font-medium'"
-          @click="currentTab = 'transaction'"
-        >
-          <span class="text-lg">✍️</span>
-          <span class="text-xs mt-0.5">記帳</span>
-        </button>
-
-        <!-- 報表分頁按鈕 -->
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="currentTab === 'report'"
-          class="flex flex-col items-center justify-center flex-1 py-1 rounded-xl transition-all"
-          :class="currentTab === 'report' ? 'text-teal-700 font-bold' : 'text-slate-400 hover:text-slate-600 font-medium'"
-          @click="currentTab = 'report'"
-        >
-          <span class="text-lg">📊</span>
-          <span class="text-xs mt-0.5">報表</span>
-        </button>
-
-        <!-- 設定分頁按鈕 -->
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="currentTab === 'settings'"
-          class="flex flex-col items-center justify-center flex-1 py-1 rounded-xl transition-all"
-          :class="currentTab === 'settings' ? 'text-teal-700 font-bold' : 'text-slate-400 hover:text-slate-600 font-medium'"
-          @click="currentTab = 'settings'"
-        >
-          <span class="text-lg">⚙️</span>
-          <span class="text-xs mt-0.5">設定</span>
-        </button>
-      </div>
-    </nav>
-
-    <!-- 底部導覽列：投資模式（5 分頁） -->
-    <nav
-      v-else
-      class="fixed bottom-0 left-0 right-0 bg-white/95 backdrop-blur-md border-t border-slate-200 z-40 max-w-md mx-auto"
-      role="navigation"
-      aria-label="投資導覽"
-    >
       <div class="flex justify-around items-center h-16 px-1">
         <button
+          v-for="item in navItems"
+          :key="item.key"
           type="button"
           role="tab"
-          :aria-selected="investmentTab === 'holdings'"
-          class="flex flex-col items-center justify-center flex-1 py-1 rounded-xl transition-all"
-          :class="investmentTab === 'holdings' ? 'text-cyan-900 font-bold' : 'text-slate-400 hover:text-slate-600 font-medium'"
-          @click="switchInvestmentTab('holdings')"
+          :aria-selected="activeTab === item.key"
+          class="flex flex-col items-center justify-center flex-1 py-1.5 rounded-xl transition-colors"
+          :class="
+            activeTab === item.key
+              ? 'text-primary-600 font-bold'
+              : 'text-sand-muted hover:text-sand-ink font-medium'
+          "
+          @click="switchTab(item.key)"
         >
-          <span class="text-lg">💼</span>
-          <span class="text-xs mt-0.5">持倉</span>
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="investmentTab === 'list'"
-          class="flex flex-col items-center justify-center flex-1 py-1 rounded-xl transition-all"
-          :class="investmentTab === 'list' ? 'text-cyan-900 font-bold' : 'text-slate-400 hover:text-slate-600 font-medium'"
-          @click="switchInvestmentTab('list')"
-        >
-          <span class="text-lg">📋</span>
-          <span class="text-xs mt-0.5">明細</span>
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="investmentTab === 'trade'"
-          class="flex flex-col items-center justify-center flex-1 py-1 rounded-xl transition-all"
-          :class="investmentTab === 'trade' ? 'text-cyan-900 font-bold' : 'text-slate-400 hover:text-slate-600 font-medium'"
-          @click="switchInvestmentTab('trade')"
-        >
-          <span class="text-lg">✍️</span>
-          <span class="text-xs mt-0.5">紀錄</span>
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="investmentTab === 'report'"
-          class="flex flex-col items-center justify-center flex-1 py-1 rounded-xl transition-all"
-          :class="investmentTab === 'report' ? 'text-cyan-900 font-bold' : 'text-slate-400 hover:text-slate-600 font-medium'"
-          @click="switchInvestmentTab('report')"
-        >
-          <span class="text-lg">📊</span>
-          <span class="text-xs mt-0.5">報表</span>
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="investmentTab === 'settings'"
-          class="flex flex-col items-center justify-center flex-1 py-1 rounded-xl transition-all"
-          :class="investmentTab === 'settings' ? 'text-cyan-900 font-bold' : 'text-slate-400 hover:text-slate-600 font-medium'"
-          @click="switchInvestmentTab('settings')"
-        >
-          <span class="text-lg">⚙️</span>
-          <span class="text-xs mt-0.5">管理</span>
+          <component :is="item.icon" class="w-5 h-5" :stroke-width="activeTab === item.key ? 2.25 : 1.75" />
+          <span class="text-xs mt-1">{{ item.label }}</span>
         </button>
       </div>
     </nav>
