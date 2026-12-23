@@ -23,6 +23,7 @@ vi.mock('@/db', async (importOriginal) => {
     getItemsByMerchant: vi.fn().mockResolvedValue([
       { name: '美式咖啡', unitPrice: 35, category: '餐飲' },
     ]),
+    getLastPaymentMethodByMerchant: vi.fn().mockResolvedValue(null),
     cacheMerchantItems: vi.fn(),
     getCategories: vi.fn().mockResolvedValue([
       { id: 1, name: '餐飲', type: 'expense', isDefault: true },
@@ -81,6 +82,7 @@ describe('Milestone 5: TransactionForm 模組化拆分與歷史選單單元測�
     ]);
     vi.mocked(dbModule.getPaymentMethods).mockResolvedValue([]);
     vi.mocked(dbModule.addPaymentMethod).mockResolvedValue(1);
+    vi.mocked(dbModule.getLastPaymentMethodByMerchant).mockResolvedValue(null);
   });
 
   afterEach(() => {
@@ -2206,7 +2208,6 @@ describe('Milestone 5: TransactionForm 模組化拆分與歷史選單單元測�
         expect(dialog.textContent).toContain('環保杯折抵');
         expect(dialog.textContent).toContain('折抵: $15 | 分類: 餐飲');
 
-        // 選取分類相符且未超限的折扣，應自預設「生活」切換為「餐飲」
         const ecoOption = Array.from(dialog.querySelectorAll('button')).find((b) =>
           b.textContent?.includes('環保杯折抵')
         ) as HTMLButtonElement;
@@ -2220,7 +2221,6 @@ describe('Milestone 5: TransactionForm 模組化拆分與歷史選單單元測�
         expect(discCatSelect.value).toBe('餐飲');
         expect(discAmtInput.value).toBe('15');
 
-        // 再選取分類不在本筆有效分類內且金額超過該分類小計 (100) 的歷史折扣
         selectDiscountBtn.click();
         await flushAsync();
         const dialog2 = container.querySelector('[role="dialog"]') as HTMLElement;
@@ -2237,7 +2237,99 @@ describe('Milestone 5: TransactionForm 模組化拆分與歷史選單單元測�
         cleanup();
       }
     });
+
+    it('新增支出切換店家應自動套用該店家最後一次支付方式，手動改過再換店仍切換，無紀錄或已刪除則切回預設', async () => {
+      vi.mocked(dbModule.getPaymentMethods).mockResolvedValue(['現金', '玉山卡', '全支付', 'LINE Pay']);
+      const preferredSpy = vi.spyOn(dbModule, 'getPreferredPaymentMethod').mockResolvedValue('現金');
+      vi.mocked(dbModule.getLastPaymentMethodByMerchant).mockImplementation(async (m) => {
+        if (m === '星巴克') return '玉山卡';
+        if (m === '全聯') return '全支付';
+        if (m === '舊店家') return '已停用卡片';
+        return null;
+      });
+
+      const { container, cleanup } = mountComponent(ExpenseForm);
+      await flushAsync();
+
+      try {
+        const merchantInput = container.querySelector('#merchant-input') as HTMLInputElement;
+        const paySelect = container.querySelector('#payment-method') as HTMLSelectElement;
+
+        expect(paySelect.value).toBe('現金');
+
+        merchantInput.value = '星巴克';
+        merchantInput.dispatchEvent(new Event('input'));
+        await flushAsync();
+        expect(paySelect.value).toBe('玉山卡');
+
+        paySelect.value = 'LINE Pay';
+        paySelect.dispatchEvent(new Event('change'));
+        await flushAsync();
+        expect(paySelect.value).toBe('LINE Pay');
+
+        merchantInput.value = '全聯';
+        merchantInput.dispatchEvent(new Event('input'));
+        await flushAsync();
+        expect(paySelect.value).toBe('全支付');
+
+        merchantInput.value = '新開幕店家';
+        merchantInput.dispatchEvent(new Event('input'));
+        await flushAsync();
+        expect(paySelect.value).toBe('現金');
+
+        merchantInput.value = '全聯';
+        merchantInput.dispatchEvent(new Event('input'));
+        await flushAsync();
+        expect(paySelect.value).toBe('全支付');
+
+        merchantInput.value = '舊店家';
+        merchantInput.dispatchEvent(new Event('input'));
+        await flushAsync();
+        expect(paySelect.value).toBe('現金');
+      } finally {
+        preferredSpy.mockRestore();
+        cleanup();
+      }
+    });
+
+    it('編輯既有支出時不應以該店家最後一次支付方式覆蓋原紀錄之支付方式', async () => {
+      vi.mocked(dbModule.getPaymentMethods).mockResolvedValue(['現金', '玉山卡']);
+      vi.mocked(dbModule.getLastPaymentMethodByMerchant).mockResolvedValue('玉山卡');
+
+      const existingExpense = {
+        id: 88,
+        date: '2026-11-01',
+        merchant: '星巴克',
+        paymentMethod: '現金',
+        totalAmount: 100,
+        isForeign: false,
+        items: [
+          {
+            id: 'item-1',
+            type: 'item' as const,
+            name: '美式咖啡',
+            quantity: 1,
+            unitPrice: 100,
+            subtotal: 100,
+            category: '餐飲',
+          },
+        ],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+
+      const { container, cleanup } = mountComponent(ExpenseForm, { editData: existingExpense });
+      await flushAsync();
+
+      try {
+        const paySelect = container.querySelector('#payment-method') as HTMLSelectElement;
+        expect(paySelect.value).toBe('現金');
+      } finally {
+        cleanup();
+      }
+    });
   });
 });
+
 
 
