@@ -9,8 +9,10 @@ import {
   UnifiedSettingsView,
   unifiedRepository,
   DEFAULT_DAILY_ACCOUNT_ID,
+  BASE_CURRENCY,
   type UnifiedTab,
   type UnifiedAccount,
+  type UnifiedCurrency,
   type UnifiedTransaction,
   type UnifiedHolding,
   type ReportSubTab,
@@ -19,7 +21,7 @@ import {
 import { checkAndSyncMarketBackup } from './investment/utils/marketApi';
 
 const StealthWatchlistReport = defineAsyncComponent(() =>
-  import('@/features/investment-report').then((m) => m.StealthWatchlistReport)
+  import('@/features/investment-report').then((m) => m.StealthWatchlistReport),
 );
 
 function readInitialRouteIntent(): {
@@ -60,7 +62,9 @@ const initialIntent = readInitialRouteIntent();
 const isStealthDocsOpen = ref<boolean>(initialIntent.openStealthDocs);
 const activeTab = ref<UnifiedTab>(initialIntent.tab);
 const reportSubTab = ref<ReportSubTab>(initialIntent.reportSubTab);
+const initialMarketSymbol = ref<string | undefined>(undefined);
 
+const currencies = ref<UnifiedCurrency[]>([BASE_CURRENCY]);
 const accounts = ref<UnifiedAccount[]>([
   {
     id: DEFAULT_DAILY_ACCOUNT_ID,
@@ -88,12 +92,14 @@ let refreshSeq = 0;
 
 async function refreshAll(): Promise<void> {
   const seq = ++refreshSeq;
-  const [accList, txList, holdList] = await Promise.all([
+  const [curList, accList, txList, holdList] = await Promise.all([
+    unifiedRepository.listCurrencies(),
     unifiedRepository.listAccounts(),
     unifiedRepository.listTransactions(),
     unifiedRepository.listHoldings(),
   ]);
   if (seq !== refreshSeq) return;
+  currencies.value = curList.length > 0 ? curList : [BASE_CURRENCY];
   accounts.value = accList;
   transactions.value = txList;
   holdings.value = holdList;
@@ -169,6 +175,9 @@ function switchTab(targetTab: UnifiedTab): void {
   entryPresetSymbol.value = undefined;
   entryPresetType.value = undefined;
   entryPresetCategory.value = undefined;
+  if (targetTab !== 'report') {
+    initialMarketSymbol.value = undefined;
+  }
   void refreshAll();
 }
 
@@ -199,6 +208,12 @@ function handleSellHolding(payload: { accountId: string; symbol: string }): void
   entryPresetCategory.value = '賣出證券';
   entryPresetSymbol.value = payload.symbol;
   activeTab.value = 'entry';
+}
+
+function handleOpenMarketChart(symbol: string): void {
+  initialMarketSymbol.value = symbol;
+  reportSubTab.value = 'market';
+  activeTab.value = 'report';
 }
 
 const navItems = [
@@ -233,6 +248,7 @@ const navItems = [
       <UnifiedLedgerView
         v-if="activeTab === 'list'"
         :accounts="accounts"
+        :currencies="currencies"
         :transactions="transactions"
         :selected-account-id="selectedAccountId"
         :repository="unifiedRepository"
@@ -243,6 +259,7 @@ const navItems = [
       <UnifiedEntryView
         v-else-if="activeTab === 'entry'"
         :accounts="accounts"
+        :currencies="currencies"
         :holdings="holdings"
         :selected-account-id="selectedAccountId"
         :edit-target="editingTransaction"
@@ -257,15 +274,19 @@ const navItems = [
       <UnifiedAssetsView
         v-else-if="activeTab === 'assets'"
         :accounts="accounts"
+        :currencies="currencies"
         :holdings="holdings"
         :repository="unifiedRepository"
         @changed="refreshAll"
         @sell-holding="handleSellHolding"
+        @open-market-chart="handleOpenMarketChart"
       />
       <UnifiedReportView
         v-else-if="activeTab === 'report'"
         :sub-tab="reportSubTab"
+        :initial-market-symbol="initialMarketSymbol"
         :accounts="accounts"
+        :currencies="currencies"
         :transactions="transactions"
         :holdings="holdings"
         :repository="unifiedRepository"
@@ -275,6 +296,7 @@ const navItems = [
       <UnifiedSettingsView
         v-else-if="activeTab === 'settings'"
         :accounts="accounts"
+        :currencies="currencies"
         :repository="unifiedRepository"
         :auto-open-bug-report="autoOpenBugReport"
         @changed="refreshAll"

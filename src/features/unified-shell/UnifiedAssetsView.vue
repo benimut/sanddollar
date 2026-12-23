@@ -1,21 +1,35 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
-import { Plus, MoreVertical, RefreshCw, X, ChevronDown, ChevronUp } from 'lucide-vue-next';
-import { getTodayDateString } from '@/utils/date';
-import { checkAndSyncMarketBackup } from '@/investment/utils/marketApi';
+import { ref, computed, watch } from 'vue';
 import {
-  CURRENCY_OPTIONS,
-  getCurrencyLabel,
-  getCurrencySymbol,
+  Plus,
+  MoreVertical,
+  RefreshCw,
+  X,
+  ChevronDown,
+  ChevronUp,
+  Pencil,
+  LineChart,
+  ArrowLeftRight,
+} from 'lucide-vue-next';
+import { getTodayDateString } from '@/utils/date';
+import { checkAndSyncMarketBackup, syncHeldMarketQuotes } from '@/investment/utils/marketApi';
+import { getPnlTextClass } from '@/investment/utils/pnlStyle';
+import { useInvestmentPreferences } from './settingsOwner';
+import {
+  BASE_CURRENCY_CODE,
+  getCurrencyLabelFromList,
+  getCurrencySymbolFromList,
   type FxValuationResult,
   type UnifiedAccount,
   type UnifiedAccountKind,
+  type UnifiedCurrency,
   type UnifiedHolding,
   type UnifiedRepository,
 } from './types';
 
 const props = defineProps<{
   accounts: UnifiedAccount[];
+  currencies: UnifiedCurrency[];
   holdings: UnifiedHolding[];
   repository: UnifiedRepository;
 }>();
@@ -23,19 +37,32 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'changed'): void;
   (e: 'sellHolding', payload: { accountId: string; symbol: string }): void;
+  (e: 'openMarketChart', symbol: string): void;
 }>();
+
+const { pnlScheme } = useInvestmentPreferences();
 
 const valuation = ref<FxValuationResult>({ ok: true, totalTwd: 0 });
 const isSyncing = ref(false);
+const syncNotice = ref('');
 const expandedHoldingIds = ref<Record<string, boolean>>({});
+const assetFilter = ref<'all' | 'tw' | 'us' | 'other'>('all');
+const sortOption = ref<'value_desc' | 'pnl_desc' | 'rate_desc' | 'symbol_asc'>('value_desc');
 
 const showNewAccount = ref(false);
 const newAccName = ref('');
 const newAccKind = ref<UnifiedAccountKind>('daily');
-const newAccCurrency = ref('JPY');
+const newAccCurrency = ref(BASE_CURRENCY_CODE);
 const newAccBalance = ref('0');
 const newAccDate = ref(getTodayDateString());
+const newAccNote = ref('');
 const newAccError = ref('');
+
+const editingAccount = ref<UnifiedAccount | null>(null);
+const editAccName = ref('');
+const editAccBalance = ref('0');
+const editAccDate = ref('');
+const editAccNote = ref('');
 
 const menuHolding = ref<UnifiedHolding | null>(null);
 const splitHolding = ref<UnifiedHolding | null>(null);
@@ -48,7 +75,43 @@ const splitError = ref('');
 
 const priceHolding = ref<UnifiedHolding | null>(null);
 const manualPriceInput = ref('');
+const manualPriceDate = ref(getTodayDateString());
 const priceError = ref('');
+
+const showManualFx = ref(false);
+const fxBaseCurrency = ref('');
+const fxRateInput = ref('');
+const fxDateInput = ref(getTodayDateString());
+const fxError = ref('');
+
+const foreignCurrencies = computed(() =>
+  props.currencies.filter((c) => c.code !== BASE_CURRENCY_CODE),
+);
+
+const holdingsValuation = ref<
+  { ok: true; totalCostTwd: number; totalUnrealizedPnlTwd: number } | { ok: false; error: string }
+>({ ok: true, totalCostTwd: 0, totalUnrealizedPnlTwd: 0 });
+
+const totalUnrealizedRate = computed(() =>
+  holdingsValuation.value.ok && holdingsValuation.value.totalCostTwd > 0
+    ? (holdingsValuation.value.totalUnrealizedPnlTwd / holdingsValuation.value.totalCostTwd) * 100
+    : null,
+);
+
+const filteredHoldings = computed(() => {
+  const list = props.holdings.filter((h) => {
+    if (assetFilter.value === 'all') return true;
+    if (assetFilter.value === 'tw') return h.currency === 'TWD';
+    if (assetFilter.value === 'us') return h.currency === 'USD';
+    return h.currency !== 'TWD' && h.currency !== 'USD';
+  });
+  return [...list].sort((a, b) => {
+    if (sortOption.value === 'pnl_desc') return (b.unrealizedPnl ?? 0) - (a.unrealizedPnl ?? 0);
+    if (sortOption.value === 'rate_desc') return (b.unrealizedPnlRate ?? 0) - (a.unrealizedPnlRate ?? 0);
+    if (sortOption.value === 'symbol_asc') return a.symbol.localeCompare(b.symbol);
+    return (b.marketValue ?? 0) - (a.marketValue ?? 0);
+  });
+});
 
 watch(
   () => props.accounts,
@@ -56,6 +119,28 @@ watch(
     valuation.value = await props.repository.getTotalAssetsTwd(list);
   },
   { immediate: true, deep: true },
+);
+
+watch(
+  () => props.holdings,
+  async (list) => {
+    holdingsValuation.value = await props.repository.getHoldingsValuationTwd(list);
+  },
+  { immediate: true, deep: true },
+);
+
+watch(
+  () => props.currencies,
+  (list) => {
+    if (!list.some((c) => c.code === newAccCurrency.value)) {
+      newAccCurrency.value = list[0]?.code ?? BASE_CURRENCY_CODE;
+    }
+    const firstForeign = list.find((c) => c.code !== BASE_CURRENCY_CODE);
+    if (firstForeign && !fxBaseCurrency.value) {
+      fxBaseCurrency.value = firstForeign.code;
+    }
+  },
+  { immediate: true },
 );
 
 function formatNum(val: number): string {
@@ -68,11 +153,28 @@ function toggleLots(id: string): void {
 
 async function handleSyncQuotes(): Promise<void> {
   isSyncing.value = true;
+  syncNotice.value = '';
   try {
     await checkAndSyncMarketBackup();
+    const symbols = Array.from(new Set(props.holdings.map((h) => h.symbol)));
+    const currencies = Array.from(new Set(props.accounts.map((a) => a.currency))).filter(
+      (c) => c !== BASE_CURRENCY_CODE,
+    );
+    if (symbols.length > 0 || currencies.length > 0) {
+      await syncHeldMarketQuotes({
+        assets: props.holdings.map((h) => ({
+          symbol: h.symbol,
+          assetName: h.assetName,
+          assetType: (h.assetType as 'tw_stock' | 'tw_etf' | 'us_stock' | 'us_etf' | 'other') ?? 'tw_stock',
+          currency: h.currency,
+        })),
+        currencies,
+      }).catch(() => undefined);
+    }
+    syncNotice.value = '報價已同步';
     emit('changed');
   } catch {
-    // 離線或未授權時安全忽略
+    syncNotice.value = '同步失敗';
   } finally {
     isSyncing.value = false;
   }
@@ -90,10 +192,49 @@ async function handleCreateAccount(): Promise<void> {
     currency: newAccCurrency.value,
     initialBalance: Number(newAccBalance.value) || 0,
     initialDate: newAccDate.value || getTodayDateString(),
+    note: newAccNote.value.trim() || undefined,
   });
   newAccName.value = '';
   newAccBalance.value = '0';
+  newAccNote.value = '';
   showNewAccount.value = false;
+  emit('changed');
+}
+
+function openEditAccount(acc: UnifiedAccount): void {
+  editingAccount.value = acc;
+  editAccName.value = acc.name;
+  editAccBalance.value = String(acc.initialBalance);
+  editAccDate.value = acc.initialDate;
+  editAccNote.value = acc.note ?? '';
+  editAccError.value = '';
+}
+
+const editAccError = ref('');
+
+async function handleSaveEditAccount(): Promise<void> {
+  if (!editingAccount.value || !editAccName.value.trim()) return;
+  editAccError.value = '';
+  await props.repository.updateAccount({
+    id: editingAccount.value.id,
+    name: editAccName.value.trim(),
+    initialBalance: Number(editAccBalance.value) || 0,
+    initialDate: editAccDate.value || editingAccount.value.initialDate,
+    note: editAccNote.value.trim() || undefined,
+  });
+  editingAccount.value = null;
+  emit('changed');
+}
+
+async function handleDeleteEditingAccount(): Promise<void> {
+  if (!editingAccount.value) return;
+  editAccError.value = '';
+  const res = await props.repository.deleteAccount(editingAccount.value.id);
+  if (!res.ok) {
+    editAccError.value = res.error ?? '無法刪除帳戶';
+    return;
+  }
+  editingAccount.value = null;
   emit('changed');
 }
 
@@ -112,6 +253,7 @@ function openManualPrice(holding: UnifiedHolding): void {
   menuHolding.value = null;
   priceHolding.value = holding;
   manualPriceInput.value = holding.currentPrice !== undefined ? String(holding.currentPrice) : '';
+  manualPriceDate.value = holding.priceDate || getTodayDateString();
   priceError.value = '';
 }
 
@@ -122,8 +264,26 @@ async function confirmManualPrice(): Promise<void> {
     priceError.value = '請輸入有效市價';
     return;
   }
-  await props.repository.updateManualPrice(priceHolding.value.symbol, val);
+  await props.repository.updateManualPrice(
+    priceHolding.value.symbol,
+    val,
+    manualPriceDate.value || getTodayDateString(),
+    priceHolding.value.currency,
+  );
   priceHolding.value = null;
+  emit('changed');
+}
+
+async function confirmManualFx(): Promise<void> {
+  fxError.value = '';
+  const rate = Number(fxRateInput.value);
+  if (!fxBaseCurrency.value || !Number.isFinite(rate) || rate <= 0) {
+    fxError.value = '請輸入有效匯率';
+    return;
+  }
+  await props.repository.updateManualFx(fxBaseCurrency.value, rate, fxDateInput.value || getTodayDateString());
+  showManualFx.value = false;
+  fxRateInput.value = '';
   emit('changed');
 }
 
@@ -151,33 +311,66 @@ async function confirmSplit(): Promise<void> {
 
 <template>
   <div class="space-y-5">
-    <div class="pb-4 border-b border-sand-border flex items-start justify-between gap-3">
-      <div>
-        <div class="text-xs text-sand-muted">約當台幣總資產</div>
-        <div
-          v-if="valuation.ok"
-          data-testid="total-assets-twd"
-          class="text-2xl font-bold tabular-nums text-sand-ink mt-1"
-        >
-          ${{ formatNum(valuation.totalTwd) }}
+    <div class="pb-4 border-b border-sand-border space-y-2">
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <div class="text-xs text-sand-muted">約當台幣總資產</div>
+          <div
+            v-if="valuation.ok"
+            data-testid="total-assets-twd"
+            class="text-2xl font-bold tabular-nums text-sand-ink mt-1"
+          >
+            ${{ formatNum(valuation.totalTwd) }}
+          </div>
+          <div
+            v-else
+            data-testid="total-assets-error"
+            class="mt-1 text-xs font-semibold text-gold-text bg-gold-soft px-2.5 py-1 rounded-md inline-block"
+          >
+            {{ valuation.error }}
+          </div>
         </div>
-        <div
-          v-else
-          data-testid="total-assets-error"
-          class="mt-1 text-xs font-semibold text-gold-text bg-gold-soft px-2.5 py-1 rounded-md inline-block"
-        >
-          {{ valuation.error }}
+        <div class="flex items-center gap-1.5">
+          <button
+            v-if="foreignCurrencies.length > 0"
+            type="button"
+            aria-label="更新匯率"
+            data-testid="btn-open-manual-fx"
+            class="p-2 rounded-lg border border-sand-border bg-white text-sand-muted hover:text-primary-600"
+            @click="showManualFx = true"
+          >
+            <ArrowLeftRight class="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            aria-label="同步報價"
+            class="p-2 rounded-lg border border-sand-border bg-white text-primary-600"
+            :disabled="isSyncing"
+            @click="handleSyncQuotes"
+          >
+            <RefreshCw class="w-4 h-4" :class="isSyncing ? 'animate-spin' : ''" />
+          </button>
         </div>
       </div>
-      <button
-        type="button"
-        aria-label="同步報價"
-        class="p-2 rounded-lg border border-sand-border bg-white text-primary-600"
-        :disabled="isSyncing"
-        @click="handleSyncQuotes"
-      >
-        <RefreshCw class="w-4 h-4" :class="isSyncing ? 'animate-spin' : ''" />
-      </button>
+
+      <div v-if="holdings.length > 0" class="flex items-center gap-4 text-xs tabular-nums">
+        <div v-if="holdingsValuation.ok">
+          <span class="text-sand-muted">未實現</span>
+          <span
+            class="ml-1 font-bold"
+            :class="getPnlTextClass(holdingsValuation.totalUnrealizedPnlTwd, pnlScheme)"
+          >
+            {{ holdingsValuation.totalUnrealizedPnlTwd >= 0 ? '+' : '' }}{{ formatNum(holdingsValuation.totalUnrealizedPnlTwd) }}
+            <template v-if="totalUnrealizedRate !== null">
+              ({{ totalUnrealizedRate >= 0 ? '+' : '' }}{{ totalUnrealizedRate.toFixed(1) }}%)
+            </template>
+          </span>
+        </div>
+        <div v-else data-testid="unrealized-fx-error" class="text-gold-text font-semibold">
+          未實現：{{ holdingsValuation.error }}
+        </div>
+        <span v-if="syncNotice" class="text-primary-600 font-semibold">{{ syncNotice }}</span>
+      </div>
     </div>
 
     <section class="space-y-2.5">
@@ -201,29 +394,64 @@ async function confirmSplit(): Promise<void> {
         >
           <div class="flex items-center justify-between gap-1">
             <span class="text-xs font-bold text-sand-ink truncate">{{ acc.name }}</span>
-            <span class="text-xs text-sand-muted shrink-0">{{ getCurrencyLabel(acc.currency) }}</span>
+            <button
+              v-if="!acc.isDefault"
+              type="button"
+              aria-label="編輯帳戶"
+              data-testid="btn-edit-account"
+              class="p-0.5 text-sand-muted hover:text-primary-600 shrink-0"
+              @click="openEditAccount(acc)"
+            >
+              <Pencil class="w-3 h-3" />
+            </button>
           </div>
           <div class="text-sm font-bold tabular-nums text-primary-600">
-            {{ getCurrencySymbol(acc.currency)
+            {{ getCurrencySymbolFromList(acc.currency, currencies)
             }}{{ formatNum(acc.balance + (acc.marketValue ?? 0)) }}
           </div>
           <div v-if="acc.kind === 'investment'" class="text-xs text-sand-muted tabular-nums">
-            現金 {{ getCurrencySymbol(acc.currency) }}{{ formatNum(acc.balance) }}・市值 {{ getCurrencySymbol(acc.currency) }}{{ formatNum(acc.marketValue ?? 0) }}
+            現金 {{ getCurrencySymbolFromList(acc.currency, currencies) }}{{ formatNum(acc.balance) }}・市值 {{ getCurrencySymbolFromList(acc.currency, currencies) }}{{ formatNum(acc.marketValue ?? 0) }}
           </div>
-          <div v-else class="text-xs text-sand-muted">日常</div>
+          <div v-else class="text-xs text-sand-muted">
+            日常・{{ getCurrencyLabelFromList(acc.currency, currencies) }}
+          </div>
         </div>
       </div>
     </section>
 
     <section class="space-y-2.5">
-      <h2 class="text-xs font-bold text-sand-muted">投資持倉</h2>
+      <div class="flex items-center justify-between gap-2">
+        <h2 class="text-xs font-bold text-sand-muted">投資持倉</h2>
+        <div v-if="holdings.length > 0" class="flex items-center gap-1.5">
+          <select
+            v-model="assetFilter"
+            aria-label="持倉篩選"
+            class="rounded-md bg-white border border-sand-border px-2 py-0.5 text-xs font-semibold"
+          >
+            <option value="all">全部</option>
+            <option value="tw">台股</option>
+            <option value="us">美股</option>
+            <option value="other">其他</option>
+          </select>
+          <select
+            v-model="sortOption"
+            aria-label="持倉排序"
+            class="rounded-md bg-white border border-sand-border px-2 py-0.5 text-xs font-semibold"
+          >
+            <option value="value_desc">市值</option>
+            <option value="pnl_desc">損益</option>
+            <option value="rate_desc">報酬率</option>
+            <option value="symbol_asc">代號</option>
+          </select>
+        </div>
+      </div>
 
-      <div v-if="holdings.length === 0" class="py-8 text-center text-xs text-sand-muted border-y border-sand-border">
+      <div v-if="filteredHoldings.length === 0" class="py-8 text-center text-xs text-sand-muted border-y border-sand-border">
         尚無持倉
       </div>
 
       <div v-else class="divide-y divide-sand-border border-y border-sand-border">
-        <div v-for="h in holdings" :key="h.id" class="py-3 space-y-2">
+        <div v-for="h in filteredHoldings" :key="h.id" class="py-3 space-y-2">
           <div class="flex items-center justify-between gap-2">
             <button
               type="button"
@@ -239,24 +467,35 @@ async function confirmSplit(): Promise<void> {
                 <ChevronUp v-if="expandedHoldingIds[h.id]" class="w-3.5 h-3.5 text-sand-muted" />
                 <ChevronDown v-else class="w-3.5 h-3.5 text-sand-muted" />
               </div>
-              <div class="text-xs text-sand-muted mt-0.5">
-                {{ h.accountName }}・{{ formatNum(h.quantity) }}股
+              <div class="text-xs text-sand-muted mt-0.5 tabular-nums">
+                {{ h.accountName }}・{{ formatNum(h.quantity) }}股・均價 {{ formatNum(h.avgCost) }}
               </div>
             </button>
 
-            <div class="flex items-center gap-2 shrink-0">
+            <div class="flex items-center gap-1.5 shrink-0">
               <div class="text-right">
                 <div class="text-sm font-bold tabular-nums text-sand-ink">
-                  {{ getCurrencySymbol(h.currency) }}{{ formatNum(h.marketValue ?? 0) }}
+                  {{ getCurrencySymbolFromList(h.currency, currencies) }}{{ formatNum(h.marketValue ?? 0) }}
                 </div>
                 <div
                   v-if="h.unrealizedPnl !== undefined"
                   class="text-xs font-semibold tabular-nums"
-                  :class="h.unrealizedPnl >= 0 ? 'text-emerald-700' : 'text-rose-600'"
+                  :class="getPnlTextClass(h.unrealizedPnl, pnlScheme)"
                 >
                   {{ h.unrealizedPnl >= 0 ? '+' : '' }}{{ formatNum(h.unrealizedPnl) }}
+                  <template v-if="h.unrealizedPnlRate !== undefined">
+                    ({{ h.unrealizedPnlRate >= 0 ? '+' : '' }}{{ (h.unrealizedPnlRate * 100).toFixed(1) }}%)
+                  </template>
                 </div>
               </div>
+              <button
+                type="button"
+                aria-label="標的走勢"
+                class="p-1.5 rounded-lg text-sand-muted hover:text-primary-600"
+                @click="emit('openMarketChart', h.symbol)"
+              >
+                <LineChart class="w-4 h-4" />
+              </button>
               <button
                 type="button"
                 aria-label="標的動作"
@@ -322,7 +561,7 @@ async function confirmSplit(): Promise<void> {
               v-model="newAccCurrency"
               class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
             >
-              <option v-for="c in CURRENCY_OPTIONS" :key="c.code" :value="c.code">{{ c.label }}</option>
+              <option v-for="c in currencies" :key="c.code" :value="c.code">{{ c.label }}</option>
             </select>
           </div>
         </div>
@@ -359,6 +598,16 @@ async function confirmSplit(): Promise<void> {
           </div>
         </div>
 
+        <div>
+          <label for="new-acc-note" class="block text-xs font-semibold text-sand-muted mb-1">備註</label>
+          <input
+            id="new-acc-note"
+            v-model="newAccNote"
+            type="text"
+            class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs"
+          />
+        </div>
+
         <p v-if="newAccError" class="text-xs text-rose-600 font-semibold">{{ newAccError }}</p>
 
         <button
@@ -368,6 +617,137 @@ async function confirmSplit(): Promise<void> {
           @click="handleCreateAccount"
         >
           建立帳戶
+        </button>
+      </div>
+    </div>
+
+    <div
+      v-if="editingAccount"
+      class="fixed inset-0 bg-black/40 z-50 flex items-end justify-center"
+      @click.self="editingAccount = null"
+    >
+      <div class="w-full max-w-md bg-white rounded-t-2xl p-4 space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-bold">編輯帳戶</h2>
+          <button type="button" aria-label="關閉" class="p-1 text-sand-muted" @click="editingAccount = null">
+            <X class="w-4 h-4" />
+          </button>
+        </div>
+        <div>
+          <label for="edit-acc-name" class="block text-xs font-semibold text-sand-muted mb-1">帳戶名稱</label>
+          <input
+            id="edit-acc-name"
+            v-model="editAccName"
+            type="text"
+            class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
+          />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label for="edit-acc-balance" class="block text-xs font-semibold text-sand-muted mb-1">起始餘額</label>
+            <input
+              id="edit-acc-balance"
+              v-model="editAccBalance"
+              type="number"
+              class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-bold tabular-nums"
+            />
+          </div>
+          <div>
+            <label for="edit-acc-date" class="block text-xs font-semibold text-sand-muted mb-1">起始日期</label>
+            <input
+              id="edit-acc-date"
+              v-model="editAccDate"
+              type="date"
+              class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
+            />
+          </div>
+        </div>
+        <div>
+          <label for="edit-acc-note" class="block text-xs font-semibold text-sand-muted mb-1">備註</label>
+          <input
+            id="edit-acc-note"
+            v-model="editAccNote"
+            type="text"
+            class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs"
+          />
+        </div>
+        <div v-if="editAccError" class="rounded-lg bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+          {{ editAccError }}
+        </div>
+        <div class="flex gap-2">
+          <button
+            v-if="editingAccount.canDelete"
+            type="button"
+            data-testid="btn-delete-edit-account"
+            class="px-4 py-2.5 rounded-lg border border-rose-200 text-rose-600 text-sm font-bold"
+            @click="handleDeleteEditingAccount"
+          >
+            刪除
+          </button>
+          <button
+            type="button"
+            data-testid="btn-save-edit-account"
+            class="flex-1 py-2.5 rounded-lg bg-primary-600 text-white text-sm font-bold"
+            @click="handleSaveEditAccount"
+          >
+            儲存帳戶
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div
+      v-if="showManualFx"
+      class="fixed inset-0 bg-black/40 z-50 flex items-end justify-center"
+      @click.self="showManualFx = false"
+    >
+      <div class="w-full max-w-md bg-white rounded-t-2xl p-4 space-y-3">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-bold">更新匯率</h2>
+          <button type="button" aria-label="關閉" class="p-1 text-sand-muted" @click="showManualFx = false">
+            <X class="w-4 h-4" />
+          </button>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label for="fx-cur" class="block text-xs font-semibold text-sand-muted mb-1">外幣</label>
+            <select
+              id="fx-cur"
+              v-model="fxBaseCurrency"
+              class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
+            >
+              <option v-for="c in foreignCurrencies" :key="c.code" :value="c.code">{{ c.label }}</option>
+            </select>
+          </div>
+          <div>
+            <label for="fx-date" class="block text-xs font-semibold text-sand-muted mb-1">日期</label>
+            <input
+              id="fx-date"
+              v-model="fxDateInput"
+              type="date"
+              class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
+            />
+          </div>
+        </div>
+        <div>
+          <label for="fx-rate" class="block text-xs font-semibold text-sand-muted mb-1">對台幣匯率</label>
+          <input
+            id="fx-rate"
+            v-model="fxRateInput"
+            type="number"
+            step="0.0001"
+            inputmode="decimal"
+            class="w-full rounded-lg bg-sand-bg border border-sand-border px-3 py-2 text-sm font-bold tabular-nums"
+          />
+        </div>
+        <p v-if="fxError" class="text-xs text-rose-600 font-semibold">{{ fxError }}</p>
+        <button
+          type="button"
+          data-testid="btn-confirm-manual-fx"
+          class="w-full py-2.5 rounded-lg bg-primary-600 text-white text-sm font-bold"
+          @click="confirmManualFx"
+        >
+          儲存匯率
         </button>
       </div>
     </div>
@@ -426,15 +806,26 @@ async function confirmSplit(): Promise<void> {
           </button>
         </div>
         <div class="text-xs font-bold text-sand-ink">{{ priceHolding.symbol }}</div>
-        <div>
-          <label for="manual-price-val" class="block text-xs font-semibold text-sand-muted mb-1">最新市價</label>
-          <input
-            id="manual-price-val"
-            v-model="manualPriceInput"
-            type="number"
-            inputmode="decimal"
-            class="w-full rounded-lg bg-sand-bg border border-sand-border px-3 py-2 text-sm font-bold tabular-nums"
-          />
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label for="manual-price-val" class="block text-xs font-semibold text-sand-muted mb-1">最新市價</label>
+            <input
+              id="manual-price-val"
+              v-model="manualPriceInput"
+              type="number"
+              inputmode="decimal"
+              class="w-full rounded-lg bg-sand-bg border border-sand-border px-3 py-2 text-sm font-bold tabular-nums"
+            />
+          </div>
+          <div>
+            <label for="manual-price-date" class="block text-xs font-semibold text-sand-muted mb-1">報價日期</label>
+            <input
+              id="manual-price-date"
+              v-model="manualPriceDate"
+              type="date"
+              class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
+            />
+          </div>
         </div>
         <p v-if="priceError" class="text-xs text-rose-600 font-semibold">{{ priceError }}</p>
         <button

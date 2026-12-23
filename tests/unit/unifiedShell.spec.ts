@@ -25,6 +25,7 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
     removeLocalStorage('sanddollar_v2_transactions');
     removeLocalStorage('sanddollar_v2_splits');
     removeLocalStorage('sanddollar_v2_manual_prices');
+    removeLocalStorage('sanddollar_v2_currencies');
     await clearAllDatabaseData();
     await clearAllInvestmentData();
   });
@@ -52,13 +53,45 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
   function clickNavTab(container: HTMLElement, label: string): void {
     const nav = container.querySelector('nav')!;
     const tab = Array.from(nav.querySelectorAll('button[role="tab"]')).find((b) =>
-      b.textContent?.includes(label)
+      b.textContent?.includes(label),
     ) as HTMLButtonElement;
     expect(tab, `找不到底部頁籤「${label}」`).toBeDefined();
     tab.click();
   }
 
-  it('記帳頁固定為「支出 / 收入 / 轉帳」3 分頁，無獨立回饋頁籤與雙模式切換', async () => {
+  async function addCurrencyViaSettings(
+    container: HTMLElement,
+    code: string,
+    label: string,
+    symbol: string,
+  ): Promise<void> {
+    if (!container.querySelector('input[aria-label="幣別代號"]')) {
+      clickNavTab(container, '設定');
+      await waitFor(() => Boolean(container.querySelector('[aria-label="設定選單"]')));
+      const curBtn = Array.from(container.querySelectorAll('[aria-label="設定選單"] button')).find(
+        (b) => b.textContent?.includes('幣別管理'),
+      ) as HTMLButtonElement;
+      curBtn.click();
+      await waitFor(() => Boolean(container.querySelector('input[aria-label="幣別代號"]')));
+    }
+
+    const codeInput = container.querySelector('input[aria-label="幣別代號"]') as HTMLInputElement;
+    codeInput.value = code;
+    codeInput.dispatchEvent(new Event('input'));
+
+    const labelInput = container.querySelector('input[aria-label="幣別名稱"]') as HTMLInputElement;
+    labelInput.value = label;
+    labelInput.dispatchEvent(new Event('input'));
+
+    const symInput = container.querySelector('input[aria-label="幣別符號"]') as HTMLInputElement;
+    symInput.value = symbol;
+    symInput.dispatchEvent(new Event('input'));
+
+    (container.querySelector('button[aria-label="儲存幣別"]') as HTMLButtonElement).click();
+    await waitFor(() => Boolean(container.textContent?.includes(label)));
+  }
+
+  it('記帳頁固定為「支出 / 收入 / 轉帳」3 分頁，無雙模式切換，且初始無寫死分類與外幣', async () => {
     const { container } = mountApp();
     await waitFor(() => Boolean(container.querySelector('#tab-expense')));
 
@@ -67,23 +100,43 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
     expect(header.querySelectorAll('button').length).toBe(0);
 
     const entryTabs = Array.from(
-      container.querySelectorAll('[aria-label="記帳類型"] button[role="tab"]')
+      container.querySelectorAll('[aria-label="記帳類型"] button[role="tab"]'),
     ).map((b) => (b.textContent || '').trim());
     expect(entryTabs).toEqual(['支出', '收入', '轉帳']);
     expect(container.querySelector('#tab-reward')).toBeNull();
+
+    // 驗證預設無寫死支付方式（直接呈現行內新增）
+    expect(container.querySelector('[data-testid="btn-confirm-inline-payment"]')).not.toBeNull();
+
+    // 驗證幣別預設僅有台幣
+    clickNavTab(container, '設定');
+    await waitFor(() => Boolean(container.querySelector('[aria-label="設定選單"]')));
+    const curBtn = Array.from(container.querySelectorAll('[aria-label="設定選單"] button')).find(
+      (b) => b.textContent?.includes('幣別管理'),
+    ) as HTMLButtonElement;
+    curBtn.click();
+    await waitFor(() => Boolean(container.querySelector('input[aria-label="幣別代號"]')));
+    expect(container.textContent).toContain('台幣');
+    expect(container.textContent).not.toContain('日圓');
+    expect(container.textContent).not.toContain('美金');
   });
 
-  it('海外刷卡二階段：留空台幣請款存為待補且暫不計入流出，補填台幣後立即計入', async () => {
+  it('海外刷卡二階段：設定新增日圓後，留空台幣請款存為待補且暫不計入流出，補填台幣後立即計入', async () => {
     const { container } = mountApp();
+    await waitFor(() => Boolean(container.querySelector('nav')));
+
+    await addCurrencyViaSettings(container, 'JPY', '日圓', '¥');
+
+    clickNavTab(container, '記帳');
     await waitFor(() => Boolean(container.querySelector('#toggle-foreign-card')));
 
     const merchantInput = container.querySelector('#entry-merchant') as HTMLInputElement;
     merchantInput.value = '東京藥妝';
     merchantInput.dispatchEvent(new Event('input'));
 
-    const amountInput = container.querySelector('input[placeholder="金額"]') as HTMLInputElement;
-    amountInput.value = '6800';
-    amountInput.dispatchEvent(new Event('input'));
+    const priceInput = container.querySelector('input[placeholder="單價"]') as HTMLInputElement;
+    priceInput.value = '6800';
+    priceInput.dispatchEvent(new Event('input'));
 
     const toggle = container.querySelector('#toggle-foreign-card') as HTMLInputElement;
     toggle.click();
@@ -93,10 +146,16 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
     saveBtn.click();
     await waitFor(() => Boolean(container.querySelector('[data-testid="badge-pending-count"]')));
 
-    expect(container.querySelector('[data-testid="badge-pending-count"]')?.textContent).toContain('1 筆待補');
-    expect(container.querySelector('[data-testid="summary-expense"]')?.textContent?.trim()).toBe('$0');
+    expect(container.querySelector('[data-testid="badge-pending-count"]')?.textContent).toContain(
+      '1 筆待補',
+    );
+    expect(container.querySelector('[data-testid="summary-expense"]')?.textContent?.trim()).toBe(
+      '$0',
+    );
 
-    const openSettleBtn = container.querySelector('[data-testid="btn-open-settle"]') as HTMLButtonElement;
+    const openSettleBtn = container.querySelector(
+      '[data-testid="btn-open-settle"]',
+    ) as HTMLButtonElement;
     openSettleBtn.click();
     await waitFor(() => Boolean(container.querySelector('#settle-twd')));
 
@@ -108,16 +167,22 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
     feeInput.value = '20';
     feeInput.dispatchEvent(new Event('input'));
 
-    const confirmBtn = container.querySelector('[data-testid="btn-confirm-settle"]') as HTMLButtonElement;
+    const confirmBtn = container.querySelector(
+      '[data-testid="btn-confirm-settle"]',
+    ) as HTMLButtonElement;
     confirmBtn.click();
     await waitFor(() => container.querySelector('[data-testid="badge-pending-count"]') === null);
 
-    expect(container.querySelector('[data-testid="summary-expense"]')?.textContent?.trim()).toBe('$1,440');
+    expect(container.querySelector('[data-testid="summary-expense"]')?.textContent?.trim()).toBe(
+      '$1,440',
+    );
   });
 
-  it('資產頁可建立多幣別日常帳戶（無轉帳按鈕），缺乏外幣匯率時總資產顯示無法計算，且記帳轉帳支援跨幣別換匯與雙向外部資金', async () => {
+  it('資產頁可建立與編輯多幣別日常帳戶（無轉帳按鈕），缺乏外幣匯率時總資產顯示無法計算，手動輸入匯率後立即算出', async () => {
     const { container } = mountApp();
     await waitFor(() => Boolean(container.querySelector('nav')));
+
+    await addCurrencyViaSettings(container, 'JPY', '日圓', '¥');
 
     clickNavTab(container, '資產');
     await waitFor(() => Boolean(container.querySelector('[data-testid="btn-add-account"]')));
@@ -126,6 +191,10 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
 
     (container.querySelector('[data-testid="btn-add-account"]') as HTMLButtonElement).click();
     await waitFor(() => Boolean(container.querySelector('#new-acc-name')));
+
+    const curSel = container.querySelector('#new-acc-currency') as HTMLSelectElement;
+    curSel.value = 'JPY';
+    curSel.dispatchEvent(new Event('change'));
 
     const nameInput = container.querySelector('#new-acc-name') as HTMLInputElement;
     nameInput.value = '日幣日常';
@@ -138,8 +207,23 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
     (container.querySelector('[data-testid="btn-confirm-add-account"]') as HTMLButtonElement).click();
     await waitFor(() => Boolean(container.textContent?.includes('日幣日常')));
 
-    expect(container.querySelector('[data-testid="total-assets-error"]')?.textContent).toContain('無法計算');
+    expect(container.querySelector('[data-testid="total-assets-error"]')?.textContent).toContain(
+      '無法計算',
+    );
 
+    // 測試手動輸入匯率
+    (container.querySelector('[data-testid="btn-open-manual-fx"]') as HTMLButtonElement).click();
+    await waitFor(() => Boolean(container.querySelector('#fx-rate')));
+    const fxRateInput = container.querySelector('#fx-rate') as HTMLInputElement;
+    fxRateInput.value = '0.21';
+    fxRateInput.dispatchEvent(new Event('input'));
+    (container.querySelector('[data-testid="btn-confirm-manual-fx"]') as HTMLButtonElement).click();
+    await waitFor(() => Boolean(container.querySelector('[data-testid="total-assets-twd"]')));
+    expect(container.querySelector('[data-testid="total-assets-twd"]')?.textContent).toContain(
+      '10,500',
+    );
+
+    // 測試記帳轉帳支援跨幣別換匯與雙向外部資金
     clickNavTab(container, '記帳');
     await waitFor(() => Boolean(container.querySelector('#tab-transfer')));
     (container.querySelector('#tab-transfer') as HTMLButtonElement).click();
@@ -147,7 +231,9 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
 
     const fromSelect = container.querySelector('#transfer-from') as HTMLSelectElement;
     const toSelect = container.querySelector('#transfer-to') as HTMLSelectElement;
-    expect(Array.from(fromSelect.options).some((o) => o.textContent?.includes('外部資金'))).toBe(true);
+    expect(Array.from(fromSelect.options).some((o) => o.textContent?.includes('外部資金'))).toBe(
+      true,
+    );
     expect(Array.from(toSelect.options).some((o) => o.textContent?.includes('外部資金'))).toBe(true);
 
     const jpyOption = Array.from(toSelect.options).find((o) => o.textContent?.includes('日幣日常'))!;
@@ -158,7 +244,7 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
     expect(container.querySelector('[data-testid="transfer-fx-rate"]')).not.toBeNull();
   });
 
-  it('投資買入產生持倉後，可於資產頁標的動作選單執行股票分割', async () => {
+  it('投資買入產生持倉後，可於資產頁標的動作選單手動改價與執行股票分割', async () => {
     const { container } = mountApp();
     await waitFor(() => Boolean(container.querySelector('nav')));
 
@@ -208,7 +294,9 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
 
     (container.querySelector('[data-testid="btn-toggle-lots"]') as HTMLButtonElement).click();
     await waitFor(() => Boolean(container.querySelector('[data-testid="holding-lots-list"]')));
-    expect(container.querySelector('[data-testid="holding-lots-list"]')?.textContent).toContain('100股');
+    expect(container.querySelector('[data-testid="holding-lots-list"]')?.textContent).toContain(
+      '100股',
+    );
 
     (container.querySelector('[data-testid="btn-holding-menu"]') as HTMLButtonElement).click();
     await waitFor(() => Boolean(container.querySelector('[data-testid="btn-open-manual-price"]')));
@@ -230,45 +318,68 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
     expect(container.textContent).toContain('元大證券・200股');
   });
 
-  it('報表頁讀寫統一交易資料並提供 3 分頁，設定頁為單一 6 組分組選單', async () => {
+  it('報表頁讀寫統一交易資料並提供 3 分頁，明細點擊可開詳情與折扣計算，設定頁為單一 7 組選單', async () => {
     const { container } = mountApp();
     await waitFor(() => Boolean(container.querySelector('#entry-merchant')));
 
     const merchantInput = container.querySelector('#entry-merchant') as HTMLInputElement;
     merchantInput.value = '咖啡店';
     merchantInput.dispatchEvent(new Event('input'));
-    const amountInput = container.querySelector('input[placeholder="金額"]') as HTMLInputElement;
-    amountInput.value = '150';
-    amountInput.dispatchEvent(new Event('input'));
+    const priceInput = container.querySelector('input[placeholder="單價"]') as HTMLInputElement;
+    priceInput.value = '180';
+    priceInput.dispatchEvent(new Event('input'));
+
+    // 新增折扣列扣減 $30，淨額應為 $150
+    (container.querySelector('[data-testid="btn-add-discount-line"]') as HTMLButtonElement).click();
+    await nextTick();
+    const priceInputs = container.querySelectorAll('input[placeholder="單價"]');
+    const discountPriceInput = priceInputs[1] as HTMLInputElement;
+    discountPriceInput.value = '30';
+    discountPriceInput.dispatchEvent(new Event('input'));
+
     (container.querySelector('[data-testid="btn-save-entry"]') as HTMLButtonElement).click();
     await waitFor(() => Boolean(container.querySelector('[data-testid="summary-expense"]')));
+    expect(container.querySelector('[data-testid="summary-expense"]')?.textContent?.trim()).toBe(
+      '$150',
+    );
+
+    // 點擊明細列開啟詳情抽屜
+    (container.querySelector('[data-testid="btn-open-detail"]') as HTMLButtonElement).click();
+    await waitFor(() => Boolean(container.querySelector('[aria-label="明細詳情"]')));
+    expect(container.querySelector('[aria-label="明細詳情"]')?.textContent).toContain('咖啡店');
 
     clickNavTab(container, '報表');
     await waitFor(() => Boolean(container.querySelector('[aria-label="報表切換"]')));
     const reportBtns = Array.from(
-      container.querySelectorAll('[aria-label="報表切換"] button')
+      container.querySelectorAll('[aria-label="報表切換"] button'),
     ).map((b) => (b.textContent || '').trim());
     expect(reportBtns).toEqual(['收支', '投資', '行情']);
     expect(container.querySelector('[aria-label="文件檢視"]')).not.toBeNull();
     await waitFor(
-      () => container.querySelector('[data-testid="report-expense"]')?.textContent?.trim() === '$150',
+      () =>
+        container.querySelector('[data-testid="report-expense"]')?.textContent?.trim() === '$150',
     );
-    expect(container.querySelector('[data-testid="report-expense"]')?.textContent?.trim()).toBe('$150');
+    expect(container.querySelector('[data-testid="report-expense"]')?.textContent?.trim()).toBe(
+      '$150',
+    );
 
     clickNavTab(container, '設定');
     await waitFor(() => Boolean(container.querySelector('[aria-label="設定選單"]')));
     const menuText = container.querySelector('[aria-label="設定選單"]')?.textContent ?? '';
     expect(menuText).toContain('帳戶管理');
+    expect(menuText).toContain('幣別管理');
     expect(menuText).toContain('分類與項目');
     expect(menuText).toContain('標的與匯入');
     expect(menuText).toContain('發票與回報');
-    expect(menuText).toContain('備份與還原');
+    expect(menuText).toContain('備份與匯出');
     expect(menuText).toContain('清除資料');
   });
 
   it('外部資金選外幣轉帳時明細正確顯示外幣符號，且外部轉入僅計入流入、內部互轉才雙邊計入', async () => {
     const { container } = mountApp();
     await waitFor(() => Boolean(container.querySelector('nav')));
+
+    await addCurrencyViaSettings(container, 'USD', '美金', 'US$');
 
     // 新增一個台幣投資帳戶以便測試內部轉帳
     clickNavTab(container, '資產');
@@ -317,8 +428,12 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
     await waitFor(() => Boolean(container.textContent?.includes('US$100')));
 
     expect(container.textContent).toContain('US$100');
-    expect(container.querySelector('[data-testid="summary-expense"]')?.textContent?.trim()).toBe('$0');
-    expect(container.querySelector('[data-testid="summary-income"]')?.textContent?.trim()).toBe('$3,200');
+    expect(container.querySelector('[data-testid="summary-expense"]')?.textContent?.trim()).toBe(
+      '$0',
+    );
+    expect(container.querySelector('[data-testid="summary-income"]')?.textContent?.trim()).toBe(
+      '$3,200',
+    );
 
     // 2) 內部轉帳：台幣日常 → 元大證券 ($1,000)，全部帳戶應雙邊計入
     clickNavTab(container, '記帳');
@@ -340,22 +455,34 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
     fromAmt2.dispatchEvent(new Event('input'));
     (container.querySelector('[data-testid="btn-save-entry"]') as HTMLButtonElement).click();
     await waitFor(
-      () => container.querySelector('[data-testid="summary-expense"]')?.textContent?.trim() === '$1,000',
+      () =>
+        container.querySelector('[data-testid="summary-expense"]')?.textContent?.trim() ===
+        '$1,000',
     );
 
-    expect(container.querySelector('[data-testid="summary-expense"]')?.textContent?.trim()).toBe('$1,000');
-    expect(container.querySelector('[data-testid="summary-income"]')?.textContent?.trim()).toBe('$4,200');
+    expect(container.querySelector('[data-testid="summary-expense"]')?.textContent?.trim()).toBe(
+      '$1,000',
+    );
+    expect(container.querySelector('[data-testid="summary-income"]')?.textContent?.trim()).toBe(
+      '$4,200',
+    );
   });
 
   it('存在無匯率外幣支出與外幣持倉時，報表分類佔比與標的佔比不混加原幣並顯示無法計算', async () => {
     const { container } = mountApp();
     await waitFor(() => Boolean(container.querySelector('nav')));
 
+    await addCurrencyViaSettings(container, 'JPY', '日圓', '¥');
+    await addCurrencyViaSettings(container, 'USD', '美金', 'US$');
+
     // 新增日幣日常帳戶 + 美金投資帳戶
     clickNavTab(container, '資產');
     await waitFor(() => Boolean(container.querySelector('[data-testid="btn-add-account"]')));
     (container.querySelector('[data-testid="btn-add-account"]') as HTMLButtonElement).click();
     await waitFor(() => Boolean(container.querySelector('#new-acc-name')));
+    const curSelJpy = container.querySelector('#new-acc-currency') as HTMLSelectElement;
+    curSelJpy.value = 'JPY';
+    curSelJpy.dispatchEvent(new Event('change'));
     (container.querySelector('#new-acc-name') as HTMLInputElement).value = '日幣日常';
     container.querySelector('#new-acc-name')!.dispatchEvent(new Event('input'));
     (container.querySelector('[data-testid="btn-confirm-add-account"]') as HTMLButtonElement).click();
@@ -383,9 +510,9 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
     accSel.value = jpyOpt.value;
     accSel.dispatchEvent(new Event('change'));
     await nextTick();
-    const amtInput = container.querySelector('input[placeholder="金額"]') as HTMLInputElement;
-    amtInput.value = '5000';
-    amtInput.dispatchEvent(new Event('input'));
+    const priceInput = container.querySelector('input[placeholder="單價"]') as HTMLInputElement;
+    priceInput.value = '5000';
+    priceInput.dispatchEvent(new Event('input'));
     (container.querySelector('[data-testid="btn-save-entry"]') as HTMLButtonElement).click();
     await waitFor(() => Boolean(container.querySelector('[data-testid="summary-fx-error"]')));
 
@@ -409,14 +536,18 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
     // 驗證報表：收支分類佔比顯示無法計算，投資標的佔比顯示無法計算
     clickNavTab(container, '報表');
     await waitFor(() => Boolean(container.querySelector('[data-testid="report-category-fx-error"]')));
-    expect(container.querySelector('[data-testid="report-category-fx-error"]')?.textContent).toContain('無法計算');
+    expect(
+      container.querySelector('[data-testid="report-category-fx-error"]')?.textContent,
+    ).toContain('無法計算');
 
     const invReportBtn = Array.from(
-      container.querySelectorAll('[aria-label="報表切換"] button')
+      container.querySelectorAll('[aria-label="報表切換"] button'),
     ).find((b) => b.textContent?.trim() === '投資') as HTMLButtonElement;
     invReportBtn.click();
     await waitFor(() => Boolean(container.querySelector('[data-testid="report-holdings-fx-error"]')));
-    expect(container.querySelector('[data-testid="report-holdings-fx-error"]')?.textContent).toContain('無法計算');
+    expect(
+      container.querySelector('[data-testid="report-holdings-fx-error"]')?.textContent,
+    ).toContain('無法計算');
     expect(container.textContent).toContain('VOO');
   });
 });

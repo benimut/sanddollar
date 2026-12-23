@@ -1,18 +1,44 @@
 <script setup lang="ts">
 import { ref, computed, watch, defineAsyncComponent } from 'vue';
 import { FileText, ChevronLeft, ChevronRight } from 'lucide-vue-next';
-import { getCurrentMonthString, shiftMonth } from '@/utils/date';
 import {
-  getCurrencySymbol,
+  Chart as ChartJS,
+  ArcElement,
+  BarElement,
+  LineElement,
+  PointElement,
+  CategoryScale,
+  LinearScale,
+  Tooltip,
+  Legend,
+} from 'chart.js';
+import { Pie, Bar, Doughnut, Line } from 'vue-chartjs';
+import { getCurrentMonthString, shiftMonth } from '@/utils/date';
+import { getPnlTextClass } from '@/investment/utils/pnlStyle';
+import { useInvestmentPreferences } from './settingsOwner';
+import {
+  getCurrencySymbolFromList,
   type CategoryBreakdownResult,
   type FxValuationResult,
   type HoldingsAllocationResult,
   type ReportSubTab,
   type UnifiedAccount,
+  type UnifiedCurrency,
   type UnifiedHolding,
   type UnifiedRepository,
   type UnifiedTransaction,
 } from './types';
+
+ChartJS.register(
+  ArcElement,
+  BarElement,
+  LineElement,
+  PointElement,
+  CategoryScale,
+  LinearScale,
+  Tooltip,
+  Legend,
+);
 
 const MarketPriceExplorer = defineAsyncComponent(() =>
   import('@/features/investment-market').then((m) => m.MarketPriceExplorer)
@@ -21,8 +47,10 @@ const MarketPriceExplorer = defineAsyncComponent(() =>
 const props = defineProps<{
   subTab: ReportSubTab;
   accounts: UnifiedAccount[];
+  currencies: UnifiedCurrency[];
   transactions: UnifiedTransaction[];
   holdings: UnifiedHolding[];
+  initialMarketSymbol?: string;
   repository: UnifiedRepository;
 }>();
 
@@ -31,8 +59,15 @@ const emit = defineEmits<{
   (e: 'openStealthReport'): void;
 }>();
 
+const { pnlScheme } = useInvestmentPreferences();
+
 const selectedMonth = ref<string>(getCurrentMonthString());
+const summaryUnit = ref<'amount' | 'percent'>('amount');
 const reportDirection = ref<'expense' | 'income'>('expense');
+const pieDimension = ref<'category' | 'item'>('category');
+const barRange = ref<3 | 6 | 12>(6);
+const invAllocDim = ref<'symbol' | 'account' | 'currency'>('symbol');
+const invSortBy = ref<'pnl' | 'rate'>('pnl');
 
 const monthSummary = ref<{ ok: true; expense: number; income: number } | { ok: false; error: string }>({
   ok: true,
@@ -41,8 +76,20 @@ const monthSummary = ref<{ ok: true; expense: number; income: number } | { ok: f
 });
 
 const categoryBreakdown = ref<CategoryBreakdownResult>({ ok: true, items: [] });
+const topItemsResult = ref<
+  { ok: true; items: Array<{ name: string; amountTwd: number }> } | { ok: false; error: string }
+>({ ok: true, items: [] });
+const monthlyTrendResult = ref<
+  | { ok: true; rows: Array<{ month: string; expenseTwd: number; incomeTwd: number }> }
+  | { ok: false; error: string }
+>({ ok: true, rows: [] });
 const invValuation = ref<FxValuationResult>({ ok: true, totalTwd: 0 });
 const holdingsAllocation = ref<HoldingsAllocationResult>({ ok: true, ratios: {} });
+const invTrendResult = ref<
+  { ok: true; points: Array<{ date: string; cumulativeTwd: number }> } | { ok: false; error: string }
+>({ ok: true, points: [] });
+
+const CHART_PALETTE = ['#2B7CB8', '#5BA3D9', '#B47B2B', '#0F766E', '#64748B', '#D97706'];
 
 const monthTransactions = computed(() =>
   props.transactions.filter((tx) => tx.date.startsWith(selectedMonth.value)),
@@ -56,35 +103,170 @@ const investmentAccounts = computed(() =>
   props.accounts.filter((a) => a.kind === 'investment'),
 );
 
+const trendMonths = computed(() => {
+  const months: string[] = [];
+  for (let i = barRange.value - 1; i >= 0; i--) {
+    months.push(shiftMonth(selectedMonth.value, -i));
+  }
+  return months;
+});
+
 watch(
-  [monthTransactions, () => props.accounts, reportDirection],
+  [monthTransactions, () => props.transactions, () => props.accounts, reportDirection, trendMonths],
   async () => {
-    const [summary, breakdown] = await Promise.all([
+    const [summary, breakdown, topItems, monthlyTrend] = await Promise.all([
       props.repository.getSummaryTwd(monthTransactions.value, props.accounts),
       props.repository.getCategoryBreakdownTwd(
         monthTransactions.value,
         props.accounts,
         reportDirection.value,
       ),
+      props.repository.getTopItemsTwd(monthTransactions.value, props.accounts),
+      props.repository.getMonthlyTrendTwd(props.transactions, props.accounts, trendMonths.value),
     ]);
     monthSummary.value = summary;
     categoryBreakdown.value = breakdown;
+    topItemsResult.value = topItems;
+    monthlyTrendResult.value = monthlyTrend;
   },
   { immediate: true },
 );
 
 watch(
-  [investmentAccounts, () => props.holdings],
+  [investmentAccounts, () => props.holdings, () => props.transactions, () => props.accounts],
   async () => {
-    const [val, alloc] = await Promise.all([
+    const [val, alloc, invTrend] = await Promise.all([
       props.repository.getTotalAssetsTwd(investmentAccounts.value),
       props.repository.getHoldingsAllocationTwd(props.holdings),
+      props.repository.getInvestmentTrendTwd(props.transactions, props.accounts),
     ]);
     invValuation.value = val;
     holdingsAllocation.value = alloc;
+    invTrendResult.value = invTrend;
   },
   { immediate: true },
 );
+
+const itemTop5Data = computed(() => {
+  if (!topItemsResult.value.ok) return [];
+  const sorted = topItemsResult.value.items;
+  const top5: Array<[string, number]> = sorted.slice(0, 5).map((r) => [r.name, r.amountTwd]);
+  const rest = sorted.slice(5).reduce((s, r) => s + r.amountTwd, 0);
+  if (rest > 0) top5.push(['其他', rest]);
+  return top5;
+});
+
+const dailyPieFxError = computed(() => {
+  if (pieDimension.value === 'category') {
+    return categoryBreakdown.value.ok ? null : categoryBreakdown.value.error;
+  }
+  return topItemsResult.value.ok ? null : topItemsResult.value.error;
+});
+
+const dailyPieChartData = computed(() => {
+  if (dailyPieFxError.value) return null;
+  if (pieDimension.value === 'category') {
+    if (!categoryBreakdown.value.ok) return null;
+    const rows = categoryBreakdown.value.items;
+    if (rows.length === 0) return null;
+    return {
+      labels: rows.map((r) => r.name),
+      datasets: [
+        {
+          data: rows.map((r) => r.amountTwd),
+          backgroundColor: rows.map((_, i) => CHART_PALETTE[i % CHART_PALETTE.length]),
+        },
+      ],
+    };
+  }
+  if (itemTop5Data.value.length === 0) return null;
+  return {
+    labels: itemTop5Data.value.map(([name]) => name),
+    datasets: [
+      {
+        data: itemTop5Data.value.map(([, v]) => Math.round(v)),
+        backgroundColor: itemTop5Data.value.map((_, i) => CHART_PALETTE[i % CHART_PALETTE.length]),
+      },
+    ],
+  };
+});
+
+const multiMonthBarData = computed(() => {
+  if (!monthlyTrendResult.value.ok) return null;
+  const rows = monthlyTrendResult.value.rows;
+  return {
+    labels: rows.map((r) => `${Number(r.month.slice(5))}月`),
+    datasets: [
+      { label: '收入', data: rows.map((r) => r.incomeTwd), backgroundColor: '#2B7CB8' },
+      { label: '支出', data: rows.map((r) => r.expenseTwd), backgroundColor: '#B47B2B' },
+    ],
+  };
+});
+
+const invDoughnutData = computed(() => {
+  if (!holdingsAllocation.value.ok || props.holdings.length === 0) return null;
+  const map = new Map<string, number>();
+  for (const h of props.holdings) {
+    const key =
+      invAllocDim.value === 'symbol'
+        ? h.symbol
+        : invAllocDim.value === 'account'
+          ? h.accountName
+          : h.currency;
+    map.set(key, (map.get(key) ?? 0) + (holdingsAllocation.value.ratios[h.id] ?? 0));
+  }
+  const entries = Array.from(map.entries()).filter(([, v]) => v > 0);
+  if (entries.length === 0) return null;
+  return {
+    labels: entries.map(([k]) => k),
+    datasets: [
+      {
+        data: entries.map(([, v]) => v),
+        backgroundColor: entries.map((_, i) => CHART_PALETTE[i % CHART_PALETTE.length]),
+      },
+    ],
+  };
+});
+
+const invTrendLineData = computed(() => {
+  if (!invTrendResult.value.ok || invTrendResult.value.points.length === 0) return null;
+  return {
+    labels: invTrendResult.value.points.map((p) => p.date.slice(5)),
+    datasets: [
+      {
+        label: '累積投入',
+        data: invTrendResult.value.points.map((p) => Math.max(0, p.cumulativeTwd)),
+        borderColor: '#2B7CB8',
+        backgroundColor: 'rgba(43, 124, 184, 0.12)',
+        tension: 0.25,
+      },
+    ],
+  };
+});
+
+const sortedHoldings = computed(() =>
+  [...props.holdings].sort((a, b) =>
+    invSortBy.value === 'rate'
+      ? (b.unrealizedPnlRate ?? 0) - (a.unrealizedPnlRate ?? 0)
+      : (b.unrealizedPnl ?? 0) - (a.unrealizedPnl ?? 0),
+  ),
+);
+
+const supportsCanvas2d = (() => {
+  if (typeof document === 'undefined') return false;
+  try {
+    const canvas = document.createElement('canvas');
+    return Boolean(canvas.getContext && canvas.getContext('2d'));
+  } catch {
+    return false;
+  }
+})();
+
+const chartOptions = {
+  responsive: true,
+  maintainAspectRatio: false,
+  plugins: { legend: { position: 'bottom' as const } },
+};
 
 const monthDisplay = computed(() => {
   const [y, m] = selectedMonth.value.split('-');
@@ -131,7 +313,7 @@ function formatNum(val: number): string {
       </button>
     </div>
 
-    <div v-if="subTab === 'daily'" class="space-y-4">
+    <div v-if="subTab === 'daily'" class="space-y-5">
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-1.5">
           <button
@@ -153,32 +335,65 @@ function formatNum(val: number): string {
           </button>
         </div>
 
-        <span
-          v-if="pendingCount > 0"
-          data-testid="report-pending-badge"
-          class="px-2 py-0.5 rounded-md bg-gold-soft text-gold-text text-xs font-bold"
-        >
-          {{ pendingCount }} 筆待補
-        </span>
+        <div class="flex items-center gap-2">
+          <span
+            v-if="pendingCount > 0"
+            data-testid="report-pending-badge"
+            class="px-2 py-0.5 rounded-md bg-gold-soft text-gold-text text-xs font-bold"
+          >
+            {{ pendingCount }} 筆待補
+          </span>
+          <div class="inline-flex rounded-md bg-sand-soft p-0.5 text-xs font-semibold">
+            <button
+              type="button"
+              class="px-2 py-0.5 rounded"
+              :class="summaryUnit === 'amount' ? 'bg-white text-primary-600' : 'text-sand-muted'"
+              @click="summaryUnit = 'amount'"
+            >
+              金額
+            </button>
+            <button
+              type="button"
+              class="px-2 py-0.5 rounded"
+              :class="summaryUnit === 'percent' ? 'bg-white text-primary-600' : 'text-sand-muted'"
+              @click="summaryUnit = 'percent'"
+            >
+              比例
+            </button>
+          </div>
+        </div>
       </div>
 
       <div v-if="monthSummary.ok" class="grid grid-cols-3 gap-3 py-3 border-y border-sand-border">
         <div>
           <div class="text-xs text-sand-muted">總流出</div>
           <div class="text-base font-bold tabular-nums text-rose-600 mt-0.5" data-testid="report-expense">
-            ${{ formatNum(monthSummary.expense) }}
+            <template v-if="summaryUnit === 'amount'">${{ formatNum(monthSummary.expense) }}</template>
+            <template v-else>
+              {{ monthSummary.income > 0 ? `${Math.round((monthSummary.expense / monthSummary.income) * 100)}%` : '-' }}
+            </template>
           </div>
         </div>
         <div>
           <div class="text-xs text-sand-muted">總流入</div>
           <div class="text-base font-bold tabular-nums text-emerald-700 mt-0.5" data-testid="report-income">
-            ${{ formatNum(monthSummary.income) }}
+            <template v-if="summaryUnit === 'amount'">${{ formatNum(monthSummary.income) }}</template>
+            <template v-else>{{ monthSummary.income > 0 ? '100%' : '-' }}</template>
           </div>
         </div>
         <div>
           <div class="text-xs text-sand-muted">淨額</div>
           <div class="text-base font-bold tabular-nums text-sand-ink mt-0.5">
-            ${{ formatNum(monthSummary.income - monthSummary.expense) }}
+            <template v-if="summaryUnit === 'amount'">
+              ${{ formatNum(monthSummary.income - monthSummary.expense) }}
+            </template>
+            <template v-else>
+              {{
+                monthSummary.income > 0
+                  ? `${Math.round(((monthSummary.income - monthSummary.expense) / monthSummary.income) * 100)}%`
+                  : '-'
+              }}
+            </template>
           </div>
         </div>
       </div>
@@ -191,8 +406,25 @@ function formatNum(val: number): string {
       </div>
 
       <div class="space-y-3">
-        <div class="flex items-center justify-between">
-          <h2 class="text-xs font-bold text-sand-muted">分類佔比</h2>
+        <div class="flex items-center justify-between gap-2">
+          <div class="inline-flex rounded-md bg-sand-soft p-0.5 text-xs font-semibold">
+            <button
+              type="button"
+              class="px-2 py-1 rounded"
+              :class="pieDimension === 'category' ? 'bg-white text-primary-600' : 'text-sand-muted'"
+              @click="pieDimension = 'category'"
+            >
+              分類
+            </button>
+            <button
+              type="button"
+              class="px-2 py-1 rounded"
+              :class="pieDimension === 'item' ? 'bg-white text-primary-600' : 'text-sand-muted'"
+              @click="pieDimension = 'item'"
+            >
+              細項
+            </button>
+          </div>
           <div class="inline-flex rounded-md bg-sand-soft p-0.5 text-xs font-semibold">
             <button
               type="button"
@@ -214,32 +446,50 @@ function formatNum(val: number): string {
         </div>
 
         <div
-          v-if="!categoryBreakdown.ok"
+          v-if="dailyPieFxError"
           data-testid="report-category-fx-error"
           class="rounded-lg bg-gold-soft px-3 py-2 text-xs font-semibold text-gold-text"
         >
-          {{ categoryBreakdown.error }}
+          {{ dailyPieFxError }}
         </div>
-        <div v-else-if="categoryBreakdown.items.length === 0" class="py-8 text-center text-xs text-sand-muted">
+        <div v-else-if="!dailyPieChartData" class="py-8 text-center text-xs text-sand-muted">
           尚無資料
         </div>
-        <div v-else class="space-y-2.5">
-          <div v-for="row in categoryBreakdown.items" :key="row.name" class="space-y-1">
-            <div class="flex items-center justify-between text-xs">
-              <span class="font-semibold text-sand-ink">{{ row.name }}</span>
-              <span class="tabular-nums text-sand-muted">
-                ${{ formatNum(row.amountTwd) }}・{{ row.ratio }}%
-              </span>
-            </div>
-            <div class="h-1.5 rounded-full bg-sand-soft overflow-hidden">
-              <div class="h-full rounded-full bg-primary-600" :style="{ width: `${row.ratio}%` }"></div>
-            </div>
+        <div v-else class="bg-white border border-sand-border rounded-xl p-3 h-56">
+          <Pie v-if="supportsCanvas2d" :data="dailyPieChartData" :options="chartOptions" />
+        </div>
+      </div>
+
+      <div class="space-y-2.5">
+        <div class="flex items-center justify-between">
+          <h2 class="text-xs font-bold text-sand-muted">月度趨勢</h2>
+          <div class="inline-flex rounded-md bg-sand-soft p-0.5 text-xs font-semibold">
+            <button
+              v-for="n in ([3, 6, 12] as const)"
+              :key="n"
+              type="button"
+              class="px-2 py-0.5 rounded"
+              :class="barRange === n ? 'bg-white text-primary-600' : 'text-sand-muted'"
+              @click="barRange = n"
+            >
+              近{{ n }}月
+            </button>
           </div>
+        </div>
+        <div
+          v-if="!monthlyTrendResult.ok"
+          data-testid="report-trend-fx-error"
+          class="rounded-lg bg-gold-soft px-3 py-2 text-xs font-semibold text-gold-text"
+        >
+          {{ monthlyTrendResult.error }}
+        </div>
+        <div v-else-if="multiMonthBarData" class="bg-white border border-sand-border rounded-xl p-3 h-52">
+          <Bar v-if="supportsCanvas2d" :data="multiMonthBarData" :options="chartOptions" />
         </div>
       </div>
     </div>
 
-    <div v-else-if="subTab === 'investment'" class="space-y-4">
+    <div v-else-if="subTab === 'investment'" class="space-y-5">
       <div class="py-3 border-b border-sand-border">
         <div class="text-xs text-sand-muted">投資總資產</div>
         <div
@@ -258,8 +508,40 @@ function formatNum(val: number): string {
         </div>
       </div>
 
+      <div v-if="!invTrendResult.ok || invTrendLineData" class="space-y-2">
+        <h2 class="text-xs font-bold text-sand-muted">投入走勢</h2>
+        <div
+          v-if="!invTrendResult.ok"
+          data-testid="report-inv-trend-fx-error"
+          class="rounded-lg bg-gold-soft px-3 py-2 text-xs font-semibold text-gold-text"
+        >
+          {{ invTrendResult.error }}
+        </div>
+        <div v-else-if="invTrendLineData" class="bg-white border border-sand-border rounded-xl p-3 h-48">
+          <Line v-if="supportsCanvas2d" :data="invTrendLineData" :options="chartOptions" />
+        </div>
+      </div>
+
       <div class="space-y-2.5">
-        <h2 class="text-xs font-bold text-sand-muted">標的佔比</h2>
+        <div class="flex items-center justify-between">
+          <h2 class="text-xs font-bold text-sand-muted">資產配置</h2>
+          <div class="inline-flex rounded-md bg-sand-soft p-0.5 text-xs font-semibold">
+            <button
+              v-for="d in [
+                { k: 'symbol', l: '標的' },
+                { k: 'account', l: '帳戶' },
+                { k: 'currency', l: '幣別' },
+              ]"
+              :key="d.k"
+              type="button"
+              class="px-2 py-0.5 rounded"
+              :class="invAllocDim === d.k ? 'bg-white text-primary-600' : 'text-sand-muted'"
+              @click="invAllocDim = d.k as typeof invAllocDim"
+            >
+              {{ d.l }}
+            </button>
+          </div>
+        </div>
         <div
           v-if="!holdingsAllocation.ok"
           data-testid="report-holdings-fx-error"
@@ -267,12 +549,40 @@ function formatNum(val: number): string {
         >
           {{ holdingsAllocation.error }}
         </div>
-        <div v-if="holdings.length === 0" class="py-8 text-center text-xs text-sand-muted">
+        <div v-else-if="invDoughnutData" class="bg-white border border-sand-border rounded-xl p-3 h-52">
+          <Doughnut v-if="supportsCanvas2d" :data="invDoughnutData" :options="chartOptions" />
+        </div>
+      </div>
+
+      <div class="space-y-2.5">
+        <div class="flex items-center justify-between">
+          <h2 class="text-xs font-bold text-sand-muted">標的排行</h2>
+          <div class="inline-flex rounded-md bg-sand-soft p-0.5 text-xs font-semibold">
+            <button
+              type="button"
+              class="px-2 py-0.5 rounded"
+              :class="invSortBy === 'pnl' ? 'bg-white text-primary-600' : 'text-sand-muted'"
+              @click="invSortBy = 'pnl'"
+            >
+              損益
+            </button>
+            <button
+              type="button"
+              class="px-2 py-0.5 rounded"
+              :class="invSortBy === 'rate' ? 'bg-white text-primary-600' : 'text-sand-muted'"
+              @click="invSortBy = 'rate'"
+            >
+              報酬率
+            </button>
+          </div>
+        </div>
+
+        <div v-if="sortedHoldings.length === 0" class="py-8 text-center text-xs text-sand-muted">
           尚無持倉
         </div>
         <div v-else class="divide-y divide-sand-border border-y border-sand-border">
           <div
-            v-for="h in holdings"
+            v-for="h in sortedHoldings"
             :key="h.id"
             class="py-3 flex items-center justify-between text-xs"
           >
@@ -282,10 +592,17 @@ function formatNum(val: number): string {
             </div>
             <div class="text-right tabular-nums">
               <div class="font-bold text-sand-ink">
-                {{ getCurrencySymbol(h.currency) }}{{ formatNum(h.marketValue ?? 0) }}
+                {{ getCurrencySymbolFromList(h.currency, currencies) }}{{ formatNum(h.marketValue ?? 0) }}
               </div>
-              <div v-if="holdingsAllocation.ok" class="text-sand-muted">
-                {{ holdingsAllocation.ratios[h.id] ?? 0 }}%
+              <div
+                v-if="h.unrealizedPnl !== undefined"
+                class="font-semibold"
+                :class="getPnlTextClass(h.unrealizedPnl, pnlScheme)"
+              >
+                {{ h.unrealizedPnl >= 0 ? '+' : '' }}{{ formatNum(h.unrealizedPnl) }}
+                <template v-if="holdingsAllocation.ok">
+                  ・{{ holdingsAllocation.ratios[h.id] ?? 0 }}%
+                </template>
               </div>
             </div>
           </div>
@@ -293,6 +610,6 @@ function formatNum(val: number): string {
       </div>
     </div>
 
-    <MarketPriceExplorer v-else />
+    <MarketPriceExplorer v-else :initial-symbol="initialMarketSymbol" />
   </div>
 </template>

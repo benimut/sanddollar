@@ -10,6 +10,14 @@ export type ReportSubTab = 'daily' | 'investment' | 'market';
 
 export const DEFAULT_DAILY_ACCOUNT_ID = 'daily:twd';
 export const EXTERNAL_FUND_ACCOUNT_ID = 'external';
+export const BASE_CURRENCY_CODE = 'TWD';
+
+export interface UnifiedCurrency {
+  code: string;
+  label: string;
+  symbol: string;
+  isBase?: boolean;
+}
 
 export interface UnifiedAccount {
   id: string;
@@ -23,11 +31,16 @@ export interface UnifiedAccount {
   note?: string;
   isDefault?: boolean;
   canDelete?: boolean;
+  legacyAccountId?: number;
 }
 
 export interface UnifiedExpenseLine {
   id: string;
+  type: 'item' | 'discount';
   name: string;
+  category: string;
+  quantity: number;
+  unitPrice: number;
   amount: number;
   foreignAmount?: number;
 }
@@ -61,10 +74,14 @@ export interface UnifiedTransaction {
   settlementStatus: SettlementStatus;
   symbol?: string;
   assetName?: string;
+  assetType?: string;
   quantity?: number;
   unitPrice?: number;
+  remainingQuantity?: number;
+  realizedPnl?: number;
   allocationMode?: 'fifo' | 'manual';
   lotAllocations?: UnifiedLotAllocation[];
+  splitSummary?: string;
   note?: string;
   createdAt: number;
   legacySource?: 'daily_expense' | 'daily_income' | 'daily_reward' | 'investment_event' | 'unified';
@@ -84,10 +101,14 @@ export interface UnifiedHolding {
   accountName: string;
   symbol: string;
   assetName: string;
+  assetType?: string;
   currency: string;
   quantity: number;
   avgCost: number;
+  totalCost: number;
   currentPrice?: number;
+  priceDate?: string;
+  priceSource?: string;
   marketValue?: number;
   unrealizedPnl?: number;
   unrealizedPnlRate?: number;
@@ -118,9 +139,27 @@ export interface NewAccountInput {
   note?: string;
 }
 
+export interface UpdateAccountInput {
+  id: string;
+  name: string;
+  initialBalance: number;
+  initialDate: string;
+  note?: string;
+}
+
+export interface UnifiedBackupPreview {
+  exportedAt?: string;
+  addedAccounts: number;
+  addedTransactions: number;
+  addedCurrencies: number;
+  skippedTransactions: number;
+  rawText: string;
+}
+
 export interface UnifiedBackupPayload {
   version: number;
   exportedAt: string;
+  currencies?: UnifiedCurrency[];
   unifiedAccounts: unknown[];
   unifiedTransactions: unknown[];
   unifiedSplits: unknown[];
@@ -136,16 +175,21 @@ export type HoldingsAllocationResult =
   | { ok: false; error: string };
 
 export interface UnifiedRepository {
+  listCurrencies(): Promise<UnifiedCurrency[]>;
+  saveCurrency(currency: Omit<UnifiedCurrency, 'isBase'>): Promise<UnifiedCurrency[]>;
+  deleteCurrency(code: string): Promise<UnifiedCurrency[]>;
   listAccounts(): Promise<UnifiedAccount[]>;
   createAccount(input: NewAccountInput): Promise<UnifiedAccount>;
-  deleteAccount(accountId: string): Promise<boolean>;
+  updateAccount(input: UpdateAccountInput): Promise<void>;
+  deleteAccount(accountId: string): Promise<{ ok: boolean; error?: string }>;
   listTransactions(): Promise<UnifiedTransaction[]>;
   saveTransaction(tx: Omit<UnifiedTransaction, 'id' | 'createdAt'> & { id?: string }): Promise<UnifiedTransaction>;
   settleForeignTransaction(id: string, twdAmount: number, fee: number): Promise<UnifiedTransaction | null>;
-  deleteTransaction(id: string): Promise<void>;
+  deleteTransaction(id: string): Promise<{ ok: boolean; error?: string }>;
   listHoldings(): Promise<UnifiedHolding[]>;
   applyStockSplit(input: StockSplitInput): Promise<void>;
-  updateManualPrice(symbol: string, price: number): Promise<void>;
+  updateManualPrice(symbol: string, price: number, date?: string, currency?: string): Promise<void>;
+  updateManualFx(baseCurrency: string, rate: number, date?: string): Promise<void>;
   getTotalAssetsTwd(accounts: UnifiedAccount[]): Promise<FxValuationResult>;
   getSummaryTwd(
     transactions: UnifiedTransaction[],
@@ -157,31 +201,49 @@ export interface UnifiedRepository {
     direction: 'expense' | 'income',
   ): Promise<CategoryBreakdownResult>;
   getHoldingsAllocationTwd(holdings: UnifiedHolding[]): Promise<HoldingsAllocationResult>;
+  getHoldingsValuationTwd(
+    holdings: UnifiedHolding[],
+  ): Promise<
+    { ok: true; totalCostTwd: number; totalUnrealizedPnlTwd: number } | { ok: false; error: string }
+  >;
+  getTopItemsTwd(
+    transactions: UnifiedTransaction[],
+    accounts: UnifiedAccount[],
+  ): Promise<{ ok: true; items: Array<{ name: string; amountTwd: number }> } | { ok: false; error: string }>;
+  getMonthlyTrendTwd(
+    transactions: UnifiedTransaction[],
+    accounts: UnifiedAccount[],
+    months: string[],
+  ): Promise<
+    | { ok: true; rows: Array<{ month: string; expenseTwd: number; incomeTwd: number }> }
+    | { ok: false; error: string }
+  >;
+  getInvestmentTrendTwd(
+    transactions: UnifiedTransaction[],
+    accounts: UnifiedAccount[],
+  ): Promise<{ ok: true; points: Array<{ date: string; cumulativeTwd: number }> } | { ok: false; error: string }>;
   exportUnifiedBackup(): Promise<string>;
+  previewUnifiedBackup(jsonText: string): Promise<UnifiedBackupPreview>;
   importUnifiedBackup(jsonText: string): Promise<{ addedTransactions: number; addedAccounts: number }>;
+  exportTransactionsCsv(): Promise<string>;
+  exportRealizedPnlCsv(): Promise<string>;
   clearAllData(): Promise<void>;
 }
 
-export const CURRENCY_OPTIONS: ReadonlyArray<{ code: string; label: string; symbol: string }> = [
-  { code: 'TWD', label: '台幣', symbol: '$' },
-  { code: 'JPY', label: '日幣', symbol: '¥' },
-  { code: 'USD', label: '美金', symbol: 'US$' },
-  { code: 'EUR', label: '歐元', symbol: '€' },
-  { code: 'KRW', label: '韓元', symbol: '₩' },
-  { code: 'HKD', label: '港幣', symbol: 'HK$' },
-  { code: 'GBP', label: '英鎊', symbol: '£' },
-  { code: 'CNY', label: '人民幣', symbol: 'CN¥' },
-];
+export const BASE_CURRENCY: UnifiedCurrency = {
+  code: BASE_CURRENCY_CODE,
+  label: '台幣',
+  symbol: '$',
+  isBase: true,
+};
 
-export function getCurrencyLabel(code: string): string {
-  return CURRENCY_OPTIONS.find((c) => c.code === code)?.label ?? code;
+export function getCurrencyLabelFromList(code: string, list: UnifiedCurrency[]): string {
+  return list.find((c) => c.code === code)?.label ?? (code === 'TWD' ? '台幣' : code);
 }
 
-export function getCurrencySymbol(code: string): string {
-  return CURRENCY_OPTIONS.find((c) => c.code === code)?.symbol ?? '';
+export function getCurrencySymbolFromList(code: string, list: UnifiedCurrency[]): string {
+  return list.find((c) => c.code === code)?.symbol ?? (code === 'TWD' ? '$' : `${code} `);
 }
 
-export const DAILY_EXPENSE_CATEGORIES = ['餐飲', '日用品', '購物', '交通', '居住', '娛樂', '其他'] as const;
-export const DAILY_INCOME_CATEGORIES = ['薪資', '獎金', '刷卡回饋', '利息', '其他'] as const;
 export const INVESTMENT_EXPENSE_CATEGORIES = ['買入證券', '新股申購'] as const;
 export const INVESTMENT_INCOME_CATEGORIES = ['賣出證券', '現金股利', '借券費', '存款息'] as const;

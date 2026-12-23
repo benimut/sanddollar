@@ -1,18 +1,35 @@
 <script setup lang="ts">
-import { ref, computed, watch, defineAsyncComponent } from 'vue';
-import { Camera, ArrowLeftRight, Plus, Trash2, Globe } from 'lucide-vue-next';
+import { ref, computed, watch, onMounted, defineAsyncComponent } from 'vue';
+import { Camera, ArrowLeftRight, Plus, Trash2, Globe, ListFilter } from 'lucide-vue-next';
+import SelectModal, { type SelectItem } from '@/shared/ui/SelectModal.vue';
+import { SymbolSearchInput, type SymbolSearchSelectPayload } from '@/features/investment-market';
 import { getTodayDateString } from '@/utils/date';
+import type { ParsedInvoiceResult } from '@/utils/invoiceParser';
+import type { CategoryRecord, IncomeSourceRecord, PaymentMethodRecord } from '@/types';
 import {
-  CURRENCY_OPTIONS,
-  DAILY_EXPENSE_CATEGORIES,
-  DAILY_INCOME_CATEGORIES,
+  loadSettingsCategories,
+  createSettingsCategory,
+  loadSettingsPaymentMethods,
+  loadPreferredPaymentMethod,
+  createSettingsPaymentMethod,
+  loadSettingsIncomeSources,
+  loadPreferredIncomeSource,
+  createSettingsIncomeSource,
+  loadMerchantHelpers,
+  loadMerchantHistoryItems,
+  loadLastPaymentForMerchant,
+  loadSettingsSymbols,
+} from './settingsOwner';
+import {
+  BASE_CURRENCY_CODE,
   DEFAULT_DAILY_ACCOUNT_ID,
   EXTERNAL_FUND_ACCOUNT_ID,
   INVESTMENT_EXPENSE_CATEGORIES,
   INVESTMENT_INCOME_CATEGORIES,
-  getCurrencyLabel,
-  getCurrencySymbol,
+  getCurrencyLabelFromList,
+  getCurrencySymbolFromList,
   type UnifiedAccount,
+  type UnifiedCurrency,
   type UnifiedExpenseLine,
   type UnifiedHolding,
   type UnifiedHoldingLot,
@@ -27,6 +44,7 @@ const InvoiceScannerModal = defineAsyncComponent(() =>
 
 const props = defineProps<{
   accounts: UnifiedAccount[];
+  currencies: UnifiedCurrency[];
   holdings: UnifiedHolding[];
   selectedAccountId: string;
   editTarget?: UnifiedTransaction | null;
@@ -47,21 +65,45 @@ const accountId = ref<string>(
   props.selectedAccountId !== 'all' ? props.selectedAccountId : DEFAULT_DAILY_ACCOUNT_ID
 );
 const date = ref<string>(getTodayDateString());
-const category = ref<string>('餐飲');
+const category = ref<string>('');
 const merchant = ref<string>('');
-const paymentMethod = ref<string>('行動支付');
+const paymentMethod = ref<string>('');
 const source = ref<string>('');
 const amount = ref<string>('');
 const note = ref<string>('');
 
-const items = ref<UnifiedExpenseLine[]>([{ id: '1', name: '', amount: 0 }]);
+const expenseCategories = ref<CategoryRecord[]>([]);
+const incomeCategories = ref<CategoryRecord[]>([]);
+const paymentMethods = ref<PaymentMethodRecord[]>([]);
+const incomeSources = ref<IncomeSourceRecord[]>([]);
+const merchantHistory = ref<string[]>([]);
+const preferredMerchants = ref<string[]>([]);
+const merchantItems = ref<Array<{ name: string; unitPrice: number; category: string }>>([]);
+const savedSymbols = ref<Array<{ symbol: string; assetName?: string }>>([]);
+
+const addingCategory = ref(false);
+const addingCategoryForLineIdx = ref<number | null>(null);
+const newCategoryName = ref('');
+const addingPayment = ref(false);
+const newPaymentName = ref('');
+const addingSource = ref(false);
+const newSourceName = ref('');
+
+const showMerchantPicker = ref(false);
+const itemPickerLineIdx = ref<number | null>(null);
+
+const items = ref<UnifiedExpenseLine[]>([
+  { id: '1', type: 'item', name: '', category: '', quantity: 1, unitPrice: 0, amount: 0 },
+]);
 const isForeignCard = ref(false);
-const foreignCurrency = ref('JPY');
+const foreignCurrency = ref('');
 const pendingTwdAmount = ref('');
 const foreignFee = ref('0');
 
 const symbol = ref('');
+const assetName = ref('');
 const quantity = ref('');
+const quantityUnit = ref<'share' | 'lot'>('share');
 const unitPrice = ref('');
 const fee = ref('0');
 const tax = ref('0');
@@ -70,8 +112,8 @@ const manualLotQty = ref<Record<string, number>>({});
 
 const fromAccountId = ref<string>(DEFAULT_DAILY_ACCOUNT_ID);
 const toAccountId = ref<string>(EXTERNAL_FUND_ACCOUNT_ID);
-const externalFromCurrency = ref<string>('TWD');
-const externalToCurrency = ref<string>('TWD');
+const externalFromCurrency = ref<string>(BASE_CURRENCY_CODE);
+const externalToCurrency = ref<string>(BASE_CURRENCY_CODE);
 const fromAmount = ref<string>('');
 const toAmount = ref<string>('');
 const transferFee = ref<string>('0');
@@ -86,17 +128,23 @@ const activeAccount = computed<UnifiedAccount | undefined>(() =>
 
 const isInvestment = computed(() => activeAccount.value?.kind === 'investment');
 const isTwdDailyExpense = computed(
-  () => !isInvestment.value && entryType.value === 'expense' && activeAccount.value?.currency === 'TWD'
+  () => !isInvestment.value && entryType.value === 'expense' && activeAccount.value?.currency === BASE_CURRENCY_CODE
+);
+const isTwStockAccount = computed(
+  () => isInvestment.value && activeAccount.value?.currency === BASE_CURRENCY_CODE
 );
 
-const categories = computed<readonly string[]>(() => {
-  if (isInvestment.value) {
-    return entryType.value === 'expense'
-      ? INVESTMENT_EXPENSE_CATEGORIES
-      : INVESTMENT_INCOME_CATEGORIES;
-  }
-  return entryType.value === 'expense' ? DAILY_EXPENSE_CATEGORIES : DAILY_INCOME_CATEGORIES;
-});
+const foreignCurrencyOptions = computed(() =>
+  props.currencies.filter((c) => c.code !== BASE_CURRENCY_CODE)
+);
+
+const dailyCategoryList = computed<CategoryRecord[]>(() =>
+  entryType.value === 'expense' ? expenseCategories.value : incomeCategories.value
+);
+
+const investmentCategories = computed<readonly string[]>(() =>
+  entryType.value === 'expense' ? INVESTMENT_EXPENSE_CATEGORIES : INVESTMENT_INCOME_CATEGORIES
+);
 
 const isStockTrade = computed(
   () =>
@@ -105,6 +153,11 @@ const isStockTrade = computed(
 );
 
 const isSellTrade = computed(() => isInvestment.value && category.value === '賣出證券');
+
+const effectiveShares = computed(() => {
+  const q = Number(quantity.value) || 0;
+  return isTwStockAccount.value && quantityUnit.value === 'lot' ? q * 1000 : q;
+});
 
 const availableSellLots = computed<UnifiedHoldingLot[]>(() => {
   if (!isSellTrade.value || !symbol.value.trim()) return [];
@@ -115,19 +168,57 @@ const availableSellLots = computed<UnifiedHoldingLot[]>(() => {
   return holding?.lots ?? [];
 });
 
+const totalAvailableShares = computed(() =>
+  availableSellLots.value.reduce((s, l) => s + l.remainingQuantity, 0)
+);
+
+const quickSymbolChips = computed(() => {
+  if (isSellTrade.value) {
+    return props.holdings
+      .filter((h) => h.accountId === accountId.value)
+      .map((h) => ({ symbol: h.symbol, isPreferred: true }));
+  }
+  return savedSymbols.value.slice(0, 8).map((s) => ({ symbol: s.symbol }));
+});
+
+const sellPreview = computed<{ netProceeds: number; costBasis: number; pnl: number } | null>(() => {
+  if (!isSellTrade.value || effectiveShares.value <= 0 || Number(unitPrice.value) <= 0) return null;
+  const gross = effectiveShares.value * (Number(unitPrice.value) || 0);
+  const netProceeds = gross - (Number(fee.value) || 0) - (Number(tax.value) || 0);
+  let costBasis = 0;
+  if (allocationMode.value === 'manual') {
+    for (const lot of availableSellLots.value) {
+      const alloc = Number(manualLotQty.value[lot.id]) || 0;
+      costBasis += alloc * lot.unitCost;
+    }
+  } else {
+    let rem = effectiveShares.value;
+    for (const lot of availableSellLots.value) {
+      if (rem <= 0) break;
+      const take = Math.min(lot.remainingQuantity, rem);
+      costBasis += take * lot.unitCost;
+      rem -= take;
+    }
+  }
+  return { netProceeds, costBasis, pnl: netProceeds - costBasis };
+});
+
 const transferAccountOptions = computed(() => [
-  ...props.accounts.map((a) => ({ id: a.id, name: `${a.name}（${getCurrencyLabel(a.currency)}）` })),
+  ...props.accounts.map((a) => ({
+    id: a.id,
+    name: `${a.name}（${getCurrencyLabelFromList(a.currency, props.currencies)}）`,
+  })),
   { id: EXTERNAL_FUND_ACCOUNT_ID, name: '外部資金' },
 ]);
 
 const fromCurrency = computed(() => {
   if (fromAccountId.value === EXTERNAL_FUND_ACCOUNT_ID) return externalFromCurrency.value;
-  return props.accounts.find((a) => a.id === fromAccountId.value)?.currency ?? 'TWD';
+  return props.accounts.find((a) => a.id === fromAccountId.value)?.currency ?? BASE_CURRENCY_CODE;
 });
 
 const toCurrency = computed(() => {
   if (toAccountId.value === EXTERNAL_FUND_ACCOUNT_ID) return externalToCurrency.value;
-  return props.accounts.find((a) => a.id === toAccountId.value)?.currency ?? 'TWD';
+  return props.accounts.find((a) => a.id === toAccountId.value)?.currency ?? BASE_CURRENCY_CODE;
 });
 
 const isCrossCurrencyTransfer = computed(() => fromCurrency.value !== toCurrency.value);
@@ -141,17 +232,89 @@ const computedExchangeRate = computed<number | null>(() => {
 });
 
 const dailyItemsTotal = computed(() =>
-  items.value.reduce((sum, it) => sum + (Number(it.amount) || 0), 0)
+  items.value.reduce((sum, it) => {
+    const qty = Math.max(1, Number(it.quantity) || 1);
+    const price = Number(it.unitPrice) || 0;
+    const raw = qty * price;
+    return sum + (it.type === 'discount' ? -Math.abs(raw) : raw);
+  }, 0)
 );
 
 const tradeTotalAmount = computed(() => {
-  const q = Number(quantity.value) || 0;
+  const q = effectiveShares.value;
   const p = Number(unitPrice.value) || 0;
   const f = Number(fee.value) || 0;
   const t = isSellTrade.value ? Number(tax.value) || 0 : 0;
   const raw = entryType.value === 'expense' ? q * p + f : q * p - f - t;
   return Math.max(0, raw);
 });
+
+const dividendNetAmount = computed(() =>
+  Math.max(0, (Number(amount.value) || 0) - (Number(fee.value) || 0))
+);
+
+const merchantSelectItems = computed<SelectItem<string>[]>(() =>
+  merchantHistory.value.map((m) => ({ name: m, raw: m }))
+);
+
+const productSelectItems = computed<SelectItem<{ name: string; unitPrice: number; category: string }>[]>(() =>
+  merchantItems.value.map((it) => ({
+    name: it.name,
+    detail: `$${it.unitPrice}${it.category ? `・${it.category}` : ''}`,
+    raw: it,
+  }))
+);
+
+function resolvePreferredCategory(list: CategoryRecord[]): string {
+  const pref = list.find((c) => c.isPreferred);
+  return pref?.name ?? list[0]?.name ?? '';
+}
+
+async function loadOptions(): Promise<void> {
+  const [expCats, incCats, pms, prefPm, srcs, prefSrc, mHelpers, symData] = await Promise.all([
+    loadSettingsCategories('expense'),
+    loadSettingsCategories('income'),
+    loadSettingsPaymentMethods(),
+    loadPreferredPaymentMethod(),
+    loadSettingsIncomeSources(),
+    loadPreferredIncomeSource(),
+    loadMerchantHelpers(),
+    loadSettingsSymbols(),
+  ]);
+  expenseCategories.value = expCats;
+  incomeCategories.value = incCats;
+  paymentMethods.value = pms;
+  incomeSources.value = srcs;
+  merchantHistory.value = mHelpers.merchants;
+  preferredMerchants.value = mHelpers.preferredMerchants;
+  savedSymbols.value = symData.symbols;
+
+  if (!props.editTarget) {
+    if (!paymentMethod.value && prefPm) paymentMethod.value = prefPm;
+    if (!source.value && prefSrc) source.value = prefSrc;
+    const defaultExpCat = resolvePreferredCategory(expCats);
+    if (defaultExpCat && items.value.length > 0 && !items.value[0].category) {
+      items.value[0].category = defaultExpCat;
+    }
+    if (!isInvestment.value && entryType.value === 'income' && !category.value) {
+      category.value = resolvePreferredCategory(incCats);
+    }
+  }
+}
+
+onMounted(() => {
+  void loadOptions();
+});
+
+watch(
+  () => foreignCurrencyOptions.value,
+  (opts) => {
+    if (opts.length > 0 && !opts.some((o) => o.code === foreignCurrency.value)) {
+      foreignCurrency.value = opts[0].code;
+    }
+  },
+  { immediate: true },
+);
 
 watch(
   () => props.selectedAccountId,
@@ -164,8 +327,15 @@ watch(
 
 watch([isInvestment, entryType], () => {
   if (entryType.value === 'transfer') return;
-  if (!categories.value.includes(category.value)) {
-    category.value = categories.value[0];
+  if (isInvestment.value) {
+    if (!investmentCategories.value.includes(category.value)) {
+      category.value = investmentCategories.value[0];
+    }
+    isForeignCard.value = false;
+  } else if (entryType.value === 'income') {
+    if (!incomeCategories.value.some((c) => c.name === category.value)) {
+      category.value = resolvePreferredCategory(incomeCategories.value);
+    }
   }
   if (!isTwdDailyExpense.value) {
     isForeignCard.value = false;
@@ -175,6 +345,21 @@ watch([isInvestment, entryType], () => {
 watch(category, (val) => {
   if (val === '新股申購' && (!fee.value || fee.value === '0')) {
     fee.value = '70';
+  }
+});
+
+watch(merchant, async (val) => {
+  if (!val.trim()) {
+    merchantItems.value = [];
+    return;
+  }
+  const [histItems, lastPm] = await Promise.all([
+    loadMerchantHistoryItems(val),
+    loadLastPaymentForMerchant(val),
+  ]);
+  merchantItems.value = histItems;
+  if (lastPm && !props.editTarget && paymentMethods.value.some((p) => p.name === lastPm)) {
+    paymentMethod.value = lastPm;
   }
 });
 
@@ -188,7 +373,7 @@ watch(
       date.value = target.date;
       category.value = target.category;
       merchant.value = target.merchant ?? '';
-      paymentMethod.value = target.paymentMethod ?? '行動支付';
+      paymentMethod.value = target.paymentMethod ?? '';
       source.value = target.source ?? '';
       amount.value = target.amount !== null ? String(target.amount) : '';
       note.value = target.note ?? '';
@@ -196,18 +381,34 @@ watch(
         target.items && target.items.length > 0
           ? target.items.map((it) => ({
               ...it,
-              amount: target.foreignCurrency ? (it.foreignAmount ?? it.amount) : it.amount,
+              type: it.type ?? 'item',
+              quantity: it.quantity || 1,
+              unitPrice: target.foreignCurrency
+                ? Math.abs(it.foreignAmount ?? it.amount) / Math.max(1, it.quantity || 1)
+                : it.unitPrice || Math.abs(it.amount) / Math.max(1, it.quantity || 1),
             }))
-          : [{ id: '1', name: '', amount: target.foreignAmount ?? target.amount ?? 0 }];
+          : [
+              {
+                id: '1',
+                type: 'item',
+                name: '',
+                category: target.category,
+                quantity: 1,
+                unitPrice: target.foreignAmount ?? target.amount ?? 0,
+                amount: target.foreignAmount ?? target.amount ?? 0,
+              },
+            ];
       isForeignCard.value = Boolean(target.foreignCurrency);
-      foreignCurrency.value = target.foreignCurrency ?? 'JPY';
+      foreignCurrency.value = target.foreignCurrency ?? foreignCurrencyOptions.value[0]?.code ?? '';
       foreignFee.value = target.fee !== undefined ? String(target.fee) : '0';
       pendingTwdAmount.value =
         target.settlementStatus === 'settled' && target.foreignCurrency && target.amount !== null
           ? String(Math.max(0, target.amount - (target.fee ?? 0)))
           : '';
       symbol.value = target.symbol ?? '';
+      assetName.value = target.assetName ?? '';
       quantity.value = target.quantity !== undefined ? String(target.quantity) : '';
+      quantityUnit.value = 'share';
       unitPrice.value = target.unitPrice !== undefined ? String(target.unitPrice) : '';
       fee.value = target.fee !== undefined ? String(target.fee) : '0';
       tax.value = target.tax !== undefined ? String(target.tax) : '0';
@@ -220,8 +421,8 @@ watch(
       }
       fromAccountId.value = target.accountId;
       toAccountId.value = target.toAccountId ?? EXTERNAL_FUND_ACCOUNT_ID;
-      externalFromCurrency.value = target.fromCurrency ?? 'TWD';
-      externalToCurrency.value = target.toCurrency ?? 'TWD';
+      externalFromCurrency.value = target.fromCurrency ?? BASE_CURRENCY_CODE;
+      externalToCurrency.value = target.toCurrency ?? BASE_CURRENCY_CODE;
       fromAmount.value = target.amount !== null ? String(target.amount) : '';
       toAmount.value = target.toAmount !== undefined ? String(target.toAmount) : '';
       transferFee.value = target.fee !== undefined ? String(target.fee) : '0';
@@ -240,13 +441,79 @@ function selectAccount(id: string): void {
   emit('update:selectedAccountId', id);
 }
 
-function addExpenseLine(): void {
-  items.value.push({ id: String(Date.now()), name: '', amount: 0 });
+function addExpenseLine(lineType: 'item' | 'discount' = 'item'): void {
+  const defaultCat = resolvePreferredCategory(expenseCategories.value);
+  items.value.push({
+    id: `${Date.now()}-${items.value.length}`,
+    type: lineType,
+    name: '',
+    category: defaultCat,
+    quantity: 1,
+    unitPrice: 0,
+    amount: 0,
+  });
 }
 
 function removeExpenseLine(idx: number): void {
   if (items.value.length <= 1) return;
   items.value.splice(idx, 1);
+}
+
+async function handleConfirmNewCategory(): Promise<void> {
+  const name = newCategoryName.value.trim();
+  if (!name) return;
+  const targetType = entryType.value === 'income' ? 'income' : 'expense';
+  await createSettingsCategory(name, targetType);
+  await loadOptions();
+  if (addingCategoryForLineIdx.value !== null && items.value[addingCategoryForLineIdx.value]) {
+    items.value[addingCategoryForLineIdx.value].category = name;
+  } else {
+    category.value = name;
+  }
+  newCategoryName.value = '';
+  addingCategory.value = false;
+  addingCategoryForLineIdx.value = null;
+}
+
+async function handleConfirmNewPayment(): Promise<void> {
+  const name = newPaymentName.value.trim();
+  if (!name) return;
+  await createSettingsPaymentMethod(name);
+  await loadOptions();
+  paymentMethod.value = name;
+  newPaymentName.value = '';
+  addingPayment.value = false;
+}
+
+async function handleConfirmNewSource(): Promise<void> {
+  const name = newSourceName.value.trim();
+  if (!name) return;
+  await createSettingsIncomeSource(name);
+  await loadOptions();
+  source.value = name;
+  newSourceName.value = '';
+  addingSource.value = false;
+}
+
+function handleSelectMerchant(item: SelectItem<string>): void {
+  merchant.value = item.name;
+  showMerchantPicker.value = false;
+}
+
+function handleSelectProduct(item: SelectItem<{ name: string; unitPrice: number; category: string }>): void {
+  if (itemPickerLineIdx.value === null) return;
+  const line = items.value[itemPickerLineIdx.value];
+  if (line && item.raw) {
+    line.name = item.raw.name;
+    line.unitPrice = item.raw.unitPrice;
+    if (item.raw.category) line.category = item.raw.category;
+  }
+  itemPickerLineIdx.value = null;
+}
+
+function handleSymbolSelect(payload: SymbolSearchSelectPayload): void {
+  symbol.value = payload.symbol;
+  assetName.value = payload.assetName;
 }
 
 function swapTransferAccounts(): void {
@@ -258,20 +525,41 @@ function swapTransferAccounts(): void {
   externalToCurrency.value = tmpCur;
 }
 
-function handleInvoiceApplied(payload: {
-  merchant?: string;
-  date?: string;
-  items?: Array<{ name: string; subtotal?: number; unitPrice?: number; quantity?: number }>;
-}): void {
+function handleInvoiceParsed(payload: ParsedInvoiceResult): void {
   if (payload.merchant) merchant.value = payload.merchant;
   if (payload.date) date.value = payload.date;
-  if (payload.items && payload.items.length > 0) {
-    items.value = payload.items.map((it, idx) => ({
-      id: `${Date.now()}-${idx}`,
+  const defaultCat = resolvePreferredCategory(expenseCategories.value);
+  const parsedLines: UnifiedExpenseLine[] = [];
+  for (let i = 0; i < (payload.items?.length ?? 0); i++) {
+    const it = payload.items[i];
+    const qty = Math.max(1, Number(it.quantity) || 1);
+    const up = Number(it.unitPrice) || 0;
+    const isDiscount = up < 0 || (Number(it.subtotal) || 0) < 0;
+    parsedLines.push({
+      id: `${Date.now()}-${i}`,
+      type: isDiscount ? 'discount' : 'item',
       name: it.name,
-      amount: it.subtotal ?? (it.unitPrice ?? 0) * (it.quantity ?? 1),
-    }));
+      category: it.category || defaultCat,
+      quantity: qty,
+      unitPrice: Math.abs(up),
+      amount: isDiscount ? -Math.abs(qty * up) : qty * up,
+    });
   }
+  for (let j = 0; j < (payload.discounts?.length ?? 0); j++) {
+    const d = payload.discounts![j];
+    const amt = Math.abs(Number(d.amount) || 0);
+    if (amt <= 0) continue;
+    parsedLines.push({
+      id: `${Date.now()}-d-${j}`,
+      type: 'discount',
+      name: d.name || '折扣',
+      category: d.category || defaultCat,
+      quantity: 1,
+      unitPrice: amt,
+      amount: -amt,
+    });
+  }
+  if (parsedLines.length > 0) items.value = parsedLines;
   showScanner.value = false;
 }
 
@@ -320,18 +608,27 @@ async function handleSubmit(): Promise<void> {
   if (isInvestment.value) {
     if (isStockTrade.value) {
       const sym = symbol.value.trim().toUpperCase();
-      const q = Number(quantity.value);
+      const q = effectiveShares.value;
       const p = Number(unitPrice.value);
       if (!sym || !Number.isFinite(q) || q <= 0 || !Number.isFinite(p) || p <= 0) {
         formError.value = '請填寫標的、股數與單價';
         return;
       }
-      const lotAllocations =
-        isSellTrade.value && allocationMode.value === 'manual'
-          ? availableSellLots.value
-              .map((l) => ({ lotId: l.id, quantity: Number(manualLotQty.value[l.id]) || 0 }))
-              .filter((a) => a.quantity > 0)
-          : undefined;
+      if (isSellTrade.value && q > totalAvailableShares.value) {
+        formError.value = `賣出股數超過持倉（剩 ${totalAvailableShares.value} 股）`;
+        return;
+      }
+      let lotAllocations: Array<{ lotId: string; quantity: number }> | undefined;
+      if (isSellTrade.value && allocationMode.value === 'manual') {
+        lotAllocations = availableSellLots.value
+          .map((l) => ({ lotId: l.id, quantity: Number(manualLotQty.value[l.id]) || 0 }))
+          .filter((a) => a.quantity > 0);
+        const allocSum = lotAllocations.reduce((s, a) => s + a.quantity, 0);
+        if (Math.abs(allocSum - q) > 1e-6) {
+          formError.value = `指定批次合計 ${allocSum} 股，需等於 ${q} 股`;
+          return;
+        }
+      }
       await props.repository.saveTransaction({
         id: props.editTarget?.id,
         accountId: accountId.value,
@@ -340,11 +637,12 @@ async function handleSubmit(): Promise<void> {
         date: date.value,
         amount: tradeTotalAmount.value,
         symbol: sym,
-        assetName: sym,
+        assetName: assetName.value.trim() || sym,
         quantity: q,
         unitPrice: p,
         fee: Number(fee.value) || 0,
         tax: isSellTrade.value ? Number(tax.value) || 0 : 0,
+        realizedPnl: isSellTrade.value ? sellPreview.value?.pnl : undefined,
         allocationMode: isSellTrade.value ? allocationMode.value : undefined,
         lotAllocations,
         settlementStatus: 'settled',
@@ -354,8 +652,8 @@ async function handleSubmit(): Promise<void> {
       return;
     }
 
-    const amt = Number(amount.value);
-    if (!Number.isFinite(amt) || amt <= 0) {
+    const gross = Number(amount.value);
+    if (!Number.isFinite(gross) || gross <= 0) {
       formError.value = '請輸入有效金額';
       return;
     }
@@ -365,8 +663,9 @@ async function handleSubmit(): Promise<void> {
       type: entryType.value,
       category: category.value,
       date: date.value,
-      amount: amt,
+      amount: dividendNetAmount.value,
       symbol: symbol.value.trim().toUpperCase() || undefined,
+      assetName: assetName.value.trim() || undefined,
       fee: Number(fee.value) || 0,
       settlementStatus: 'settled',
       note: note.value.trim() || undefined,
@@ -376,44 +675,57 @@ async function handleSubmit(): Promise<void> {
   }
 
   if (entryType.value === 'expense') {
-    const total = dailyItemsTotal.value;
-    if (!Number.isFinite(total) || total <= 0) {
-      formError.value = '請輸入有效品項金額';
+    const normalizedLines: UnifiedExpenseLine[] = items.value
+      .filter((it) => Number(it.unitPrice) > 0)
+      .map((it) => {
+        const qty = Math.max(1, Number(it.quantity) || 1);
+        const up = Math.abs(Number(it.unitPrice) || 0);
+        const amt = it.type === 'discount' ? -(qty * up) : qty * up;
+        return { ...it, quantity: qty, unitPrice: up, amount: amt };
+      });
+    const total = normalizedLines.reduce((s, it) => s + it.amount, 0);
+    if (normalizedLines.length === 0 || !Number.isFinite(total) || total <= 0) {
+      formError.value = '請輸入有效品項單價';
       return;
     }
+    const primaryCat = normalizedLines[0]?.category || '';
+
     if (isForeignCard.value) {
+      if (!foreignCurrency.value) {
+        formError.value = '請先於設定新增外幣';
+        return;
+      }
       const settledBase = pendingTwdAmount.value.trim() === '' ? null : Number(pendingTwdAmount.value);
       const cardFee = Number(foreignFee.value) || 0;
       const isPending = settledBase === null || !Number.isFinite(settledBase) || settledBase <= 0;
       const settledTotal = isPending ? null : Math.round(settledBase + cardFee);
 
-      const validItems = items.value.filter((it) => Number(it.amount) > 0);
       let mappedItems: UnifiedExpenseLine[];
       if (!isPending && settledTotal !== null && total > 0) {
         let rem = settledTotal;
-        mappedItems = validItems.map((it, i) => {
-          const orig = Number(it.amount);
-          if (i === validItems.length - 1) {
-            return { ...it, foreignAmount: orig, amount: Math.max(0, rem) };
+        mappedItems = normalizedLines.map((it, i) => {
+          const orig = it.amount;
+          if (i === normalizedLines.length - 1) {
+            return { ...it, foreignAmount: orig, amount: rem };
           }
           const share = Math.round((orig / total) * settledTotal);
           rem -= share;
           return { ...it, foreignAmount: orig, amount: share };
         });
       } else {
-        mappedItems = validItems.map((it) => ({ ...it, foreignAmount: Number(it.amount) }));
+        mappedItems = normalizedLines.map((it) => ({ ...it, foreignAmount: it.amount }));
       }
 
       await props.repository.saveTransaction({
         id: props.editTarget?.id,
         accountId: accountId.value,
         type: 'expense',
-        category: category.value,
+        category: primaryCat,
         date: date.value,
         amount: settledTotal,
         fee: isPending ? 0 : cardFee,
         merchant: merchant.value.trim() || undefined,
-        paymentMethod: paymentMethod.value,
+        paymentMethod: paymentMethod.value || undefined,
         items: mappedItems,
         foreignCurrency: foreignCurrency.value,
         foreignAmount: total,
@@ -429,12 +741,12 @@ async function handleSubmit(): Promise<void> {
       id: props.editTarget?.id,
       accountId: accountId.value,
       type: 'expense',
-      category: category.value,
+      category: primaryCat,
       date: date.value,
       amount: total,
       merchant: merchant.value.trim() || undefined,
-      paymentMethod: paymentMethod.value,
-      items: items.value.filter((it) => Number(it.amount) > 0),
+      paymentMethod: paymentMethod.value || undefined,
+      items: normalizedLines,
       settlementStatus: 'settled',
       note: note.value.trim() || undefined,
     });
@@ -539,7 +851,7 @@ async function handleSubmit(): Promise<void> {
             v-model="externalFromCurrency"
             class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
           >
-            <option v-for="c in CURRENCY_OPTIONS" :key="c.code" :value="c.code">{{ c.label }}</option>
+            <option v-for="c in currencies" :key="c.code" :value="c.code">{{ c.label }}</option>
           </select>
         </div>
         <div v-if="toAccountId === EXTERNAL_FUND_ACCOUNT_ID">
@@ -549,7 +861,7 @@ async function handleSubmit(): Promise<void> {
             v-model="externalToCurrency"
             class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
           >
-            <option v-for="c in CURRENCY_OPTIONS" :key="c.code" :value="c.code">{{ c.label }}</option>
+            <option v-for="c in currencies" :key="c.code" :value="c.code">{{ c.label }}</option>
           </select>
         </div>
       </div>
@@ -567,7 +879,7 @@ async function handleSubmit(): Promise<void> {
       <div class="grid gap-3" :class="isCrossCurrencyTransfer ? 'grid-cols-2' : 'grid-cols-1'">
         <div>
           <label for="transfer-from-amount" class="block text-xs font-semibold text-sand-muted mb-1">
-            轉出金額（{{ getCurrencyLabel(fromCurrency) }}）
+            轉出金額（{{ getCurrencyLabelFromList(fromCurrency, currencies) }}）
           </label>
           <input
             id="transfer-from-amount"
@@ -579,7 +891,7 @@ async function handleSubmit(): Promise<void> {
         </div>
         <div v-if="isCrossCurrencyTransfer">
           <label for="transfer-to-amount" class="block text-xs font-semibold text-primary-600 mb-1">
-            轉入金額（{{ getCurrencyLabel(toCurrency) }}）
+            轉入金額（{{ getCurrencyLabelFromList(toCurrency, currencies) }}）
           </label>
           <input
             id="transfer-to-amount"
@@ -623,7 +935,7 @@ async function handleSubmit(): Promise<void> {
         <span class="tabular-nums">
           {{
             computedExchangeRate
-              ? `1 ${getCurrencyLabel(toCurrency)} = ${computedExchangeRate.toFixed(4)} ${getCurrencyLabel(fromCurrency)}`
+              ? `1 ${getCurrencyLabelFromList(toCurrency, currencies)} = ${computedExchangeRate.toFixed(4)} ${getCurrencyLabelFromList(fromCurrency, currencies)}`
               : '-'
           }}
         </span>
@@ -651,7 +963,7 @@ async function handleSubmit(): Promise<void> {
             @change="selectAccount(($event.target as HTMLSelectElement).value)"
           >
             <option v-for="a in accounts" :key="a.id" :value="a.id">
-              {{ a.name }}（{{ getCurrencyLabel(a.currency) }}）
+              {{ a.name }}（{{ getCurrencyLabelFromList(a.currency, currencies) }}）
             </option>
           </select>
         </div>
@@ -666,11 +978,11 @@ async function handleSubmit(): Promise<void> {
         </div>
       </div>
 
-      <div>
+      <div v-if="isInvestment">
         <div class="text-xs font-semibold text-sand-muted mb-1.5">分類</div>
         <div class="flex flex-wrap gap-1.5" aria-label="分類選擇">
           <button
-            v-for="cat in categories"
+            v-for="cat in investmentCategories"
             :key="cat"
             type="button"
             class="px-3 py-1 rounded-md text-xs font-semibold transition-colors"
@@ -687,68 +999,208 @@ async function handleSubmit(): Promise<void> {
       </div>
 
       <template v-if="!isInvestment && entryType === 'expense'">
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label for="entry-merchant" class="block text-xs font-semibold text-sand-muted mb-1">店家</label>
-            <input
-              id="entry-merchant"
-              v-model="merchant"
-              type="text"
-              class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
-            />
-          </div>
-          <div>
-            <label for="entry-payment" class="block text-xs font-semibold text-sand-muted mb-1">支付方式</label>
-            <select
-              id="entry-payment"
-              v-model="paymentMethod"
-              class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between">
+            <label for="entry-merchant" class="text-xs font-semibold text-sand-muted">店家</label>
+            <button
+              v-if="merchantHistory.length > 0"
+              type="button"
+              data-testid="btn-pick-merchant"
+              class="inline-flex items-center gap-0.5 text-xs font-bold text-primary-600"
+              @click="showMerchantPicker = true"
             >
-              <option value="行動支付">行動支付</option>
-              <option value="信用卡">信用卡</option>
-              <option value="現金">現金</option>
-              <option value="轉帳">轉帳</option>
-            </select>
+              <ListFilter class="w-3.5 h-3.5" /> 選擇
+            </button>
+          </div>
+          <input
+            id="entry-merchant"
+            v-model="merchant"
+            type="text"
+            class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
+          />
+          <div v-if="preferredMerchants.length > 0" class="flex flex-wrap gap-1 pt-0.5">
+            <button
+              v-for="m in preferredMerchants"
+              :key="m"
+              type="button"
+              class="px-2 py-0.5 rounded-md bg-sand-soft text-xs font-medium text-sand-ink hover:bg-primary-50"
+              @click="merchant = m"
+            >
+              ★ {{ m }}
+            </button>
           </div>
         </div>
 
-        <div class="space-y-2">
+        <div class="space-y-1.5">
           <div class="flex items-center justify-between">
-            <span class="text-xs font-semibold text-sand-muted">
-              品項（{{ isForeignCard ? getCurrencyLabel(foreignCurrency) : getCurrencyLabel(activeAccount?.currency || 'TWD') }}）
-            </span>
+            <label for="entry-payment" class="text-xs font-semibold text-sand-muted">支付方式</label>
             <button
               type="button"
-              aria-label="新增品項"
+              data-testid="btn-inline-add-payment"
               class="inline-flex items-center gap-0.5 text-xs font-bold text-primary-600"
-              @click="addExpenseLine"
+              @click="addingPayment = !addingPayment"
             >
               <Plus class="w-3.5 h-3.5" /> 新增
             </button>
           </div>
-          <div v-for="(line, idx) in items" :key="line.id" class="flex items-center gap-2">
+          <div v-if="addingPayment || paymentMethods.length === 0" class="flex gap-2">
             <input
-              v-model="line.name"
+              v-model="newPaymentName"
               type="text"
-              placeholder="品名"
+              placeholder="新增支付方式"
               class="flex-1 rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
             />
+            <button
+              type="button"
+              data-testid="btn-confirm-inline-payment"
+              class="px-3 py-2 rounded-lg bg-primary-600 text-white text-xs font-bold"
+              @click="handleConfirmNewPayment"
+            >
+              加入
+            </button>
+          </div>
+          <select
+            v-else
+            id="entry-payment"
+            v-model="paymentMethod"
+            class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
+          >
+            <option value="">選擇支付</option>
+            <option v-for="pm in paymentMethods" :key="pm.id" :value="pm.name">{{ pm.name }}</option>
+          </select>
+        </div>
+
+        <div class="space-y-2.5 pt-1 border-t border-sand-border">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold text-sand-muted">
+              品項（{{
+                isForeignCard && foreignCurrency
+                  ? getCurrencyLabelFromList(foreignCurrency, currencies)
+                  : getCurrencyLabelFromList(activeAccount?.currency || BASE_CURRENCY_CODE, currencies)
+              }}）
+            </span>
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                class="inline-flex items-center gap-0.5 text-xs font-bold text-primary-600"
+                @click="addExpenseLine('item')"
+              >
+                <Plus class="w-3.5 h-3.5" /> 品項
+              </button>
+              <button
+                type="button"
+                data-testid="btn-add-discount-line"
+                class="inline-flex items-center gap-0.5 text-xs font-bold text-gold-text"
+                @click="addExpenseLine('discount')"
+              >
+                <Plus class="w-3.5 h-3.5" /> 折扣
+              </button>
+            </div>
+          </div>
+
+          <div
+            v-for="(line, idx) in items"
+            :key="line.id"
+            class="rounded-lg border p-2.5 space-y-2"
+            :class="line.type === 'discount' ? 'border-gold/40 bg-gold-soft/40' : 'border-sand-border bg-sand-bg'"
+          >
+            <div class="flex items-center gap-2">
+              <span
+                class="px-1.5 py-0.5 rounded text-xs font-bold shrink-0"
+                :class="line.type === 'discount' ? 'bg-gold-soft text-gold-text' : 'bg-white text-sand-muted'"
+              >
+                {{ line.type === 'discount' ? '折' : '品' }}
+              </span>
+              <input
+                v-model="line.name"
+                type="text"
+                :placeholder="line.type === 'discount' ? '折扣名稱' : '品名'"
+                class="flex-1 rounded-md bg-white border border-sand-border px-2 py-1.5 text-xs font-semibold"
+              />
+              <button
+                v-if="merchantItems.length > 0 && line.type === 'item'"
+                type="button"
+                data-testid="btn-pick-product"
+                class="px-2 py-1 rounded-md bg-white border border-sand-border text-xs font-bold text-primary-600"
+                @click="itemPickerLineIdx = idx"
+              >
+                選
+              </button>
+              <button
+                v-if="items.length > 1"
+                type="button"
+                aria-label="移除品項"
+                class="p-1 text-sand-muted hover:text-rose-600"
+                @click="removeExpenseLine(idx)"
+              >
+                <Trash2 class="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div class="grid grid-cols-3 gap-2">
+              <div class="flex items-center gap-1">
+                <select
+                  v-model="line.category"
+                  aria-label="品項分類"
+                  class="w-full rounded-md bg-white border border-sand-border px-1.5 py-1.5 text-xs font-semibold"
+                  @change="
+                    if (($event.target as HTMLSelectElement).value === '__add__') {
+                      addingCategory = true;
+                      addingCategoryForLineIdx = idx;
+                      line.category = '';
+                    }
+                  "
+                >
+                  <option value="">分類</option>
+                  <option v-for="c in expenseCategories" :key="c.id" :value="c.name">{{ c.name }}</option>
+                  <option value="__add__">+ 新增分類</option>
+                </select>
+              </div>
+              <input
+                v-model.number="line.quantity"
+                type="number"
+                min="1"
+                inputmode="decimal"
+                placeholder="數量"
+                class="rounded-md bg-white border border-sand-border px-2 py-1.5 text-xs font-semibold tabular-nums"
+              />
+              <input
+                v-model.number="line.unitPrice"
+                type="number"
+                inputmode="decimal"
+                placeholder="單價"
+                class="rounded-md bg-white border border-sand-border px-2 py-1.5 text-xs font-bold tabular-nums"
+              />
+            </div>
+          </div>
+
+          <div v-if="addingCategory" class="flex gap-2">
             <input
-              v-model.number="line.amount"
-              type="number"
-              inputmode="decimal"
-              placeholder="金額"
-              class="w-28 rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-bold tabular-nums"
+              v-model="newCategoryName"
+              type="text"
+              placeholder="新增分類名稱"
+              class="flex-1 rounded-lg bg-sand-bg border border-primary-200 px-2.5 py-2 text-xs font-semibold"
             />
             <button
-              v-if="items.length > 1"
               type="button"
-              aria-label="移除品項"
-              class="p-1.5 text-sand-muted hover:text-rose-600"
-              @click="removeExpenseLine(idx)"
+              data-testid="btn-confirm-inline-category"
+              class="px-3 py-2 rounded-lg bg-primary-600 text-white text-xs font-bold"
+              @click="handleConfirmNewCategory"
             >
-              <Trash2 class="w-3.5 h-3.5" />
+              加入
             </button>
+          </div>
+
+          <div class="flex justify-between text-xs font-bold pt-1">
+            <span class="text-sand-muted">合計</span>
+            <span class="tabular-nums">
+              {{
+                getCurrencySymbolFromList(
+                  isForeignCard && foreignCurrency ? foreignCurrency : (activeAccount?.currency || BASE_CURRENCY_CODE),
+                  currencies,
+                )
+              }}{{ dailyItemsTotal.toLocaleString('zh-TW', { maximumFractionDigits: 2 }) }}
+            </span>
           </div>
         </div>
 
@@ -769,62 +1221,130 @@ async function handleSubmit(): Promise<void> {
               class="h-4 w-4 accent-primary-600"
             />
           </div>
-          <div v-if="isForeignCard" class="grid grid-cols-3 gap-2 pt-1">
-            <div>
-              <label for="foreign-currency" class="block text-xs font-semibold text-sand-muted mb-1">外幣幣別</label>
-              <select
-                id="foreign-currency"
-                v-model="foreignCurrency"
-                class="w-full rounded-lg bg-white border border-sand-border px-2 py-1.5 text-xs font-semibold"
-              >
-                <option
-                  v-for="cur in CURRENCY_OPTIONS.filter((c) => c.code !== 'TWD')"
-                  :key="cur.code"
-                  :value="cur.code"
+          <div v-if="isForeignCard">
+            <div v-if="foreignCurrencyOptions.length === 0" class="text-xs font-semibold text-gold-text">
+              請先於設定新增外幣
+            </div>
+            <div v-else class="grid grid-cols-3 gap-2 pt-1">
+              <div>
+                <label for="foreign-currency" class="block text-xs font-semibold text-sand-muted mb-1">外幣幣別</label>
+                <select
+                  id="foreign-currency"
+                  v-model="foreignCurrency"
+                  class="w-full rounded-lg bg-white border border-sand-border px-2 py-1.5 text-xs font-semibold"
                 >
-                  {{ cur.label }}
-                </option>
-              </select>
-            </div>
-            <div>
-              <label for="foreign-twd-amount" class="block text-xs font-semibold text-sand-muted mb-1">台幣請款</label>
-              <input
-                id="foreign-twd-amount"
-                v-model="pendingTwdAmount"
-                type="number"
-                inputmode="decimal"
-                placeholder="待補"
-                class="w-full rounded-lg bg-white border border-sand-border px-2 py-1.5 text-xs font-semibold tabular-nums"
-              />
-            </div>
-            <div>
-              <label for="foreign-fee" class="block text-xs font-semibold text-sand-muted mb-1">手續費</label>
-              <input
-                id="foreign-fee"
-                v-model="foreignFee"
-                type="number"
-                inputmode="decimal"
-                class="w-full rounded-lg bg-white border border-sand-border px-2 py-1.5 text-xs font-semibold tabular-nums"
-              />
+                  <option v-for="cur in foreignCurrencyOptions" :key="cur.code" :value="cur.code">
+                    {{ cur.label }}
+                  </option>
+                </select>
+              </div>
+              <div>
+                <label for="foreign-twd-amount" class="block text-xs font-semibold text-sand-muted mb-1">台幣請款</label>
+                <input
+                  id="foreign-twd-amount"
+                  v-model="pendingTwdAmount"
+                  type="number"
+                  inputmode="decimal"
+                  placeholder="待補"
+                  class="w-full rounded-lg bg-white border border-sand-border px-2 py-1.5 text-xs font-semibold tabular-nums"
+                />
+              </div>
+              <div>
+                <label for="foreign-fee" class="block text-xs font-semibold text-sand-muted mb-1">手續費</label>
+                <input
+                  id="foreign-fee"
+                  v-model="foreignFee"
+                  type="number"
+                  inputmode="decimal"
+                  class="w-full rounded-lg bg-white border border-sand-border px-2 py-1.5 text-xs font-semibold tabular-nums"
+                />
+              </div>
             </div>
           </div>
         </div>
       </template>
 
       <template v-else-if="!isInvestment && entryType === 'income'">
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label for="entry-source" class="block text-xs font-semibold text-sand-muted mb-1">來源</label>
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold text-sand-muted">分類</span>
+            <button
+              type="button"
+              class="inline-flex items-center gap-0.5 text-xs font-bold text-primary-600"
+              @click="addingCategory = !addingCategory; addingCategoryForLineIdx = null;"
+            >
+              <Plus class="w-3.5 h-3.5" /> 新增
+            </button>
+          </div>
+          <div v-if="addingCategory || dailyCategoryList.length === 0" class="flex gap-2">
             <input
+              v-model="newCategoryName"
+              type="text"
+              placeholder="新增收入分類"
+              class="flex-1 rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
+            />
+            <button
+              type="button"
+              class="px-3 py-2 rounded-lg bg-primary-600 text-white text-xs font-bold"
+              @click="handleConfirmNewCategory"
+            >
+              加入
+            </button>
+          </div>
+          <div v-else class="flex flex-wrap gap-1.5">
+            <button
+              v-for="cat in dailyCategoryList"
+              :key="cat.id"
+              type="button"
+              class="px-3 py-1 rounded-md text-xs font-semibold"
+              :class="category === cat.name ? 'bg-primary-600 text-white' : 'bg-sand-soft text-sand-muted'"
+              @click="category = cat.name"
+            >
+              {{ cat.name }}
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3">
+          <div class="space-y-1">
+            <div class="flex items-center justify-between">
+              <label for="entry-source" class="text-xs font-semibold text-sand-muted">來源</label>
+              <button
+                type="button"
+                class="text-xs font-bold text-primary-600"
+                @click="addingSource = !addingSource"
+              >
+                + 新增
+              </button>
+            </div>
+            <div v-if="addingSource || incomeSources.length === 0" class="flex gap-1">
+              <input
+                v-model="newSourceName"
+                type="text"
+                placeholder="來源名稱"
+                class="w-full rounded-lg bg-sand-bg border border-sand-border px-2 py-2 text-xs font-semibold"
+              />
+              <button
+                type="button"
+                class="px-2 py-2 rounded-lg bg-primary-600 text-white text-xs font-bold shrink-0"
+                @click="handleConfirmNewSource"
+              >
+                加
+              </button>
+            </div>
+            <select
+              v-else
               id="entry-source"
               v-model="source"
-              type="text"
               class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
-            />
+            >
+              <option value="">選擇來源</option>
+              <option v-for="s in incomeSources" :key="s.id" :value="s.name">{{ s.name }}</option>
+            </select>
           </div>
           <div>
             <label for="entry-amount" class="block text-xs font-semibold text-sand-muted mb-1">
-              金額（{{ getCurrencyLabel(activeAccount?.currency || 'TWD') }}）
+              金額（{{ getCurrencyLabelFromList(activeAccount?.currency || BASE_CURRENCY_CODE, currencies) }}）
             </label>
             <input
               id="entry-amount"
@@ -840,16 +1360,39 @@ async function handleSubmit(): Promise<void> {
       <template v-else-if="isStockTrade">
         <div>
           <label for="inv-symbol" class="block text-xs font-semibold text-sand-muted mb-1">交易標的</label>
-          <input
+          <SymbolSearchInput
             id="inv-symbol"
             v-model="symbol"
-            type="text"
-            class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold uppercase"
+            v-model:asset-name="assetName"
+            :quick-chips="quickSymbolChips"
+            :local-symbols="savedSymbols"
+            placeholder="輸入代號或名稱"
+            @select="handleSymbolSelect"
           />
         </div>
         <div class="grid grid-cols-2 gap-3">
           <div>
-            <label for="inv-qty" class="block text-xs font-semibold text-sand-muted mb-1">成交股數</label>
+            <div class="flex items-center justify-between mb-1">
+              <label for="inv-qty" class="text-xs font-semibold text-sand-muted">成交數量</label>
+              <div v-if="isTwStockAccount" class="inline-flex rounded bg-sand-soft p-0.5 text-xs font-semibold">
+                <button
+                  type="button"
+                  class="px-1.5 rounded"
+                  :class="quantityUnit === 'share' ? 'bg-white text-primary-600' : 'text-sand-muted'"
+                  @click="quantityUnit = 'share'"
+                >
+                  股
+                </button>
+                <button
+                  type="button"
+                  class="px-1.5 rounded"
+                  :class="quantityUnit === 'lot' ? 'bg-white text-primary-600' : 'text-sand-muted'"
+                  @click="quantityUnit = 'lot'"
+                >
+                  張
+                </button>
+              </div>
+            </div>
             <input
               id="inv-qty"
               v-model="quantity"
@@ -921,36 +1464,49 @@ async function handleSubmit(): Promise<void> {
                 type="number"
                 :max="lot.remainingQuantity"
                 min="0"
-                placeholder="沖銷股數"
+                placeholder="股數"
                 class="w-24 rounded-md bg-white border border-sand-border px-2 py-1 text-xs font-bold tabular-nums"
               />
             </div>
+          </div>
+
+          <div
+            v-if="sellPreview"
+            data-testid="sell-pnl-preview"
+            class="rounded-lg bg-primary-50 px-3 py-2 flex items-center justify-between text-xs font-semibold"
+          >
+            <span class="text-primary-700">預估損益</span>
+            <span class="tabular-nums font-bold" :class="sellPreview.pnl >= 0 ? 'text-emerald-700' : 'text-rose-600'">
+              {{ sellPreview.pnl >= 0 ? '+' : '' }}{{ sellPreview.pnl.toLocaleString('zh-TW', { maximumFractionDigits: 2 }) }}
+            </span>
           </div>
         </div>
 
         <div class="flex items-center justify-between pt-2 border-t border-sand-border text-sm font-bold">
           <span class="text-sand-muted text-xs">總金額</span>
           <span class="tabular-nums">
-            {{ getCurrencySymbol(activeAccount?.currency || 'TWD')
+            {{ getCurrencySymbolFromList(activeAccount?.currency || BASE_CURRENCY_CODE, currencies)
             }}{{ tradeTotalAmount.toLocaleString('zh-TW', { maximumFractionDigits: 2 }) }}
           </span>
         </div>
       </template>
 
       <template v-else>
+        <div>
+          <label for="inv-div-symbol" class="block text-xs font-semibold text-sand-muted mb-1">交易標的</label>
+          <SymbolSearchInput
+            id="inv-div-symbol"
+            v-model="symbol"
+            v-model:asset-name="assetName"
+            :quick-chips="quickSymbolChips"
+            :local-symbols="savedSymbols"
+            placeholder="選填代號或名稱"
+            @select="handleSymbolSelect"
+          />
+        </div>
         <div class="grid grid-cols-2 gap-3">
           <div>
-            <label for="inv-div-symbol" class="block text-xs font-semibold text-sand-muted mb-1">交易標的</label>
-            <input
-              id="inv-div-symbol"
-              v-model="symbol"
-              type="text"
-              placeholder="選填"
-              class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold uppercase"
-            />
-          </div>
-          <div>
-            <label for="inv-div-amount" class="block text-xs font-semibold text-sand-muted mb-1">實領金額</label>
+            <label for="inv-div-amount" class="block text-xs font-semibold text-sand-muted mb-1">配息總額</label>
             <input
               id="inv-div-amount"
               v-model="amount"
@@ -959,6 +1515,23 @@ async function handleSubmit(): Promise<void> {
               class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-sm font-bold tabular-nums"
             />
           </div>
+          <div>
+            <label for="inv-div-fee" class="block text-xs font-semibold text-sand-muted mb-1">預扣稅費</label>
+            <input
+              id="inv-div-fee"
+              v-model="fee"
+              type="number"
+              inputmode="decimal"
+              class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-sm font-semibold tabular-nums"
+            />
+          </div>
+        </div>
+        <div class="flex justify-between text-xs font-bold pt-1 border-t border-sand-border">
+          <span class="text-sand-muted">實領淨額</span>
+          <span class="tabular-nums">
+            {{ getCurrencySymbolFromList(activeAccount?.currency || BASE_CURRENCY_CODE, currencies)
+            }}{{ dividendNetAmount.toLocaleString('zh-TW', { maximumFractionDigits: 2 }) }}
+          </span>
         </div>
       </template>
 
@@ -996,8 +1569,25 @@ async function handleSubmit(): Promise<void> {
     <InvoiceScannerModal
       v-if="showScanner"
       :is-open="showScanner"
+      :categories="expenseCategories.map((c) => c.name)"
       @close="showScanner = false"
-      @apply="handleInvoiceApplied"
+      @parsed="handleInvoiceParsed"
+    />
+
+    <SelectModal
+      :is-open="showMerchantPicker"
+      title="選擇店家"
+      :items="merchantSelectItems"
+      @select="handleSelectMerchant"
+      @close="showMerchantPicker = false"
+    />
+
+    <SelectModal
+      :is-open="itemPickerLineIdx !== null"
+      title="歷史品項"
+      :items="productSelectItems"
+      @select="handleSelectProduct"
+      @close="itemPickerLineIdx = null"
     />
   </form>
 </template>

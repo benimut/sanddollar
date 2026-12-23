@@ -7,14 +7,16 @@ export { unifiedRepository } from './repository';
 export {
   DEFAULT_DAILY_ACCOUNT_ID,
   EXTERNAL_FUND_ACCOUNT_ID,
-  CURRENCY_OPTIONS,
-  getCurrencyLabel,
-  getCurrencySymbol,
+  BASE_CURRENCY_CODE,
+  BASE_CURRENCY,
+  getCurrencyLabelFromList,
+  getCurrencySymbolFromList,
 } from './types';
 export type {
   UnifiedTab,
   UnifiedAccount,
   UnifiedAccountKind,
+  UnifiedCurrency,
   UnifiedTransaction,
   UnifiedTransactionType,
   UnifiedHolding,
@@ -24,4 +26,6 @@ export type {
   StockSplitInput,
   FxValuationResult,
   NewAccountInput,
+  UpdateAccountInput,
+  UnifiedBackupPreview,
 } from './types';
