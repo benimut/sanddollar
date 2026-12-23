@@ -13,6 +13,7 @@ import {
   getRewards,
   getDistinctMerchants,
   getItemsByMerchant,
+  getLastPaymentMethodByMerchant,
   getDistinctIncomeSources,
   addIncomeSource,
 } from '@/db';
@@ -724,7 +725,6 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
         updatedAt: 200,
       });
 
-      // 故意在較晚時間補記較舊消費日期的記錄，確認仍以較新消費日期為準
       await addExpense({
         date: '2026-11-01',
         merchant: '全聯',
@@ -819,7 +819,50 @@ describe('Dexie.js 本地資料庫模型與儲存操作 (TrackerDatabase & db se
       clearMerchantItemsCache();
       expect(await getItemsByMerchant('快取超商', 'discount')).toEqual([]);
     });
+
+    it('getLastPaymentMethodByMerchant 應依消費日期與時間回傳店家最後一次支付方式，無紀錄回傳 null', async () => {
+      expect(await getLastPaymentMethodByMerchant('')).toBeNull();
+      expect(await getLastPaymentMethodByMerchant('不存在店家')).toBeNull();
+
+      await addExpense({
+        date: '2026-11-05',
+        merchant: '星巴克',
+        paymentMethod: '玉山卡',
+        totalAmount: 150,
+        isForeign: false,
+        items: [],
+        createdAt: 100,
+        updatedAt: 100,
+      });
+
+      await addExpense({
+        date: '2026-11-01',
+        merchant: '星巴克',
+        paymentMethod: '現金',
+        totalAmount: 100,
+        isForeign: false,
+        items: [],
+        createdAt: 500,
+        updatedAt: 500,
+      });
+
+      expect(await getLastPaymentMethodByMerchant('星巴克')).toBe('玉山卡');
+
+      await addExpense({
+        date: '2026-11-05',
+        merchant: '星巴克',
+        paymentMethod: 'LINE Pay',
+        totalAmount: 160,
+        isForeign: false,
+        items: [],
+        createdAt: 200,
+        updatedAt: 200,
+      });
+
+      expect(await getLastPaymentMethodByMerchant('星巴克')).toBe('LINE Pay');
+    });
   });
 });
+
 
 

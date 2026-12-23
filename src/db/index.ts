@@ -884,6 +884,14 @@ export function cacheMerchantItems(merchant: string, items: ExpenseItem[]): void
   merchantItemsCache.set(cleanMerchant, list);
 }
 
+function compareExpensesChronologically(a: ExpenseRecord, b: ExpenseRecord): number {
+  const dateDiff = (a.date || '').localeCompare(b.date || '');
+  if (dateDiff !== 0) return dateDiff;
+  const timeDiff = (a.updatedAt ?? a.createdAt ?? 0) - (b.updatedAt ?? b.createdAt ?? 0);
+  if (timeDiff !== 0) return timeDiff;
+  return (a.id ?? 0) - (b.id ?? 0);
+}
+
 export async function getItemsByMerchant(
   merchant: string,
   type: 'item' | 'discount' = 'item'
@@ -912,13 +920,7 @@ export async function getItemsByMerchant(
     .equals(cleanMerchant)
     .toArray();
 
-  expenses.sort((a, b) => {
-    const dateDiff = (a.date || '').localeCompare(b.date || '');
-    if (dateDiff !== 0) return dateDiff;
-    const timeDiff = (a.updatedAt ?? a.createdAt ?? 0) - (b.updatedAt ?? b.createdAt ?? 0);
-    if (timeDiff !== 0) return timeDiff;
-    return (a.id ?? 0) - (b.id ?? 0);
-  });
+  expenses.sort(compareExpensesChronologically);
 
   for (const expense of expenses) {
     if (!expense.items || !Array.isArray(expense.items)) {
@@ -943,4 +945,31 @@ export async function getItemsByMerchant(
   }
 
   return sortByNameNaturally(Array.from(itemMap.values()));
+}
+
+export async function getLastPaymentMethodByMerchant(merchant: string): Promise<string | null> {
+  if (!merchant || merchant.trim() === '') {
+    return null;
+  }
+
+  const cleanMerchant = merchant.trim();
+  const expenses = await db.expenses
+    .where('merchant')
+    .equals(cleanMerchant)
+    .toArray();
+
+  if (expenses.length === 0) {
+    return null;
+  }
+
+  expenses.sort(compareExpensesChronologically);
+
+  for (let i = expenses.length - 1; i >= 0; i--) {
+    const pm = expenses[i]?.paymentMethod?.trim();
+    if (pm) {
+      return pm;
+    }
+  }
+
+  return null;
 }

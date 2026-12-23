@@ -2,6 +2,7 @@ export {
   addExpense,
   updateExpense,
   getItemsByMerchant,
+  getLastPaymentMethodByMerchant,
   cacheMerchantItems,
   getPaymentMethods,
   getPreferredPaymentMethod,
