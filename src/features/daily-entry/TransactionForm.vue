@@ -64,15 +64,14 @@ onUnmounted(() => {
 
 <template>
   <div class="space-y-4">
-    <!-- 頂部模式切換 Tabs：支出 / 收入 / 回饋 -->
-    <div class="flex rounded-xl bg-slate-200 p-1" role="tablist">
+    <div class="flex rounded-xl bg-sand-soft p-1" role="tablist">
       <button
         id="tab-expense"
         type="button"
         role="tab"
         :aria-selected="mode === 'expense'"
         class="flex-1 py-2 text-sm font-semibold rounded-lg transition-all"
-        :class="mode === 'expense' ? 'bg-white text-teal-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'"
+        :class="mode === 'expense' ? 'bg-white text-primary-600 shadow-sm' : 'text-sand-muted hover:text-sand-ink'"
         @click="mode = 'expense'"
       >
         支出
@@ -83,7 +82,7 @@ onUnmounted(() => {
         role="tab"
         :aria-selected="mode === 'income'"
         class="flex-1 py-2 text-sm font-semibold rounded-lg transition-all"
-        :class="mode === 'income' ? 'bg-white text-teal-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'"
+        :class="mode === 'income' ? 'bg-white text-primary-600 shadow-sm' : 'text-sand-muted hover:text-sand-ink'"
         @click="mode = 'income'"
       >
         收入
@@ -94,7 +93,7 @@ onUnmounted(() => {
         role="tab"
         :aria-selected="mode === 'reward'"
         class="flex-1 py-2 text-sm font-semibold rounded-lg transition-all"
-        :class="mode === 'reward' ? 'bg-white text-teal-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'"
+        :class="mode === 'reward' ? 'bg-white text-primary-600 shadow-sm' : 'text-sand-muted hover:text-sand-ink'"
         @click="mode = 'reward'"
       >
         回饋

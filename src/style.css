@@ -6,6 +6,17 @@ html, body {
   margin: 0;
   padding: 0;
   height: 100%;
+  background-color: #F7F5F0;
+  color: #1C2422;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   -webkit-tap-highlight-color: transparent;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
