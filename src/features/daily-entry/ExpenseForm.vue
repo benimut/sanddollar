@@ -5,6 +5,7 @@ import {
   addExpense,
   updateExpense,
   getItemsByMerchant,
+  getLastPaymentMethodByMerchant,
   cacheMerchantItems,
   getPaymentMethods,
   getPreferredPaymentMethod,
@@ -160,14 +161,53 @@ const itemModalType = ref<'item' | 'discount'>('item');
 const itemOptions = ref<SelectItem<HistoryItemRaw>[]>([]);
 const activeItemIndex = ref<number>(0);
 
+let merchantPaymentRequestSeq = 0;
+
+function applyDefaultPaymentMethod() {
+  if (paymentMethodList.value.length === 0) {
+    paymentMethod.value = '__add_new__';
+    isAddingPayment.value = true;
+  } else {
+    paymentMethod.value = defaultPaymentMethod.value || paymentMethodList.value[0];
+    isAddingPayment.value = false;
+  }
+}
+
+async function syncPaymentMethodForMerchant(rawMerchant: string) {
+  if (isEditMode.value || !isListsLoaded.value) return;
+  const cleanMerchant = rawMerchant.trim();
+  const requestId = ++merchantPaymentRequestSeq;
+
+  if (!cleanMerchant) {
+    applyDefaultPaymentMethod();
+    return;
+  }
+
+  try {
+    const lastPayment = await getLastPaymentMethodByMerchant(cleanMerchant);
+    if (requestId !== merchantPaymentRequestSeq || isEditMode.value) return;
+    if (lastPayment && paymentMethodList.value.includes(lastPayment)) {
+      paymentMethod.value = lastPayment;
+      isAddingPayment.value = false;
+      return;
+    }
+  } catch {
+    if (requestId !== merchantPaymentRequestSeq || isEditMode.value) return;
+  }
+
+  applyDefaultPaymentMethod();
+}
+
 watch(merchant, async (val) => {
-  if (val && val.trim()) {
+  const cleanMerchant = val ? val.trim() : '';
+  if (cleanMerchant) {
     try {
-      await getItemsByMerchant(val.trim());
+      await getItemsByMerchant(cleanMerchant);
     } catch {
       // 容錯
     }
   }
+  await syncPaymentMethodForMerchant(val || '');
 });
 
 function isValidFormItem(item: FormItem): boolean {
@@ -1515,7 +1555,6 @@ async function handleSaveExpense() {
       @close="isMerchantModalOpen = false"
     />
 
-    <!-- 商品 / 折扣全螢幕挑選彈窗 (依名稱自然排序) -->
     <SelectModal
       :is-open="isItemModalOpen"
       :title="itemModalType === 'discount' ? '選擇折扣' : '選擇商品'"
