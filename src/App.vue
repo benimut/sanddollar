@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, defineAsyncComponent } from 'vue';
+import { ref, onMounted, defineAsyncComponent } from 'vue';
 import { List, Plus, Wallet, LineChart, Settings } from 'lucide-vue-next';
 import {
   UnifiedLedgerView,
@@ -7,23 +7,16 @@ import {
   UnifiedAssetsView,
   UnifiedReportView,
   UnifiedSettingsView,
-  loadUnifiedAccountOptions,
+  unifiedRepository,
   DEFAULT_DAILY_ACCOUNT_ID,
-  ALL_INVESTMENT_ACCOUNT_ID,
-  buildInvestmentAccountOptionId,
   type UnifiedTab,
-  type UnifiedAccountOption,
+  type UnifiedAccount,
+  type UnifiedTransaction,
+  type UnifiedHolding,
   type ReportSubTab,
-  type SettingsSubTab,
+  type UnifiedTransactionType,
 } from '@/features/unified-shell';
-import { useInvestmentPreferences } from './investment/composables/useInvestmentPreferences';
 import { checkAndSyncMarketBackup } from './investment/utils/marketApi';
-import type { TransactionEditTarget } from './types';
-import type {
-  InvestmentEvent,
-  InvestmentFormPreset,
-  InvestmentReportPreset,
-} from './types/investment';
 
 const StealthWatchlistReport = defineAsyncComponent(() =>
   import('@/features/investment-report').then((m) => m.StealthWatchlistReport)
@@ -32,7 +25,6 @@ const StealthWatchlistReport = defineAsyncComponent(() =>
 function readInitialRouteIntent(): {
   tab: UnifiedTab;
   reportSubTab: ReportSubTab;
-  settingsSubTab: SettingsSubTab;
   openBugReport: boolean;
   openStealthDocs: boolean;
 } {
@@ -40,7 +32,6 @@ function readInitialRouteIntent(): {
     return {
       tab: 'entry',
       reportSubTab: 'daily',
-      settingsSubTab: 'daily',
       openBugReport: false,
       openStealthDocs: false,
     };
@@ -59,7 +50,6 @@ function readInitialRouteIntent(): {
   return {
     tab,
     reportSubTab: openStealthDocs || openInvestment ? 'investment' : 'daily',
-    settingsSubTab: 'daily',
     openBugReport,
     openStealthDocs,
   };
@@ -70,45 +60,48 @@ const initialIntent = readInitialRouteIntent();
 const isStealthDocsOpen = ref<boolean>(initialIntent.openStealthDocs);
 const activeTab = ref<UnifiedTab>(initialIntent.tab);
 const reportSubTab = ref<ReportSubTab>(initialIntent.reportSubTab);
-const settingsSubTab = ref<SettingsSubTab>(initialIntent.settingsSubTab);
 
-const accounts = ref<UnifiedAccountOption[]>([
-  { id: DEFAULT_DAILY_ACCOUNT_ID, name: '台幣日常', kind: 'daily', currency: 'TWD' },
-  { id: ALL_INVESTMENT_ACCOUNT_ID, name: '全部投資', kind: 'investment', currency: 'TWD' },
+const accounts = ref<UnifiedAccount[]>([
+  {
+    id: DEFAULT_DAILY_ACCOUNT_ID,
+    name: '台幣日常',
+    kind: 'daily',
+    currency: 'TWD',
+    initialBalance: 0,
+    initialDate: '2026-01-01',
+    balance: 0,
+    isDefault: true,
+    canDelete: false,
+  },
 ]);
-const selectedAccountId = ref<string>(DEFAULT_DAILY_ACCOUNT_ID);
+const transactions = ref<UnifiedTransaction[]>([]);
+const holdings = ref<UnifiedHolding[]>([]);
+const selectedAccountId = ref<string>('all');
 
-const { pnlScheme } = useInvestmentPreferences();
-const investmentFormPreset = ref<InvestmentFormPreset | undefined>(undefined);
-const investmentReportPreset = ref<InvestmentReportPreset | undefined>(undefined);
-const editingInvestmentEvent = ref<InvestmentEvent | null>(null);
-const editingTransaction = ref<TransactionEditTarget | null>(null);
+const editingTransaction = ref<UnifiedTransaction | null>(null);
+const entryPresetSymbol = ref<string | undefined>(undefined);
+const entryPresetType = ref<UnifiedTransactionType | undefined>(undefined);
+const entryPresetCategory = ref<string | undefined>(undefined);
 const autoOpenBugReport = ref(initialIntent.openBugReport);
 
-const entryAccounts = computed<UnifiedAccountOption[]>(() => {
-  const hasSpecificInv = accounts.value.some(
-    (a) => a.kind === 'investment' && a.investmentAccountId !== undefined
-  );
-  if (!hasSpecificInv) return accounts.value;
-  return accounts.value.filter((a) => a.id !== ALL_INVESTMENT_ACCOUNT_ID);
-});
+let refreshSeq = 0;
 
-const effectiveEntryAccountId = computed<string>(() => {
-  if (entryAccounts.value.some((a) => a.id === selectedAccountId.value)) {
-    return selectedAccountId.value;
-  }
-  const firstInv = entryAccounts.value.find((a) => a.kind === 'investment');
-  if (selectedAccountId.value === ALL_INVESTMENT_ACCOUNT_ID && firstInv) {
-    return firstInv.id;
-  }
-  return DEFAULT_DAILY_ACCOUNT_ID;
-});
-
-async function refreshAccounts(): Promise<void> {
-  const list = await loadUnifiedAccountOptions({ includeAllInvestment: true });
-  accounts.value = list;
-  if (!list.some((a) => a.id === selectedAccountId.value)) {
-    selectedAccountId.value = DEFAULT_DAILY_ACCOUNT_ID;
+async function refreshAll(): Promise<void> {
+  const seq = ++refreshSeq;
+  const [accList, txList, holdList] = await Promise.all([
+    unifiedRepository.listAccounts(),
+    unifiedRepository.listTransactions(),
+    unifiedRepository.listHoldings(),
+  ]);
+  if (seq !== refreshSeq) return;
+  accounts.value = accList;
+  transactions.value = txList;
+  holdings.value = holdList;
+  if (
+    selectedAccountId.value !== 'all' &&
+    !accList.some((a) => a.id === selectedAccountId.value)
+  ) {
+    selectedAccountId.value = 'all';
   }
 }
 
@@ -142,12 +135,11 @@ function handleExitStealthDocs(target: 'report' | 'settings' = 'report'): void {
   isStealthDocsOpen.value = false;
   activeTab.value = target;
   if (target === 'report') reportSubTab.value = 'investment';
-  if (target === 'settings') settingsSubTab.value = 'investment';
   syncStealthQueryParam(false);
 }
 
 onMounted(() => {
-  void refreshAccounts();
+  void refreshAll();
   void checkAndSyncMarketBackup().catch(() => undefined);
 
   if (typeof window === 'undefined' || !window.location.search) return;
@@ -173,93 +165,40 @@ onMounted(() => {
 
 function switchTab(targetTab: UnifiedTab): void {
   activeTab.value = targetTab;
-  editingInvestmentEvent.value = null;
-  investmentFormPreset.value = undefined;
-  investmentReportPreset.value = undefined;
-  if (targetTab === 'list' || targetTab === 'entry' || targetTab === 'assets') {
-    void refreshAccounts();
-  }
+  editingTransaction.value = null;
+  entryPresetSymbol.value = undefined;
+  entryPresetType.value = undefined;
+  entryPresetCategory.value = undefined;
+  void refreshAll();
 }
 
-function handleGoToInvestmentTrade(payload?: {
-  mode: 'buy' | 'sell';
-  accountId?: number;
-  symbol?: string;
-}): void {
-  editingInvestmentEvent.value = null;
-  editingTransaction.value = null;
-  investmentReportPreset.value = undefined;
-  if (payload?.accountId !== undefined) {
-    selectedAccountId.value = buildInvestmentAccountOptionId(payload.accountId);
-  } else {
-    selectedAccountId.value = ALL_INVESTMENT_ACCOUNT_ID;
-  }
-  investmentFormPreset.value = {
-    tab: 'trade',
-    tradeSide: payload?.mode ?? 'buy',
-    accountId: payload?.accountId,
-    symbol: payload?.symbol,
-  };
+function handleEditTransaction(tx: UnifiedTransaction): void {
+  editingTransaction.value = tx;
+  selectedAccountId.value = tx.accountId;
   activeTab.value = 'entry';
 }
 
-function handleGoToMarketChart(payload: { symbol: string }): void {
-  editingInvestmentEvent.value = null;
-  investmentFormPreset.value = undefined;
-  investmentReportPreset.value = {
-    subTab: 'market',
-    symbol: payload.symbol,
-  };
-  reportSubTab.value = 'investment';
-  activeTab.value = 'report';
-}
-
-function handleGoToInvestmentImport(): void {
-  editingInvestmentEvent.value = null;
-  investmentFormPreset.value = undefined;
-  investmentReportPreset.value = undefined;
-  settingsSubTab.value = 'investment';
-  activeTab.value = 'settings';
-}
-
-function handleEditInvestmentEvent(event: InvestmentEvent): void {
+async function handleEntrySaved(): Promise<void> {
   editingTransaction.value = null;
-  investmentFormPreset.value = undefined;
-  editingInvestmentEvent.value = event;
-  selectedAccountId.value = buildInvestmentAccountOptionId(event.accountId);
-  activeTab.value = 'entry';
-}
-
-function handleInvestmentFormSaved(): void {
-  editingInvestmentEvent.value = null;
-  investmentFormPreset.value = undefined;
+  entryPresetSymbol.value = undefined;
+  entryPresetType.value = undefined;
+  entryPresetCategory.value = undefined;
+  await refreshAll();
   activeTab.value = 'list';
 }
 
-function handleInvestmentFormCancel(): void {
-  const wasEditing = Boolean(editingInvestmentEvent.value);
-  editingInvestmentEvent.value = null;
-  investmentFormPreset.value = undefined;
-  if (wasEditing) {
-    activeTab.value = 'list';
-  }
-}
-
-function handleEditTransaction(payload: TransactionEditTarget): void {
-  editingInvestmentEvent.value = null;
-  editingTransaction.value = payload;
-  selectedAccountId.value = DEFAULT_DAILY_ACCOUNT_ID;
-  activeTab.value = 'entry';
-}
-
-function handleTransactionSaved(): void {
+function handleEntryCancel(): void {
   editingTransaction.value = null;
-  selectedAccountId.value = DEFAULT_DAILY_ACCOUNT_ID;
   activeTab.value = 'list';
 }
 
-function handleTransactionCancel(): void {
+function handleSellHolding(payload: { accountId: string; symbol: string }): void {
   editingTransaction.value = null;
+  selectedAccountId.value = payload.accountId;
+  entryPresetType.value = 'income';
+  entryPresetCategory.value = '賣出證券';
+  entryPresetSymbol.value = payload.symbol;
+  activeTab.value = 'entry';
 }
 
 const navItems = [
@@ -281,11 +220,7 @@ const navItems = [
     <header class="bg-white border-b border-sand-border sticky top-0 z-30">
       <div class="max-w-md mx-auto px-4 py-3 flex items-center justify-between">
         <div class="flex items-center gap-2">
-          <img
-            src="/favicon.png"
-            alt=""
-            class="w-6 h-6 rounded-md"
-          />
+          <img src="/favicon.png" alt="" class="w-6 h-6 rounded-md" />
           <h1 class="text-base font-bold tracking-tight text-sand-ink">Sand Dollar</h1>
         </div>
         <span class="text-xs font-semibold text-sand-muted">
@@ -298,43 +233,51 @@ const navItems = [
       <UnifiedLedgerView
         v-if="activeTab === 'list'"
         :accounts="accounts"
+        :transactions="transactions"
         :selected-account-id="selectedAccountId"
+        :repository="unifiedRepository"
         @update:selected-account-id="selectedAccountId = $event"
-        @edit-daily="handleEditTransaction"
-        @edit-investment="handleEditInvestmentEvent"
+        @edit="handleEditTransaction"
+        @changed="refreshAll"
       />
       <UnifiedEntryView
         v-else-if="activeTab === 'entry'"
-        :accounts="entryAccounts"
-        :selected-account-id="effectiveEntryAccountId"
-        :edit-daily-target="editingTransaction"
-        :edit-investment-event="editingInvestmentEvent"
-        :investment-preset="investmentFormPreset"
+        :accounts="accounts"
+        :holdings="holdings"
+        :selected-account-id="selectedAccountId"
+        :edit-target="editingTransaction"
+        :preset-symbol="entryPresetSymbol"
+        :preset-type="entryPresetType"
+        :preset-category="entryPresetCategory"
+        :repository="unifiedRepository"
         @update:selected-account-id="selectedAccountId = $event"
-        @saved-daily="handleTransactionSaved"
-        @cancel-daily="handleTransactionCancel"
-        @saved-investment="handleInvestmentFormSaved"
-        @cancel-investment="handleInvestmentFormCancel"
+        @saved="handleEntrySaved"
+        @cancel="handleEntryCancel"
       />
       <UnifiedAssetsView
         v-else-if="activeTab === 'assets'"
-        @go-to-trade="handleGoToInvestmentTrade"
-        @go-to-import="handleGoToInvestmentImport"
-        @go-to-market-chart="handleGoToMarketChart"
+        :accounts="accounts"
+        :holdings="holdings"
+        :repository="unifiedRepository"
+        @changed="refreshAll"
+        @sell-holding="handleSellHolding"
       />
       <UnifiedReportView
         v-else-if="activeTab === 'report'"
         :sub-tab="reportSubTab"
-        :pnl-scheme="pnlScheme"
-        :investment-preset="investmentReportPreset"
+        :accounts="accounts"
+        :transactions="transactions"
+        :holdings="holdings"
+        :repository="unifiedRepository"
         @update:sub-tab="reportSubTab = $event"
         @open-stealth-report="handleOpenStealthDocs"
       />
       <UnifiedSettingsView
         v-else-if="activeTab === 'settings'"
-        :sub-tab="settingsSubTab"
+        :accounts="accounts"
+        :repository="unifiedRepository"
         :auto-open-bug-report="autoOpenBugReport"
-        @update:sub-tab="settingsSubTab = $event"
+        @changed="refreshAll"
         @bug-report-handled="autoOpenBugReport = false"
       />
     </main>
