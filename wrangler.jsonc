@@ -28,6 +28,12 @@
       "enabled": false
     }
   },
+  "services": [
+    {
+      "binding": "GEMINI_PROXY",
+      "service": "sanddollar-gemini-proxy"
+    }
+  ],
   "d1_databases": [
     {
       "binding": "MARKET_DB",

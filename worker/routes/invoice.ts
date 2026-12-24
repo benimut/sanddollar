@@ -7,7 +7,8 @@ type SupportedModelId =
   | 'gemini-3.6-flash'
   | 'gemini-3.8-flash'
   | 'gemini-3.5-flash-lite'
-  | 'gemini-4-hydrogen';
+  | 'gemini-4-hydrogen'
+  | 'gemini-helium';
 
 type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 
@@ -109,8 +110,8 @@ interface InteractionApiResponse {
   error?: { message?: string; status?: string; code?: number };
 }
 
-/** Gemini Interactions REST API 端點 */
-const GEMINI_INTERACTIONS_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/interactions';
+/** 經 Service Binding 呼叫 sanddollar-gemini-proxy 之內部網址（主機名稱不會被實際解析） */
+const GEMINI_PROXY_URL = 'https://sanddollar-gemini-proxy/interactions';
 
 /** Gemini Interactions API 修訂版本標頭（啟用新版 steps 與 response_format 結構） */
 const GEMINI_API_REVISION = '2026-05-20';
@@ -159,6 +160,10 @@ const MODEL_THINKING_RULES: Record<
   'gemini-4-hydrogen': {
     allowed: ['low', 'medium', 'high'],
     defaultLevel: 'low',
+  },
+  'gemini-helium': {
+    allowed: ['minimal', 'low', 'medium', 'high'],
+    defaultLevel: 'minimal',
   },
 };
 
@@ -758,6 +763,14 @@ function toOptionalTokenCount(val: unknown): number | undefined {
 /**
  * 安全解析 Gemini API 拋出或回傳之錯誤訊息，擷取狀態碼與摘要（絕不外洩 API Key）
  */
+function describeWorkerRegion(request: Request, proxyColo?: string | null): string {
+  const cf = (request as Request & { cf?: { colo?: string; country?: string } }).cf;
+  const colo = cf?.colo || '未知';
+  const country = cf?.country || '未知';
+  const proxyPart = proxyColo ? `，Gemini 代理出口節點：${proxyColo}` : '';
+  return `Worker 執行節點：${colo}，請求來源國家：${country}${proxyPart}`;
+}
+
 function extractSafeGeminiError(err: unknown): { status?: number; summary: string } {
   if (!err || typeof err !== 'object') {
     return { summary: String(err || '未知錯誤').slice(0, 200) };
@@ -881,6 +894,14 @@ async function handleParseInvoice(request: Request, env: Env): Promise<Response>
     );
   }
 
+  const geminiProxy = env.GEMINI_PROXY;
+  if (!geminiProxy) {
+    return jsonResponse(
+      { error: '伺服器尚未綁定 GEMINI_PROXY，請先部署 sanddollar-gemini-proxy 並設定 Service Binding。' },
+      503
+    );
+  }
+
   const reqStartMs = performance.now();
   const extracted = await extractParseInvoiceRequest(request);
   if (!extracted.ok) {
@@ -911,7 +932,7 @@ async function handleParseInvoice(request: Request, env: Env): Promise<Response>
 
   try {
     const aiStartMs = performance.now();
-    const geminiResponse = await fetch(GEMINI_INTERACTIONS_ENDPOINT, {
+    const geminiResponse = await geminiProxy.fetch(GEMINI_PROXY_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -945,14 +966,15 @@ async function handleParseInvoice(request: Request, env: Env): Promise<Response>
 
     if (!geminiResponse.ok) {
       const errBodyText = await geminiResponse.text().catch(() => '');
+      const proxyColo = geminiResponse.headers.get('X-Proxy-Colo');
       const { status, summary } = extractSafeGeminiError({
         statusCode: geminiResponse.status,
         body: errBodyText,
       });
-      console.error('[parse-invoice] Gemini API 呼叫失敗:', status ?? 'unknown', summary);
+      console.error('[parse-invoice] Gemini API 呼叫失敗:', status ?? 'unknown', summary, describeWorkerRegion(request, proxyColo));
       const statusLabel = status ? `HTTP ${status}` : '呼叫異常';
       return jsonResponse(
-        { error: `紙本發票辨識失敗（${statusLabel}）：${summary}` },
+        { error: `紙本發票辨識失敗（${statusLabel}）：${summary}（${describeWorkerRegion(request, proxyColo)}）` },
         502
       );
     }
@@ -993,7 +1015,7 @@ async function handleParseInvoice(request: Request, env: Env): Promise<Response>
     console.error('[parse-invoice] Gemini API 連線異常:', status ?? 'unknown', summary);
     const statusLabel = status ? `HTTP ${status}` : '連線異常';
     return jsonResponse(
-      { error: `紙本發票辨識失敗（${statusLabel}）：${summary}` },
+      { error: `紙本發票辨識失敗（${statusLabel}）：${summary}（${describeWorkerRegion(request)}）` },
       502
     );
   }

@@ -4,7 +4,8 @@ export type AiInvoiceModelId =
   | 'gemini-3.6-flash'
   | 'gemini-3.8-flash'
   | 'gemini-3.5-flash-lite'
-  | 'gemini-4-hydrogen';
+  | 'gemini-4-hydrogen'
+  | 'gemini-helium';
 
 export type AiThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 
@@ -68,6 +69,13 @@ export const AI_INVOICE_MODELS: readonly AiInvoiceModelOption[] = [
     description: '預設思考較深、回應較久，適合極複雜版面發票對比實測',
     supportedThinkingLevels: ['low', 'medium', 'high'],
     defaultThinkingLevel: 'low',
+  },
+  {
+    id: 'gemini-helium',
+    label: 'Gemini Helium（支援極簡思考，對比 3.6 Flash）',
+    description: '支援 minimal 思考，可與 Gemini 3.6 Flash 於相同設定下對比速度與準確率',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high'],
+    defaultThinkingLevel: 'minimal',
   },
 ] as const;
 

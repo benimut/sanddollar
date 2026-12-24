@@ -1,0 +1,15 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "sanddollar-gemini-proxy",
+  "main": "index.ts",
+  "compatibility_date": "2026-11-01",
+  // 僅供 sanddollar 透過 Service Binding 呼叫，不開放公開網址
+  "workers_dev": false,
+  "preview_urls": false,
+  // 固定於 GCP asia-east1（台灣）附近執行，避免被路由至 Gemini API 不支援之 HKG
+  "placement": { "region": "gcp:asia-east1" },
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false }
+  }
+}
