@@ -159,11 +159,15 @@ const effectiveShares = computed(() => {
   return isTwStockAccount.value && quantityUnit.value === 'lot' ? q * 1000 : q;
 });
 
+function normalizeSymbolKey(raw: string): string {
+  return raw.trim().toUpperCase().replace(/\.(TW|TWO)$/, '');
+}
+
 const availableSellLots = computed<UnifiedHoldingLot[]>(() => {
   if (!isSellTrade.value || !symbol.value.trim()) return [];
-  const sym = symbol.value.trim().toUpperCase();
+  const sym = normalizeSymbolKey(symbol.value);
   const holding = props.holdings.find(
-    (h) => h.accountId === accountId.value && h.symbol.toUpperCase() === sym
+    (h) => h.accountId === accountId.value && normalizeSymbolKey(h.symbol) === sym
   );
   return holding?.lots ?? [];
 });
@@ -332,7 +336,7 @@ watch(
   },
 );
 
-watch([isInvestment, entryType], () => {
+function ensureValidCategory(): void {
   if (entryType.value === 'transfer') return;
   if (isInvestment.value) {
     if (!investmentCategories.value.includes(category.value)) {
@@ -340,18 +344,24 @@ watch([isInvestment, entryType], () => {
     }
     isForeignCard.value = false;
   } else if (entryType.value === 'income') {
-    if (!incomeCategories.value.some((c) => c.name === category.value)) {
+    const missing = !incomeCategories.value.some((c) => c.name === category.value);
+    if (!category.value || (missing && !props.editTarget)) {
       category.value = resolvePreferredCategory(incomeCategories.value);
     }
   }
   if (!isTwdDailyExpense.value) {
     isForeignCard.value = false;
   }
+}
+
+watch([isInvestment, entryType, accountId, category, investmentCategories], ensureValidCategory, {
+  immediate: true,
 });
 
-watch(category, (val) => {
-  if (val === '新股申購' && (!fee.value || fee.value === '0')) {
-    fee.value = '70';
+watch(category, (_val, oldVal) => {
+  if (oldVal && !props.editTarget) {
+    fee.value = '0';
+    tax.value = '0';
   }
 });
 
@@ -716,7 +726,12 @@ async function handleSubmit(): Promise<void> {
 
   if (entryType.value === 'expense') {
     const normalizedLines: UnifiedExpenseLine[] = items.value
-      .filter((it) => Number.isFinite(Number(it.unitPrice)) && Number(it.unitPrice) !== 0)
+      .filter(
+        (it) =>
+          String(it.unitPrice) !== '' &&
+          Number.isFinite(Number(it.unitPrice)) &&
+          (it.name.trim() !== '' || it.category !== '' || Number(it.unitPrice) !== 0),
+      )
       .map((it) => {
         const qty = Math.max(1, Number(it.quantity) || 1);
         const up = Number(it.unitPrice) || 0;
@@ -725,6 +740,10 @@ async function handleSubmit(): Promise<void> {
     const total = normalizedLines.reduce((s, it) => s + it.amount, 0);
     if (normalizedLines.length === 0 || !Number.isFinite(total)) {
       formError.value = '請輸入有效品項單價';
+      return;
+    }
+    if (!merchant.value.trim()) {
+      formError.value = '請輸入店家';
       return;
     }
 
@@ -844,7 +863,7 @@ async function handleSubmit(): Promise<void> {
   }
 
   const incAmt = Number(amount.value);
-  if (!Number.isFinite(incAmt) || incAmt <= 0) {
+  if (!Number.isFinite(incAmt)) {
     formError.value = '請輸入有效金額';
     return;
   }

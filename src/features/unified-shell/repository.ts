@@ -173,16 +173,18 @@ class TransitionalUnifiedRepository implements UnifiedRepository {
     const allTransactions = await this.listTransactions();
     const manualPrices = readJson<Record<string, number>>(MANUAL_PRICES_KEY, {});
 
+    const defaultOverride = customAccounts.find((a) => a.id === DEFAULT_DAILY_ACCOUNT_ID);
     const baseAccounts: StoredAccount[] = [
       {
         id: DEFAULT_DAILY_ACCOUNT_ID,
         name: '台幣日常',
-        kind: 'daily',
-        currency: BASE_CURRENCY_CODE,
         initialBalance: 0,
         initialDate: '2026-01-01',
+        ...defaultOverride,
+        kind: 'daily',
+        currency: BASE_CURRENCY_CODE,
       },
-      ...customAccounts,
+      ...customAccounts.filter((a) => a.id !== DEFAULT_DAILY_ACCOUNT_ID),
     ];
 
     const existingIds = new Set(baseAccounts.map((a) => a.id));
@@ -311,7 +313,18 @@ class TransitionalUnifiedRepository implements UnifiedRepository {
 
   async updateAccount(input: UpdateAccountInput): Promise<void> {
     const customAccounts = readJson<StoredAccount[]>(ACCOUNTS_KEY, []);
-    const idx = customAccounts.findIndex((a) => a.id === input.id);
+    let idx = customAccounts.findIndex((a) => a.id === input.id);
+    if (idx < 0 && input.id === DEFAULT_DAILY_ACCOUNT_ID) {
+      customAccounts.push({
+        id: DEFAULT_DAILY_ACCOUNT_ID,
+        name: '台幣日常',
+        kind: 'daily',
+        currency: BASE_CURRENCY_CODE,
+        initialBalance: 0,
+        initialDate: '2026-01-01',
+      });
+      idx = customAccounts.length - 1;
+    }
     if (idx >= 0) {
       const target = customAccounts[idx];
       customAccounts[idx] = {

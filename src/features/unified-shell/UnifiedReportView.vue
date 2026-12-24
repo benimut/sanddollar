@@ -22,6 +22,7 @@ import {
   type FxValuationResult,
   type HoldingsAllocationResult,
   type ReportSubTab,
+  EXTERNAL_FUND_ACCOUNT_ID,
   type UnifiedAccount,
   type UnifiedCurrency,
   type UnifiedHolding,
@@ -46,6 +47,7 @@ const MarketPriceExplorer = defineAsyncComponent(() =>
 
 const props = defineProps<{
   subTab: ReportSubTab;
+  selectedAccountId: string;
   accounts: UnifiedAccount[];
   currencies: UnifiedCurrency[];
   transactions: UnifiedTransaction[];
@@ -56,6 +58,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:subTab', tab: ReportSubTab): void;
+  (e: 'update:selectedAccountId', id: string): void;
   (e: 'openStealthReport'): void;
 }>();
 
@@ -91,8 +94,32 @@ const invTrendResult = ref<
 
 const CHART_PALETTE = ['#2B7CB8', '#5BA3D9', '#B47B2B', '#0F766E', '#64748B', '#D97706'];
 
+const scopedTransactions = computed<UnifiedTransaction[]>(() => {
+  const id = props.selectedAccountId;
+  if (id === 'all') return props.transactions;
+  const out: UnifiedTransaction[] = [];
+  for (const tx of props.transactions) {
+    if (tx.type !== 'transfer') {
+      if (tx.accountId === id) out.push(tx);
+      continue;
+    }
+    const fromMatch = tx.accountId === id;
+    const toMatch = tx.toAccountId === id;
+    if (fromMatch && toMatch) out.push(tx);
+    else if (fromMatch) out.push({ ...tx, toAccountId: EXTERNAL_FUND_ACCOUNT_ID });
+    else if (toMatch) out.push({ ...tx, accountId: EXTERNAL_FUND_ACCOUNT_ID });
+  }
+  return out;
+});
+
+const scopedHoldings = computed(() =>
+  props.selectedAccountId === 'all'
+    ? props.holdings
+    : props.holdings.filter((h) => h.accountId === props.selectedAccountId),
+);
+
 const monthTransactions = computed(() =>
-  props.transactions.filter((tx) => tx.date.startsWith(selectedMonth.value)),
+  scopedTransactions.value.filter((tx) => tx.date.startsWith(selectedMonth.value)),
 );
 
 const pendingCount = computed(
@@ -100,7 +127,11 @@ const pendingCount = computed(
 );
 
 const investmentAccounts = computed(() =>
-  props.accounts.filter((a) => a.kind === 'investment'),
+  props.accounts.filter(
+    (a) =>
+      a.kind === 'investment' &&
+      (props.selectedAccountId === 'all' || a.id === props.selectedAccountId),
+  ),
 );
 
 const trendMonths = computed(() => {
@@ -112,7 +143,7 @@ const trendMonths = computed(() => {
 });
 
 watch(
-  [monthTransactions, () => props.transactions, () => props.accounts, reportDirection, trendMonths],
+  [monthTransactions, scopedTransactions, () => props.accounts, reportDirection, trendMonths],
   async () => {
     const [summary, breakdown, topItems, monthlyTrend] = await Promise.all([
       props.repository.getSummaryTwd(monthTransactions.value, props.accounts),
@@ -122,7 +153,7 @@ watch(
         reportDirection.value,
       ),
       props.repository.getTopItemsTwd(monthTransactions.value, props.accounts),
-      props.repository.getMonthlyTrendTwd(props.transactions, props.accounts, trendMonths.value),
+      props.repository.getMonthlyTrendTwd(scopedTransactions.value, props.accounts, trendMonths.value),
     ]);
     monthSummary.value = summary;
     categoryBreakdown.value = breakdown;
@@ -133,12 +164,12 @@ watch(
 );
 
 watch(
-  [investmentAccounts, () => props.holdings, () => props.transactions, () => props.accounts],
+  [investmentAccounts, scopedHoldings, scopedTransactions, () => props.accounts],
   async () => {
     const [val, alloc, invTrend] = await Promise.all([
       props.repository.getTotalAssetsTwd(investmentAccounts.value),
-      props.repository.getHoldingsAllocationTwd(props.holdings),
-      props.repository.getInvestmentTrendTwd(props.transactions, props.accounts),
+      props.repository.getHoldingsAllocationTwd(scopedHoldings.value),
+      props.repository.getInvestmentTrendTwd(scopedTransactions.value, props.accounts),
     ]);
     invValuation.value = val;
     holdingsAllocation.value = alloc;
@@ -204,9 +235,9 @@ const multiMonthBarData = computed(() => {
 });
 
 const invDoughnutData = computed(() => {
-  if (!holdingsAllocation.value.ok || props.holdings.length === 0) return null;
+  if (!holdingsAllocation.value.ok || scopedHoldings.value.length === 0) return null;
   const map = new Map<string, number>();
-  for (const h of props.holdings) {
+  for (const h of scopedHoldings.value) {
     const key =
       invAllocDim.value === 'symbol'
         ? h.symbol
@@ -245,7 +276,7 @@ const invTrendLineData = computed(() => {
 });
 
 const sortedHoldings = computed(() =>
-  [...props.holdings].sort((a, b) =>
+  [...scopedHoldings.value].sort((a, b) =>
     invSortBy.value === 'rate'
       ? (b.unrealizedPnlRate ?? 0) - (a.unrealizedPnlRate ?? 0)
       : (b.unrealizedPnl ?? 0) - (a.unrealizedPnl ?? 0),
@@ -280,6 +311,28 @@ function formatNum(val: number): string {
 
 <template>
   <div>
+    <div
+      v-if="subTab !== 'market'"
+      class="flex items-center gap-4 overflow-x-auto no-scrollbar border-b border-sand-border mb-3"
+      aria-label="帳戶切換"
+    >
+      <button
+        v-for="opt in [{ id: 'all', name: '全部' }, ...accounts.map((a) => ({ id: a.id, name: a.name }))]"
+        :key="opt.id"
+        type="button"
+        :data-testid="`report-account-${opt.id}`"
+        :aria-pressed="selectedAccountId === opt.id"
+        class="pb-2.5 text-sm whitespace-nowrap border-b-2 -mb-px transition-colors"
+        :class="
+          selectedAccountId === opt.id
+            ? 'border-primary-600 text-primary-600 font-bold'
+            : 'border-transparent text-sand-muted hover:text-sand-ink font-medium'
+        "
+        @click="emit('update:selectedAccountId', opt.id)"
+      >
+        {{ opt.name }}
+      </button>
+    </div>
     <div class="flex items-center justify-between border-b border-sand-border mb-4">
       <div class="flex items-center gap-5" aria-label="報表切換">
         <button

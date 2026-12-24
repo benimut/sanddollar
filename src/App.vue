@@ -281,6 +281,7 @@ const navItems = [
       <UnifiedReportView
         v-else-if="activeTab === 'report'"
         :sub-tab="reportSubTab"
+        :selected-account-id="selectedAccountId"
         :initial-market-symbol="initialMarketSymbol"
         :accounts="accounts"
         :currencies="currencies"
@@ -288,6 +289,7 @@ const navItems = [
         :holdings="holdings"
         :repository="unifiedRepository"
         @update:sub-tab="reportSubTab = $event"
+        @update:selected-account-id="selectedAccountId = $event"
         @open-stealth-report="handleOpenStealthDocs"
       />
       <UnifiedSettingsView

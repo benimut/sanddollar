@@ -637,4 +637,73 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
     ).toContain('無法計算');
     expect(container.textContent).toContain('VOO');
   });
+  it('賣出證券選指定批次可列出買入批次，新股申購不預填手續費，切換收入分類不為空', async () => {
+    const { container } = mountApp();
+    await waitFor(() => Boolean(container.querySelector('nav')));
+
+    clickNavTab(container, '資產');
+    await waitFor(() => Boolean(container.querySelector('[data-testid="btn-add-account"]')));
+    (container.querySelector('[data-testid="btn-add-account"]') as HTMLButtonElement).click();
+    await waitFor(() => Boolean(container.querySelector('#new-acc-kind')));
+    const kindSel = container.querySelector('#new-acc-kind') as HTMLSelectElement;
+    kindSel.value = 'investment';
+    kindSel.dispatchEvent(new Event('change'));
+    const nameInput = container.querySelector('#new-acc-name') as HTMLInputElement;
+    nameInput.value = '富邦證券';
+    nameInput.dispatchEvent(new Event('input'));
+    (container.querySelector('[data-testid="btn-confirm-add-account"]') as HTMLButtonElement).click();
+    await waitFor(() => Boolean(container.textContent?.includes('富邦證券')));
+
+    clickNavTab(container, '記帳');
+    await waitFor(() => Boolean(container.querySelector('#entry-account')));
+    const accSel = container.querySelector('#entry-account') as HTMLSelectElement;
+    const opt = Array.from(accSel.options).find((o) => o.textContent?.includes('富邦證券'))!;
+    accSel.value = opt.value;
+    accSel.dispatchEvent(new Event('change'));
+    await waitFor(() => Boolean(container.querySelector('#inv-symbol')));
+
+    const clickCat = async (name: string) => {
+      const btn = Array.from(container.querySelectorAll('[aria-label="分類選擇"] button')).find(
+        (b) => b.textContent?.trim() === name,
+      ) as HTMLButtonElement;
+      btn.click();
+      await nextTick();
+    };
+
+    await clickCat('新股申購');
+    expect((container.querySelector('#inv-fee') as HTMLInputElement).value).not.toBe('70');
+    await clickCat('買入證券');
+
+    const setVal = (sel: string, v: string) => {
+      const el = container.querySelector(sel) as HTMLInputElement;
+      el.value = v;
+      el.dispatchEvent(new Event('input'));
+    };
+    setVal('#inv-symbol', '2330');
+    setVal('#inv-qty', '50');
+    setVal('#inv-price', '100');
+    (container.querySelector('[data-testid="btn-save-entry"]') as HTMLButtonElement).click();
+    await waitFor(() => Boolean(container.textContent?.includes('2330')));
+
+    clickNavTab(container, '記帳');
+    await waitFor(() => Boolean(container.querySelector('#tab-income')));
+    (container.querySelector('#tab-income') as HTMLButtonElement).click();
+    await nextTick();
+    const accSel2 = container.querySelector('#entry-account') as HTMLSelectElement;
+    accSel2.value = opt.value;
+    accSel2.dispatchEvent(new Event('change'));
+    await nextTick();
+    const activeCat = container.querySelector('[aria-label="分類選擇"] button.bg-primary-600');
+    expect(activeCat?.textContent?.trim()).toBeTruthy();
+
+    await clickCat('賣出證券');
+    await waitFor(() => Boolean(container.querySelector('#inv-symbol')));
+    setVal('#inv-symbol', '2330');
+    await nextTick();
+    const modeSel = container.querySelector('select[aria-label="沖銷方式"]') as HTMLSelectElement;
+    modeSel.value = 'manual';
+    modeSel.dispatchEvent(new Event('change'));
+    await waitFor(() => Boolean(container.querySelector('[data-testid="manual-lot-panel"]')));
+    expect(container.querySelector('[data-testid="manual-lot-panel"]')?.textContent).toContain('剩 50股');
+  });
 });

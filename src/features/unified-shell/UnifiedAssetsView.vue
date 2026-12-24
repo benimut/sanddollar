@@ -395,7 +395,6 @@ async function confirmSplit(): Promise<void> {
           <div class="flex items-center justify-between gap-1">
             <span class="text-xs font-bold text-sand-ink truncate">{{ acc.name }}</span>
             <button
-              v-if="!acc.isDefault"
               type="button"
               aria-label="編輯帳戶"
               data-testid="btn-edit-account"
