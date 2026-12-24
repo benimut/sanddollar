@@ -763,6 +763,13 @@ function toOptionalTokenCount(val: unknown): number | undefined {
 /**
  * 安全解析 Gemini API 拋出或回傳之錯誤訊息，擷取狀態碼與摘要（絕不外洩 API Key）
  */
+function describeWorkerRegion(request: Request): string {
+  const cf = (request as Request & { cf?: { colo?: string; country?: string } }).cf;
+  const colo = cf?.colo || '未知';
+  const country = cf?.country || '未知';
+  return `Worker 執行節點：${colo}，請求來源國家：${country}`;
+}
+
 function extractSafeGeminiError(err: unknown): { status?: number; summary: string } {
   if (!err || typeof err !== 'object') {
     return { summary: String(err || '未知錯誤').slice(0, 200) };
@@ -954,10 +961,10 @@ async function handleParseInvoice(request: Request, env: Env): Promise<Response>
         statusCode: geminiResponse.status,
         body: errBodyText,
       });
-      console.error('[parse-invoice] Gemini API 呼叫失敗:', status ?? 'unknown', summary);
+      console.error('[parse-invoice] Gemini API 呼叫失敗:', status ?? 'unknown', summary, describeWorkerRegion(request));
       const statusLabel = status ? `HTTP ${status}` : '呼叫異常';
       return jsonResponse(
-        { error: `紙本發票辨識失敗（${statusLabel}）：${summary}` },
+        { error: `紙本發票辨識失敗（${statusLabel}）：${summary}（${describeWorkerRegion(request)}）` },
         502
       );
     }
@@ -998,7 +1005,7 @@ async function handleParseInvoice(request: Request, env: Env): Promise<Response>
     console.error('[parse-invoice] Gemini API 連線異常:', status ?? 'unknown', summary);
     const statusLabel = status ? `HTTP ${status}` : '連線異常';
     return jsonResponse(
-      { error: `紙本發票辨識失敗（${statusLabel}）：${summary}` },
+      { error: `紙本發票辨識失敗（${statusLabel}）：${summary}（${describeWorkerRegion(request)}）` },
       502
     );
   }
