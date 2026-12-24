@@ -8,7 +8,6 @@
     "GITHUB_OWNER": "benimut",
     "GITHUB_REPO": "sanddollar"
   },
-  "placement": { "host": "generativelanguage.googleapis.com" },
   "workers_dev": true,
   "preview_urls": true,
   "assets": {
