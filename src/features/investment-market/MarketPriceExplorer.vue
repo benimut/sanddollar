@@ -29,6 +29,7 @@ import {
   type SelectableMarketTarget,
 } from '@/investment/engine/marketChartEngine';
 import {
+  checkAndSyncMarketBackup,
   fetchMarketHistory,
   fetchMarketIntraday,
 } from '@/investment/utils/marketApi';
@@ -749,8 +750,32 @@ watch(
   { deep: true },
 );
 
+const isSyncingBackup = ref(false);
+const backupSyncNotice = ref('');
+
+async function handleSyncBackup() {
+  if (isSyncingBackup.value) return;
+  isSyncingBackup.value = true;
+  backupSyncNotice.value = '';
+  try {
+    const res = await checkAndSyncMarketBackup();
+    await loadLocalData();
+    if (!res.ok && res.message) {
+      backupSyncNotice.value = res.message;
+    }
+  } catch {
+    backupSyncNotice.value = '暫時無法連線同步雲端行情';
+  } finally {
+    isSyncingBackup.value = false;
+  }
+}
+
 onMounted(async () => {
   await loadLocalData();
+  if (trackedAssets.value.length === 0 && priceSnapshots.value.length === 0) {
+    await checkAndSyncMarketBackup().catch(() => undefined);
+    await loadLocalData();
+  }
   if (activeMode.value === 'single' && singleSelectedKey.value.trim()) {
     if (quickRange.value === '1d') {
       await loadIntradayData();
@@ -778,10 +803,24 @@ onUnmounted(() => {
             本機快取（{{ priceSnapshots.length }} 筆股價 / {{ fxSnapshots.length }} 筆匯率）｜支援隨選歷史與盤中分時
           </p>
         </div>
-        <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
-          {{ formattedSyncTime }}
-        </span>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+            {{ formattedSyncTime }}
+          </span>
+          <button
+            type="button"
+            data-testid="btn-sync-market-backup"
+            :disabled="isSyncingBackup"
+            class="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-bold text-cyan-800 hover:bg-cyan-50 disabled:opacity-50"
+            @click="handleSyncBackup"
+          >
+            {{ isSyncingBackup ? '同步中...' : '同步行情' }}
+          </button>
+        </div>
       </div>
+      <p v-if="backupSyncNotice" class="text-[11px] text-amber-700">
+        {{ backupSyncNotice }}
+      </p>
 
       <!-- 模式切換按鈕：單一標的走勢 vs 多標的比較 -->
       <div class="grid grid-cols-2 gap-2">
@@ -866,16 +905,8 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <!-- 無備份資料空狀態 -->
-    <div
-      v-if="!isLoading && selectableTargets.length === 0 && !singleSelectedKey"
-      class="rounded-2xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-500"
-    >
-      目前本機尚無雲端行情快取資料，請先於「⚙️ 管理」頁執行同步備份，或透過持倉更新報價（也可直接於上方選取標的載入歷史日線或盤中分時）。
-    </div>
-
     <!-- 模式 A：單一標的走勢 -->
-    <template v-else-if="activeMode === 'single'">
+    <template v-if="activeMode === 'single'">
       <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
         <div class="space-y-2">
           <label for="single-target-search" class="block text-xs font-bold text-slate-700">

@@ -1,11 +1,17 @@
 <script setup lang="ts">
-import { ref, computed, watch, defineAsyncComponent } from 'vue';
+import { ref, computed, watch, onMounted, defineAsyncComponent } from 'vue';
 import { ChevronLeft, ChevronRight, Search, Pencil, Trash2, X, TrendingUp } from 'lucide-vue-next';
 import { shiftMonth, getCurrentMonthString, shiftDateByMonths, getTodayDateString } from '@/utils/date';
 import type { ExpenseRecord } from '@/types';
 import {
+  loadSettingsCategories,
+  loadSettingsPaymentMethods,
+} from './settingsOwner';
+import {
   BASE_CURRENCY_CODE,
   EXTERNAL_FUND_ACCOUNT_ID,
+  INVESTMENT_EXPENSE_CATEGORIES,
+  INVESTMENT_INCOME_CATEGORIES,
   getCurrencyLabelFromList,
   getCurrencySymbolFromList,
   type UnifiedAccount,
@@ -15,7 +21,7 @@ import {
 } from './types';
 
 const PriceHistoryModal = defineAsyncComponent(() =>
-  import('@/features/daily-ledger').then((m) => m.PriceHistoryModal)
+  import('@/features/daily-ledger').then((m) => m.PriceHistoryModal),
 );
 
 type DateRangeMode = 'month' | '3m' | 'ytd' | 'all';
@@ -61,6 +67,46 @@ const summaryState = ref<{ ok: true; expense: number; income: number } | { ok: f
   income: 0,
 });
 
+const dbExpenseCategories = ref<string[]>([]);
+const dbIncomeCategories = ref<string[]>([]);
+const dbPaymentMethods = ref<string[]>([]);
+const dbMetaLoaded = ref(false);
+
+const SYSTEM_CATEGORIES: ReadonlySet<string> = new Set([
+  ...INVESTMENT_EXPENSE_CATEGORIES,
+  ...INVESTMENT_INCOME_CATEGORIES,
+  '外部轉入',
+  '帳戶轉出',
+  '帳戶轉帳',
+  '換匯轉帳',
+  '股票分割',
+  '刷卡回饋',
+  '回饋',
+]);
+
+async function loadDbMeta(): Promise<void> {
+  const [expCats, incCats, pms] = await Promise.all([
+    loadSettingsCategories('expense'),
+    loadSettingsCategories('income'),
+    loadSettingsPaymentMethods(),
+  ]);
+  dbExpenseCategories.value = expCats.map((c) => c.name);
+  dbIncomeCategories.value = incCats.map((c) => c.name);
+  dbPaymentMethods.value = pms.map((p) => p.name);
+  dbMetaLoaded.value = true;
+}
+
+onMounted(() => {
+  void loadDbMeta();
+});
+
+watch(
+  () => props.transactions,
+  () => {
+    void loadDbMeta();
+  },
+);
+
 const accountMap = computed(() => new Map(props.accounts.map((a) => [a.id, a])));
 
 function resolveAccountName(id?: string): string {
@@ -75,22 +121,46 @@ function resolveAccountCurrency(id: string): string {
 }
 
 const availableCategories = computed(() => {
-  const set = new Set<string>();
+  const set = new Set<string>([...dbExpenseCategories.value, ...dbIncomeCategories.value]);
   for (const tx of props.transactions) {
-    if (tx.category) set.add(tx.category);
-    for (const it of tx.items ?? []) {
-      if (it.category) set.add(it.category);
+    if (tx.category && SYSTEM_CATEGORIES.has(tx.category)) {
+      set.add(tx.category);
     }
   }
   return Array.from(set).sort();
 });
 
-const availablePayments = computed(() => {
-  const set = new Set<string>();
+const availablePayments = computed(() => [...dbPaymentMethods.value].sort());
+
+const invalidCategoryList = computed(() => {
+  if (!dbMetaLoaded.value) return [];
+  const validExp = new Set(dbExpenseCategories.value);
+  const validInc = new Set(dbIncomeCategories.value);
+  const missing = new Set<string>();
+
   for (const tx of props.transactions) {
-    if (tx.paymentMethod) set.add(tx.paymentMethod);
+    if (tx.type === 'transfer') continue;
+    const acc = accountMap.value.get(tx.accountId);
+    if (acc?.kind === 'investment') continue;
+    if (tx.legacySource === 'daily_reward') continue;
+
+    if (tx.type === 'expense') {
+      if (tx.items && tx.items.length > 0) {
+        for (const it of tx.items) {
+          if (it.category && !validExp.has(it.category)) {
+            missing.add(it.category);
+          }
+        }
+      } else if (tx.category && !validExp.has(tx.category)) {
+        missing.add(tx.category);
+      }
+    } else if (tx.type === 'income') {
+      if (tx.category && !validInc.has(tx.category)) {
+        missing.add(tx.category);
+      }
+    }
   }
-  return Array.from(set).sort();
+  return Array.from(missing);
 });
 
 const rangeScopedTransactions = computed(() => {
@@ -426,6 +496,14 @@ const activeCurrencySymbol = computed(() => {
         class="rounded-lg bg-gold-soft px-3 py-2 text-xs font-semibold text-gold-text"
       >
         {{ summaryState.error }}
+      </div>
+
+      <div
+        v-if="invalidCategoryList.length > 0"
+        data-testid="ledger-invalid-category-error"
+        class="rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700"
+      >
+        資料異常：紀錄包含資料庫不存在的分類（{{ invalidCategoryList.join('、') }}）
       </div>
 
       <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-1" aria-label="類型篩選">

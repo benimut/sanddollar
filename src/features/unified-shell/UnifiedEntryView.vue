@@ -235,9 +235,8 @@ const dailyItemsTotal = computed(() =>
   items.value.reduce((sum, it) => {
     const qty = Math.max(1, Number(it.quantity) || 1);
     const price = Number(it.unitPrice) || 0;
-    const raw = qty * price;
-    return sum + (it.type === 'discount' ? -Math.abs(raw) : raw);
-  }, 0)
+    return sum + qty * price;
+  }, 0),
 );
 
 const tradeTotalAmount = computed(() => {
@@ -250,11 +249,11 @@ const tradeTotalAmount = computed(() => {
 });
 
 const dividendNetAmount = computed(() =>
-  Math.max(0, (Number(amount.value) || 0) - (Number(fee.value) || 0))
+  Math.max(0, (Number(amount.value) || 0) - (Number(fee.value) || 0)),
 );
 
 const merchantSelectItems = computed<SelectItem<string>[]>(() =>
-  merchantHistory.value.map((m) => ({ name: m, raw: m }))
+  merchantHistory.value.map((m) => ({ name: m, raw: m })),
 );
 
 const productSelectItems = computed<SelectItem<{ name: string; unitPrice: number; category: string }>[]>(() =>
@@ -262,7 +261,7 @@ const productSelectItems = computed<SelectItem<{ name: string; unitPrice: number
     name: it.name,
     detail: `$${it.unitPrice}${it.category ? `・${it.category}` : ''}`,
     raw: it,
-  }))
+  })),
 );
 
 function resolvePreferredCategory(list: CategoryRecord[]): string {
@@ -290,14 +289,22 @@ async function loadOptions(): Promise<void> {
   savedSymbols.value = symData.symbols;
 
   if (!props.editTarget) {
-    if (!paymentMethod.value && prefPm) paymentMethod.value = prefPm;
-    if (!source.value && prefSrc) source.value = prefSrc;
-    const defaultExpCat = resolvePreferredCategory(expCats);
-    if (defaultExpCat && items.value.length > 0 && !items.value[0].category) {
-      items.value[0].category = defaultExpCat;
+    if (!paymentMethod.value || !pms.some((p) => p.name === paymentMethod.value)) {
+      paymentMethod.value = prefPm || pms[0]?.name || '';
     }
-    if (!isInvestment.value && entryType.value === 'income' && !category.value) {
-      category.value = resolvePreferredCategory(incCats);
+    if (!source.value || !srcs.some((s) => s.name === source.value)) {
+      source.value = prefSrc || srcs[0]?.name || '';
+    }
+    const defaultExpCat = resolvePreferredCategory(expCats);
+    if (defaultExpCat) {
+      for (const line of items.value) {
+        if (!line.category) line.category = defaultExpCat;
+      }
+    }
+    if (!isInvestment.value && entryType.value === 'income') {
+      if (!category.value || !incCats.some((c) => c.name === category.value)) {
+        category.value = resolvePreferredCategory(incCats);
+      }
     }
   }
 }
@@ -379,14 +386,22 @@ watch(
       note.value = target.note ?? '';
       items.value =
         target.items && target.items.length > 0
-          ? target.items.map((it) => ({
-              ...it,
-              type: it.type ?? 'item',
-              quantity: it.quantity || 1,
-              unitPrice: target.foreignCurrency
-                ? Math.abs(it.foreignAmount ?? it.amount) / Math.max(1, it.quantity || 1)
-                : it.unitPrice || Math.abs(it.amount) / Math.max(1, it.quantity || 1),
-            }))
+          ? target.items.map((it) => {
+              const qty = Math.max(1, it.quantity || 1);
+              const rawAmt = target.foreignCurrency ? (it.foreignAmount ?? it.amount) : it.amount;
+              const signedUnit =
+                target.foreignCurrency
+                  ? rawAmt / qty
+                  : it.type === 'discount' || rawAmt < 0
+                    ? -Math.abs(it.unitPrice || rawAmt / qty)
+                    : it.unitPrice || rawAmt / qty;
+              return {
+                ...it,
+                type: 'item',
+                quantity: qty,
+                unitPrice: signedUnit,
+              };
+            })
           : [
               {
                 id: '1',
@@ -441,11 +456,11 @@ function selectAccount(id: string): void {
   emit('update:selectedAccountId', id);
 }
 
-function addExpenseLine(lineType: 'item' | 'discount' = 'item'): void {
+function addExpenseLine(): void {
   const defaultCat = resolvePreferredCategory(expenseCategories.value);
   items.value.push({
     id: `${Date.now()}-${items.value.length}`,
-    type: lineType,
+    type: 'item',
     name: '',
     category: defaultCat,
     quantity: 1,
@@ -465,11 +480,23 @@ async function handleConfirmNewCategory(): Promise<void> {
   const targetType = entryType.value === 'income' ? 'income' : 'expense';
   await createSettingsCategory(name, targetType);
   await loadOptions();
-  if (addingCategoryForLineIdx.value !== null && items.value[addingCategoryForLineIdx.value]) {
-    items.value[addingCategoryForLineIdx.value].category = name;
+  if (entryType.value === 'expense') {
+    if (addingCategoryForLineIdx.value !== null && items.value[addingCategoryForLineIdx.value]) {
+      items.value[addingCategoryForLineIdx.value].category = name;
+    } else {
+      for (const line of items.value) {
+        if (!line.category) line.category = name;
+      }
+    }
   } else {
     category.value = name;
   }
+  newCategoryName.value = '';
+  addingCategory.value = false;
+  addingCategoryForLineIdx.value = null;
+}
+
+function handleCancelNewCategory(): void {
   newCategoryName.value = '';
   addingCategory.value = false;
   addingCategoryForLineIdx.value = null;
@@ -485,12 +512,22 @@ async function handleConfirmNewPayment(): Promise<void> {
   addingPayment.value = false;
 }
 
+function handleCancelNewPayment(): void {
+  newPaymentName.value = '';
+  addingPayment.value = false;
+}
+
 async function handleConfirmNewSource(): Promise<void> {
   const name = newSourceName.value.trim();
   if (!name) return;
   await createSettingsIncomeSource(name);
   await loadOptions();
   source.value = name;
+  newSourceName.value = '';
+  addingSource.value = false;
+}
+
+function handleCancelNewSource(): void {
   newSourceName.value = '';
   addingSource.value = false;
 }
@@ -506,7 +543,9 @@ function handleSelectProduct(item: SelectItem<{ name: string; unitPrice: number;
   if (line && item.raw) {
     line.name = item.raw.name;
     line.unitPrice = item.raw.unitPrice;
-    if (item.raw.category) line.category = item.raw.category;
+    if (item.raw.category && expenseCategories.value.some((c) => c.name === item.raw!.category)) {
+      line.category = item.raw.category;
+    }
   }
   itemPickerLineIdx.value = null;
 }
@@ -529,20 +568,21 @@ function handleInvoiceParsed(payload: ParsedInvoiceResult): void {
   if (payload.merchant) merchant.value = payload.merchant;
   if (payload.date) date.value = payload.date;
   const defaultCat = resolvePreferredCategory(expenseCategories.value);
+  const validExpSet = new Set(expenseCategories.value.map((c) => c.name));
   const parsedLines: UnifiedExpenseLine[] = [];
   for (let i = 0; i < (payload.items?.length ?? 0); i++) {
     const it = payload.items[i];
     const qty = Math.max(1, Number(it.quantity) || 1);
     const up = Number(it.unitPrice) || 0;
-    const isDiscount = up < 0 || (Number(it.subtotal) || 0) < 0;
+    const signedUnit = (Number(it.subtotal) || 0) < 0 ? -Math.abs(up) : up;
     parsedLines.push({
       id: `${Date.now()}-${i}`,
-      type: isDiscount ? 'discount' : 'item',
+      type: 'item',
       name: it.name,
-      category: it.category || defaultCat,
+      category: it.category && validExpSet.has(it.category) ? it.category : defaultCat,
       quantity: qty,
-      unitPrice: Math.abs(up),
-      amount: isDiscount ? -Math.abs(qty * up) : qty * up,
+      unitPrice: signedUnit,
+      amount: qty * signedUnit,
     });
   }
   for (let j = 0; j < (payload.discounts?.length ?? 0); j++) {
@@ -551,11 +591,11 @@ function handleInvoiceParsed(payload: ParsedInvoiceResult): void {
     if (amt <= 0) continue;
     parsedLines.push({
       id: `${Date.now()}-d-${j}`,
-      type: 'discount',
+      type: 'item',
       name: d.name || '折扣',
-      category: d.category || defaultCat,
+      category: d.category && validExpSet.has(d.category) ? d.category : defaultCat,
       quantity: 1,
-      unitPrice: amt,
+      unitPrice: -amt,
       amount: -amt,
     });
   }
@@ -676,18 +716,44 @@ async function handleSubmit(): Promise<void> {
 
   if (entryType.value === 'expense') {
     const normalizedLines: UnifiedExpenseLine[] = items.value
-      .filter((it) => Number(it.unitPrice) > 0)
+      .filter((it) => Number.isFinite(Number(it.unitPrice)) && Number(it.unitPrice) !== 0)
       .map((it) => {
         const qty = Math.max(1, Number(it.quantity) || 1);
-        const up = Math.abs(Number(it.unitPrice) || 0);
-        const amt = it.type === 'discount' ? -(qty * up) : qty * up;
-        return { ...it, quantity: qty, unitPrice: up, amount: amt };
+        const up = Number(it.unitPrice) || 0;
+        return { ...it, type: 'item', quantity: qty, unitPrice: up, amount: qty * up };
       });
     const total = normalizedLines.reduce((s, it) => s + it.amount, 0);
-    if (normalizedLines.length === 0 || !Number.isFinite(total) || total <= 0) {
+    if (normalizedLines.length === 0 || !Number.isFinite(total)) {
       formError.value = '請輸入有效品項單價';
       return;
     }
+
+    const validExpCats = new Set(expenseCategories.value.map((c) => c.name));
+    if (validExpCats.size === 0) {
+      formError.value = '請先新增支出分類';
+      return;
+    }
+    for (const line of normalizedLines) {
+      if (!line.category || !validExpCats.has(line.category)) {
+        formError.value = line.category
+          ? `分類「${line.category}」不存在於資料庫`
+          : '請為品項選擇分類';
+        return;
+      }
+    }
+
+    const validPms = new Set(paymentMethods.value.map((p) => p.name));
+    if (validPms.size === 0) {
+      formError.value = '請先新增支付方式';
+      return;
+    }
+    if (!paymentMethod.value || !validPms.has(paymentMethod.value)) {
+      formError.value = paymentMethod.value
+        ? `支付方式「${paymentMethod.value}」不存在於資料庫`
+        : '請選擇支付方式';
+      return;
+    }
+
     const primaryCat = normalizedLines[0]?.category || '';
 
     if (isForeignCard.value) {
@@ -701,7 +767,7 @@ async function handleSubmit(): Promise<void> {
       const settledTotal = isPending ? null : Math.round(settledBase + cardFee);
 
       let mappedItems: UnifiedExpenseLine[];
-      if (!isPending && settledTotal !== null && total > 0) {
+      if (!isPending && settledTotal !== null && total !== 0) {
         let rem = settledTotal;
         mappedItems = normalizedLines.map((it, i) => {
           const orig = it.amount;
@@ -725,11 +791,11 @@ async function handleSubmit(): Promise<void> {
         amount: settledTotal,
         fee: isPending ? 0 : cardFee,
         merchant: merchant.value.trim() || undefined,
-        paymentMethod: paymentMethod.value || undefined,
+        paymentMethod: paymentMethod.value,
         items: mappedItems,
         foreignCurrency: foreignCurrency.value,
         foreignAmount: total,
-        exchangeRate: settledTotal !== null && total > 0 ? settledTotal / total : undefined,
+        exchangeRate: settledTotal !== null && total !== 0 ? settledTotal / total : undefined,
         settlementStatus: isPending ? 'pending_settlement' : 'settled',
         note: note.value.trim() || undefined,
       });
@@ -745,12 +811,35 @@ async function handleSubmit(): Promise<void> {
       date: date.value,
       amount: total,
       merchant: merchant.value.trim() || undefined,
-      paymentMethod: paymentMethod.value || undefined,
+      paymentMethod: paymentMethod.value,
       items: normalizedLines,
       settlementStatus: 'settled',
       note: note.value.trim() || undefined,
     });
     emit('saved');
+    return;
+  }
+
+  const validIncCats = new Set(incomeCategories.value.map((c) => c.name));
+  if (validIncCats.size === 0) {
+    formError.value = '請先新增收入分類';
+    return;
+  }
+  if (!category.value || !validIncCats.has(category.value)) {
+    formError.value = category.value
+      ? `分類「${category.value}」不存在於資料庫`
+      : '請選擇收入分類';
+    return;
+  }
+  const validSources = new Set(incomeSources.value.map((s) => s.name));
+  if (validSources.size === 0) {
+    formError.value = '請先新增收入來源';
+    return;
+  }
+  if (!source.value || !validSources.has(source.value)) {
+    formError.value = source.value
+      ? `收入來源「${source.value}」不存在於資料庫`
+      : '請選擇收入來源';
     return;
   }
 
@@ -766,7 +855,7 @@ async function handleSubmit(): Promise<void> {
     category: category.value,
     date: date.value,
     amount: incAmt,
-    source: source.value.trim() || undefined,
+    source: source.value.trim(),
     settlementStatus: 'settled',
     note: note.value.trim() || undefined,
   });
@@ -1035,10 +1124,11 @@ async function handleSubmit(): Promise<void> {
           <div class="flex items-center justify-between">
             <label for="entry-payment" class="text-xs font-semibold text-sand-muted">支付方式</label>
             <button
+              v-if="paymentMethods.length > 0 && !addingPayment"
               type="button"
               data-testid="btn-inline-add-payment"
               class="inline-flex items-center gap-0.5 text-xs font-bold text-primary-600"
-              @click="addingPayment = !addingPayment"
+              @click="addingPayment = true"
             >
               <Plus class="w-3.5 h-3.5" /> 新增
             </button>
@@ -1047,16 +1137,25 @@ async function handleSubmit(): Promise<void> {
             <input
               v-model="newPaymentName"
               type="text"
-              placeholder="新增支付方式"
+              placeholder="輸入支付方式"
               class="flex-1 rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
             />
             <button
               type="button"
               data-testid="btn-confirm-inline-payment"
-              class="px-3 py-2 rounded-lg bg-primary-600 text-white text-xs font-bold"
+              class="px-3 py-2 rounded-lg bg-primary-600 text-white text-xs font-bold shrink-0"
               @click="handleConfirmNewPayment"
             >
               加入
+            </button>
+            <button
+              v-if="paymentMethods.length > 0"
+              type="button"
+              data-testid="btn-cancel-inline-payment"
+              class="px-2.5 py-2 rounded-lg border border-sand-border text-sand-muted text-xs font-semibold shrink-0"
+              @click="handleCancelNewPayment"
+            >
+              取消
             </button>
           </div>
           <select
@@ -1065,7 +1164,6 @@ async function handleSubmit(): Promise<void> {
             v-model="paymentMethod"
             class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
           >
-            <option value="">選擇支付</option>
             <option v-for="pm in paymentMethods" :key="pm.id" :value="pm.name">{{ pm.name }}</option>
           </select>
         </div>
@@ -1079,116 +1177,133 @@ async function handleSubmit(): Promise<void> {
                   : getCurrencyLabelFromList(activeAccount?.currency || BASE_CURRENCY_CODE, currencies)
               }}）
             </span>
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-3">
+              <button
+                v-if="expenseCategories.length > 0 && !addingCategory"
+                type="button"
+                data-testid="btn-inline-add-category"
+                class="inline-flex items-center gap-0.5 text-xs font-bold text-sand-muted hover:text-primary-600"
+                @click="addingCategory = true; addingCategoryForLineIdx = null;"
+              >
+                <Plus class="w-3.5 h-3.5" /> 新增分類
+              </button>
               <button
                 type="button"
+                data-testid="btn-add-expense-line"
                 class="inline-flex items-center gap-0.5 text-xs font-bold text-primary-600"
-                @click="addExpenseLine('item')"
+                @click="addExpenseLine()"
               >
-                <Plus class="w-3.5 h-3.5" /> 品項
-              </button>
-              <button
-                type="button"
-                data-testid="btn-add-discount-line"
-                class="inline-flex items-center gap-0.5 text-xs font-bold text-gold-text"
-                @click="addExpenseLine('discount')"
-              >
-                <Plus class="w-3.5 h-3.5" /> 折扣
+                <Plus class="w-3.5 h-3.5" /> 新增品項
               </button>
             </div>
           </div>
 
-          <div
-            v-for="(line, idx) in items"
-            :key="line.id"
-            class="rounded-lg border p-2.5 space-y-2"
-            :class="line.type === 'discount' ? 'border-gold/40 bg-gold-soft/40' : 'border-sand-border bg-sand-bg'"
-          >
-            <div class="flex items-center gap-2">
-              <span
-                class="px-1.5 py-0.5 rounded text-xs font-bold shrink-0"
-                :class="line.type === 'discount' ? 'bg-gold-soft text-gold-text' : 'bg-white text-sand-muted'"
-              >
-                {{ line.type === 'discount' ? '折' : '品' }}
-              </span>
-              <input
-                v-model="line.name"
-                type="text"
-                :placeholder="line.type === 'discount' ? '折扣名稱' : '品名'"
-                class="flex-1 rounded-md bg-white border border-sand-border px-2 py-1.5 text-xs font-semibold"
-              />
-              <button
-                v-if="merchantItems.length > 0 && line.type === 'item'"
-                type="button"
-                data-testid="btn-pick-product"
-                class="px-2 py-1 rounded-md bg-white border border-sand-border text-xs font-bold text-primary-600"
-                @click="itemPickerLineIdx = idx"
-              >
-                選
-              </button>
-              <button
-                v-if="items.length > 1"
-                type="button"
-                aria-label="移除品項"
-                class="p-1 text-sand-muted hover:text-rose-600"
-                @click="removeExpenseLine(idx)"
-              >
-                <Trash2 class="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <div class="grid grid-cols-3 gap-2">
-              <div class="flex items-center gap-1">
-                <select
-                  v-model="line.category"
-                  aria-label="品項分類"
-                  class="w-full rounded-md bg-white border border-sand-border px-1.5 py-1.5 text-xs font-semibold"
-                  @change="
-                    if (($event.target as HTMLSelectElement).value === '__add__') {
-                      addingCategory = true;
-                      addingCategoryForLineIdx = idx;
-                      line.category = '';
-                    }
-                  "
-                >
-                  <option value="">分類</option>
-                  <option v-for="c in expenseCategories" :key="c.id" :value="c.name">{{ c.name }}</option>
-                  <option value="__add__">+ 新增分類</option>
-                </select>
-              </div>
-              <input
-                v-model.number="line.quantity"
-                type="number"
-                min="1"
-                inputmode="decimal"
-                placeholder="數量"
-                class="rounded-md bg-white border border-sand-border px-2 py-1.5 text-xs font-semibold tabular-nums"
-              />
-              <input
-                v-model.number="line.unitPrice"
-                type="number"
-                inputmode="decimal"
-                placeholder="單價"
-                class="rounded-md bg-white border border-sand-border px-2 py-1.5 text-xs font-bold tabular-nums"
-              />
-            </div>
-          </div>
-
-          <div v-if="addingCategory" class="flex gap-2">
+          <div v-if="addingCategory || expenseCategories.length === 0" class="flex gap-2">
             <input
               v-model="newCategoryName"
               type="text"
-              placeholder="新增分類名稱"
+              placeholder="輸入支出分類"
               class="flex-1 rounded-lg bg-sand-bg border border-primary-200 px-2.5 py-2 text-xs font-semibold"
             />
             <button
               type="button"
               data-testid="btn-confirm-inline-category"
-              class="px-3 py-2 rounded-lg bg-primary-600 text-white text-xs font-bold"
+              class="px-3 py-2 rounded-lg bg-primary-600 text-white text-xs font-bold shrink-0"
               @click="handleConfirmNewCategory"
             >
               加入
             </button>
+            <button
+              v-if="expenseCategories.length > 0"
+              type="button"
+              data-testid="btn-cancel-inline-category"
+              class="px-2.5 py-2 rounded-lg border border-sand-border text-sand-muted text-xs font-semibold shrink-0"
+              @click="handleCancelNewCategory"
+            >
+              取消
+            </button>
+          </div>
+
+          <div
+            v-for="(line, idx) in items"
+            :key="line.id"
+            class="rounded-lg border border-sand-border bg-sand-bg p-2.5 space-y-2"
+          >
+            <div class="space-y-1">
+              <div class="flex items-center justify-between">
+                <span class="text-[11px] font-semibold text-sand-muted">品名</span>
+                <div class="flex items-center gap-2">
+                  <button
+                    v-if="merchantItems.length > 0"
+                    type="button"
+                    data-testid="btn-pick-product"
+                    class="inline-flex items-center gap-0.5 text-xs font-bold text-primary-600"
+                    @click="itemPickerLineIdx = idx"
+                  >
+                    <ListFilter class="w-3.5 h-3.5" /> 選擇
+                  </button>
+                  <button
+                    v-if="items.length > 1"
+                    type="button"
+                    aria-label="移除品項"
+                    class="p-0.5 text-sand-muted hover:text-rose-600"
+                    @click="removeExpenseLine(idx)"
+                  >
+                    <Trash2 class="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+              <input
+                v-model="line.name"
+                type="text"
+                placeholder="品名"
+                class="w-full rounded-md bg-white border border-sand-border px-2 py-1.5 text-xs font-semibold"
+              />
+            </div>
+
+            <div class="grid grid-cols-3 gap-2">
+              <div class="space-y-1">
+                <span class="block text-[11px] font-semibold text-sand-muted">分類</span>
+                <select
+                  v-if="expenseCategories.length > 0"
+                  v-model="line.category"
+                  aria-label="品項分類"
+                  class="w-full rounded-md bg-white border border-sand-border px-1.5 py-1.5 text-xs font-semibold"
+                >
+                  <option v-for="c in expenseCategories" :key="c.id" :value="c.name">{{ c.name }}</option>
+                </select>
+                <div
+                  v-else
+                  class="rounded-md bg-white/70 border border-dashed border-sand-border px-2 py-1.5 text-xs text-sand-muted"
+                >
+                  請先新增
+                </div>
+              </div>
+              <div class="space-y-1">
+                <span class="block text-[11px] font-semibold text-sand-muted">數量</span>
+                <input
+                  v-model.number="line.quantity"
+                  type="number"
+                  min="1"
+                  inputmode="decimal"
+                  aria-label="數量"
+                  placeholder="數量"
+                  class="w-full rounded-md bg-white border border-sand-border px-2 py-1.5 text-xs font-semibold tabular-nums"
+                />
+              </div>
+              <div class="space-y-1">
+                <span class="block text-[11px] font-semibold text-sand-muted">單價</span>
+                <input
+                  v-model.number="line.unitPrice"
+                  type="number"
+                  step="any"
+                  inputmode="decimal"
+                  aria-label="單價"
+                  placeholder="單價"
+                  class="w-full rounded-md bg-white border border-sand-border px-2 py-1.5 text-xs font-bold tabular-nums"
+                />
+              </div>
+            </div>
           </div>
 
           <div class="flex justify-between text-xs font-bold pt-1">
@@ -1269,9 +1384,11 @@ async function handleSubmit(): Promise<void> {
           <div class="flex items-center justify-between">
             <span class="text-xs font-semibold text-sand-muted">分類</span>
             <button
+              v-if="dailyCategoryList.length > 0 && !addingCategory"
               type="button"
+              data-testid="btn-inline-add-income-category"
               class="inline-flex items-center gap-0.5 text-xs font-bold text-primary-600"
-              @click="addingCategory = !addingCategory; addingCategoryForLineIdx = null;"
+              @click="addingCategory = true; addingCategoryForLineIdx = null;"
             >
               <Plus class="w-3.5 h-3.5" /> 新增
             </button>
@@ -1280,15 +1397,25 @@ async function handleSubmit(): Promise<void> {
             <input
               v-model="newCategoryName"
               type="text"
-              placeholder="新增收入分類"
+              placeholder="輸入收入分類"
               class="flex-1 rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
             />
             <button
               type="button"
-              class="px-3 py-2 rounded-lg bg-primary-600 text-white text-xs font-bold"
+              data-testid="btn-confirm-inline-income-category"
+              class="px-3 py-2 rounded-lg bg-primary-600 text-white text-xs font-bold shrink-0"
               @click="handleConfirmNewCategory"
             >
               加入
+            </button>
+            <button
+              v-if="dailyCategoryList.length > 0"
+              type="button"
+              data-testid="btn-cancel-inline-income-category"
+              class="px-2.5 py-2 rounded-lg border border-sand-border text-sand-muted text-xs font-semibold shrink-0"
+              @click="handleCancelNewCategory"
+            >
+              取消
             </button>
           </div>
           <div v-else class="flex flex-wrap gap-1.5">
@@ -1305,55 +1432,65 @@ async function handleSubmit(): Promise<void> {
           </div>
         </div>
 
-        <div class="grid grid-cols-2 gap-3">
-          <div class="space-y-1">
-            <div class="flex items-center justify-between">
-              <label for="entry-source" class="text-xs font-semibold text-sand-muted">來源</label>
-              <button
-                type="button"
-                class="text-xs font-bold text-primary-600"
-                @click="addingSource = !addingSource"
-              >
-                + 新增
-              </button>
-            </div>
-            <div v-if="addingSource || incomeSources.length === 0" class="flex gap-1">
-              <input
-                v-model="newSourceName"
-                type="text"
-                placeholder="來源名稱"
-                class="w-full rounded-lg bg-sand-bg border border-sand-border px-2 py-2 text-xs font-semibold"
-              />
-              <button
-                type="button"
-                class="px-2 py-2 rounded-lg bg-primary-600 text-white text-xs font-bold shrink-0"
-                @click="handleConfirmNewSource"
-              >
-                加
-              </button>
-            </div>
-            <select
-              v-else
-              id="entry-source"
-              v-model="source"
-              class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
+        <div class="space-y-1.5">
+          <div class="flex items-center justify-between">
+            <label for="entry-source" class="text-xs font-semibold text-sand-muted">來源</label>
+            <button
+              v-if="incomeSources.length > 0 && !addingSource"
+              type="button"
+              data-testid="btn-inline-add-source"
+              class="inline-flex items-center gap-0.5 text-xs font-bold text-primary-600"
+              @click="addingSource = true"
             >
-              <option value="">選擇來源</option>
-              <option v-for="s in incomeSources" :key="s.id" :value="s.name">{{ s.name }}</option>
-            </select>
+              <Plus class="w-3.5 h-3.5" /> 新增
+            </button>
           </div>
-          <div>
-            <label for="entry-amount" class="block text-xs font-semibold text-sand-muted mb-1">
-              金額（{{ getCurrencyLabelFromList(activeAccount?.currency || BASE_CURRENCY_CODE, currencies) }}）
-            </label>
+          <div v-if="addingSource || incomeSources.length === 0" class="flex gap-2">
             <input
-              id="entry-amount"
-              v-model="amount"
-              type="number"
-              inputmode="decimal"
-              class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-sm font-bold tabular-nums"
+              v-model="newSourceName"
+              type="text"
+              placeholder="輸入收入來源"
+              class="flex-1 rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
             />
+            <button
+              type="button"
+              data-testid="btn-confirm-inline-source"
+              class="px-3 py-2 rounded-lg bg-primary-600 text-white text-xs font-bold shrink-0"
+              @click="handleConfirmNewSource"
+            >
+              加入
+            </button>
+            <button
+              v-if="incomeSources.length > 0"
+              type="button"
+              data-testid="btn-cancel-inline-source"
+              class="px-2.5 py-2 rounded-lg border border-sand-border text-sand-muted text-xs font-semibold shrink-0"
+              @click="handleCancelNewSource"
+            >
+              取消
+            </button>
           </div>
+          <select
+            v-else
+            id="entry-source"
+            v-model="source"
+            class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
+          >
+            <option v-for="s in incomeSources" :key="s.id" :value="s.name">{{ s.name }}</option>
+          </select>
+        </div>
+
+        <div>
+          <label for="entry-amount" class="block text-xs font-semibold text-sand-muted mb-1">
+            金額（{{ getCurrencyLabelFromList(activeAccount?.currency || BASE_CURRENCY_CODE, currencies) }}）
+          </label>
+          <input
+            id="entry-amount"
+            v-model="amount"
+            type="number"
+            inputmode="decimal"
+            class="w-full rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-sm font-bold tabular-nums"
+          />
         </div>
       </template>
 

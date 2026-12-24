@@ -233,14 +233,11 @@ const navItems = [
   />
   <div v-else class="min-h-screen bg-sand-bg flex flex-col font-sans text-sand-ink pb-20">
     <header class="bg-white border-b border-sand-border sticky top-0 z-30">
-      <div class="max-w-md mx-auto px-4 py-3 flex items-center justify-between">
+      <div class="max-w-md mx-auto px-4 py-3 flex items-center">
         <div class="flex items-center gap-2">
           <img src="/favicon.png" alt="" class="w-6 h-6 rounded-md" />
           <h1 class="text-base font-bold tracking-tight text-sand-ink">Sand Dollar</h1>
         </div>
-        <span class="text-xs font-semibold text-sand-muted">
-          {{ navItems.find((n) => n.key === activeTab)?.label }}
-        </span>
       </div>
     </header>
 

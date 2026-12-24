@@ -200,11 +200,11 @@ export async function loadMerchantHistoryItems(
 
     for (const tx of unified) {
       for (const line of tx.items ?? []) {
-        if (line.type === 'discount' || !line.name.trim()) continue;
+        if (!line.name.trim()) continue;
         if (!map.has(line.name.trim())) {
           map.set(line.name.trim(), {
             name: line.name.trim(),
-            unitPrice: Math.abs(line.unitPrice || 0),
+            unitPrice: line.type === 'discount' ? -Math.abs(line.unitPrice || 0) : (line.unitPrice || 0),
             category: line.category || '',
           });
         }
