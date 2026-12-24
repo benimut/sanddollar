@@ -7,7 +7,8 @@ type SupportedModelId =
   | 'gemini-3.6-flash'
   | 'gemini-3.8-flash'
   | 'gemini-3.5-flash-lite'
-  | 'gemini-4-hydrogen';
+  | 'gemini-4-hydrogen'
+  | 'gemini-helium';
 
 type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 
@@ -159,6 +160,10 @@ const MODEL_THINKING_RULES: Record<
   'gemini-4-hydrogen': {
     allowed: ['low', 'medium', 'high'],
     defaultLevel: 'low',
+  },
+  'gemini-helium': {
+    allowed: ['minimal', 'low', 'medium', 'high'],
+    defaultLevel: 'minimal',
   },
 };
 
