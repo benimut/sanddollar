@@ -14,6 +14,8 @@ export interface Env {
   ENFORCE_ACCESS_JWT?: string;
   /** 透過 Cloudflare Worker Secret 注入之 Gemini API 金鑰 */
   GEMINI_API_KEY?: string;
+  /** 指向 sanddollar-gemini-proxy 之 Service Binding，用於固定地區呼叫 Gemini API */
+  GEMINI_PROXY?: Fetcher;
   DAILY_PARSE_INVOICE_LIMIT?: string;
   /** 透過 Cloudflare Worker Secret 注入之 GitHub Fine-grained PAT（僅需 Issues 讀寫權限） */
   GITHUB_TOKEN?: string;

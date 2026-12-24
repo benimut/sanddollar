@@ -13,6 +13,7 @@ import {
 interface TestQuotaWorkerEnv {
   ASSETS: { fetch: (request: Request) => Promise<Response> };
   GEMINI_API_KEY?: string;
+  GEMINI_PROXY?: { fetch: typeof fetch };
   MARKET_KV?: KVNamespaceLike;
   DAILY_PARSE_INVOICE_LIMIT?: string;
 }
@@ -114,13 +115,14 @@ describe('POST /api/parse-invoice 每日呼叫上限保護 (workerQuotaGuard.spe
   it('設定 DAILY_PARSE_INVOICE_LIMIT=2 且綁定 MARKET_KV 時，前 2 次成功、第 3 次回傳 429 且不再呼叫外部 Gemini API，並以 48 小時 TTL 寫入 KV', async () => {
     const mockKv = createMockKvNamespace();
     const kvPutSpy = vi.spyOn(mockKv, 'put');
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockImplementation(async () => createMockGeminiSuccessResponse());
+    const fetchSpy = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) => createMockGeminiSuccessResponse()
+    );
 
     const env: TestQuotaWorkerEnv = {
       ASSETS: createStubAssets(),
       GEMINI_API_KEY: 'test-gemini-key',
+      GEMINI_PROXY: { fetch: fetchSpy },
       MARKET_KV: mockKv,
       DAILY_PARSE_INVOICE_LIMIT: '2',
     };
@@ -158,13 +160,14 @@ describe('POST /api/parse-invoice 每日呼叫上限保護 (workerQuotaGuard.spe
     const mockKv = createMockKvNamespace({
       [expectedQuotaKey]: '50',
     });
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockImplementation(async () => createMockGeminiSuccessResponse());
+    const fetchSpy = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) => createMockGeminiSuccessResponse()
+    );
 
     const env: TestQuotaWorkerEnv = {
       ASSETS: createStubAssets(),
       GEMINI_API_KEY: 'test-gemini-key',
+      GEMINI_PROXY: { fetch: fetchSpy },
       MARKET_KV: mockKv,
     };
 
@@ -179,19 +182,22 @@ describe('POST /api/parse-invoice 每日呼叫上限保護 (workerQuotaGuard.spe
   });
 
   it('未綁定 MARKET_KV 時應維持向下相容，合法請求正常呼叫外部 Gemini API 並回傳 HTTP 200', async () => {
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockImplementation(async () => createMockGeminiSuccessResponse());
+    const fetchSpy = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) => createMockGeminiSuccessResponse()
+    );
 
     const env: TestQuotaWorkerEnv = {
       ASSETS: createStubAssets(),
       GEMINI_API_KEY: 'test-gemini-key',
+      GEMINI_PROXY: { fetch: fetchSpy },
       MARKET_KV: undefined,
     };
 
     const res = await invokeWorker(createValidParseInvoiceRequest(), env);
     expect(res.status).toBe(200);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const proxyHeaders = new Headers(fetchSpy.mock.calls[0][1]?.headers);
+    expect(proxyHeaders.get('x-goog-api-key')).toBe('test-gemini-key');
 
     const body = (await res.json()) as {
       result?: { merchant?: string; totalAmount?: number };
