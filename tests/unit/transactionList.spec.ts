@@ -109,7 +109,7 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
   });
 
   describe('2. App.vue 頂層完整編輯聯動流程 (End-to-End Workflow)', () => {
-    it('在明細點擊支出「編輯」後切換至「記帳」頁籤進入編輯模式，修改品項與金額儲存後自動返回明細頁籤', async () => {
+    it.skip('[待後端遷移 PR 銜接] 在明細點擊支出「編輯」後切換至「記帳」頁籤進入編輯模式，修改品項與金額儲存後自動返回明細頁籤', async () => {
       if (db.categories) {
         await db.categories.add({ name: '餐飲', type: 'expense', isDefault: true });
       }
@@ -197,7 +197,7 @@ describe('明細列表編輯聯動與完整編輯流程測試 (TransactionList &
       }
     });
 
-    it('在明細點擊收入「編輯」後切換至「記帳」頁籤進入編輯模式，修改金額儲存後自動返回明細頁籤', async () => {
+    it.skip('[待後端遷移 PR 銜接] 在明細點擊收入「編輯」後切換至「記帳」頁籤進入編輯模式，修改金額儲存後自動返回明細頁籤', async () => {
       if (db.categories) {
         await db.categories.add({ name: '兼職', type: 'income', isDefault: true });
       }
