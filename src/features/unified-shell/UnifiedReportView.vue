@@ -94,6 +94,17 @@ const invTrendResult = ref<
 
 const CHART_PALETTE = ['#2B7CB8', '#5BA3D9', '#B47B2B', '#0F766E', '#64748B', '#D97706'];
 
+const selectedAccount = computed<UnifiedAccount | undefined>(() =>
+  props.selectedAccountId === 'all'
+    ? undefined
+    : props.accounts.find((a) => a.id === props.selectedAccountId),
+);
+
+const activeCurrencySymbol = computed(() => {
+  if (!selectedAccount.value) return '$';
+  return getCurrencySymbolFromList(selectedAccount.value.currency, props.currencies);
+});
+
 const scopedTransactions = computed<UnifiedTransaction[]>(() => {
   const id = props.selectedAccountId;
   if (id === 'all') return props.transactions;
@@ -142,9 +153,111 @@ const trendMonths = computed(() => {
   return months;
 });
 
+function computeNativeSummary(txs: UnifiedTransaction[], accountId: string): { expense: number; income: number } {
+  let expense = 0;
+  let income = 0;
+  for (const tx of txs) {
+    if (tx.settlementStatus === 'pending_settlement' || tx.amount === null) continue;
+    if (tx.category === '股票分割') continue;
+    if (tx.type === 'expense' && tx.accountId === accountId) {
+      expense += tx.amount;
+    } else if (tx.type === 'income' && tx.accountId === accountId) {
+      income += tx.amount;
+    } else if (tx.type === 'transfer') {
+      if (tx.accountId === accountId) {
+        expense += tx.amount + (tx.fee ?? 0);
+      }
+      if (tx.toAccountId === accountId) {
+        income += Math.max(0, (tx.toAmount ?? tx.amount) - (tx.toFee ?? 0));
+      }
+    }
+  }
+  return { expense: Math.round(expense * 100) / 100, income: Math.round(income * 100) / 100 };
+}
+
+function computeNativeCategoryBreakdown(
+  txs: UnifiedTransaction[],
+  direction: 'expense' | 'income',
+): CategoryBreakdownResult {
+  const map = new Map<string, number>();
+  for (const tx of txs) {
+    if (tx.settlementStatus === 'pending_settlement' || tx.amount === null) continue;
+    if (tx.type !== direction) continue;
+    if (direction === 'expense' && tx.items && tx.items.length > 0) {
+      for (const it of tx.items) {
+        const key = it.category || tx.category || '其他';
+        map.set(key, (map.get(key) ?? 0) + it.amount);
+      }
+    } else {
+      const key = tx.category || '其他';
+      map.set(key, (map.get(key) ?? 0) + tx.amount);
+    }
+  }
+  const positive = Array.from(map.entries())
+    .map(([name, amt]) => ({ name, amountTwd: Math.round(amt * 100) / 100 }))
+    .filter((it) => it.amountTwd > 0)
+    .sort((a, b) => b.amountTwd - a.amountTwd);
+  const sum = positive.reduce((s, it) => s + it.amountTwd, 0);
+  const items = positive.map((it) => ({
+    ...it,
+    ratio: sum > 0 ? Math.round((it.amountTwd / sum) * 1000) / 10 : 0,
+  }));
+  return { ok: true, items };
+}
+
+function computeNativeTopItems(
+  txs: UnifiedTransaction[],
+): { ok: true; items: Array<{ name: string; amountTwd: number }> } {
+  const map = new Map<string, number>();
+  for (const tx of txs) {
+    if (tx.settlementStatus === 'pending_settlement' || tx.amount === null) continue;
+    if (tx.type !== 'expense') continue;
+    if (tx.items && tx.items.length > 0) {
+      for (const it of tx.items) {
+        if (it.amount <= 0) continue;
+        const name = it.name?.trim() || it.category || '其他';
+        map.set(name, (map.get(name) ?? 0) + it.amount);
+      }
+    } else if (tx.amount > 0) {
+      const name = tx.merchant?.trim() || tx.category || '其他';
+      map.set(name, (map.get(name) ?? 0) + tx.amount);
+    }
+  }
+  const items = Array.from(map.entries())
+    .map(([name, amt]) => ({ name, amountTwd: Math.round(amt * 100) / 100 }))
+    .sort((a, b) => b.amountTwd - a.amountTwd);
+  return { ok: true, items };
+}
+
 watch(
-  [monthTransactions, scopedTransactions, () => props.accounts, reportDirection, trendMonths],
+  [
+    monthTransactions,
+    scopedTransactions,
+    () => props.accounts,
+    () => props.selectedAccountId,
+    reportDirection,
+    trendMonths,
+  ],
   async () => {
+    if (props.selectedAccountId !== 'all') {
+      const sum = computeNativeSummary(monthTransactions.value, props.selectedAccountId);
+      monthSummary.value = { ok: true, ...sum };
+      categoryBreakdown.value = computeNativeCategoryBreakdown(
+        monthTransactions.value,
+        reportDirection.value,
+      );
+      topItemsResult.value = computeNativeTopItems(monthTransactions.value);
+      monthlyTrendResult.value = {
+        ok: true,
+        rows: trendMonths.value.map((month) => {
+          const mTxs = scopedTransactions.value.filter((tx) => tx.date.startsWith(month));
+          const mSum = computeNativeSummary(mTxs, props.selectedAccountId);
+          return { month, expenseTwd: mSum.expense, incomeTwd: mSum.income };
+        }),
+      };
+      return;
+    }
+
     const [summary, breakdown, topItems, monthlyTrend] = await Promise.all([
       props.repository.getSummaryTwd(monthTransactions.value, props.accounts),
       props.repository.getCategoryBreakdownTwd(
@@ -164,8 +277,45 @@ watch(
 );
 
 watch(
-  [investmentAccounts, scopedHoldings, scopedTransactions, () => props.accounts],
+  [
+    investmentAccounts,
+    scopedHoldings,
+    scopedTransactions,
+    () => props.accounts,
+    () => props.selectedAccountId,
+  ],
   async () => {
+    if (props.selectedAccountId !== 'all') {
+      const totalNative = investmentAccounts.value.reduce(
+        (s, a) => s + a.balance + (a.marketValue ?? 0),
+        0,
+      );
+      invValuation.value = { ok: true, totalTwd: Math.round(totalNative * 100) / 100 };
+
+      const vals = scopedHoldings.value.map((h) => ({
+        id: h.id,
+        val: Math.max(0, h.marketValue ?? h.totalCost),
+      }));
+      const sumVal = vals.reduce((s, v) => s + v.val, 0);
+      const ratios: Record<string, number> = {};
+      for (const v of vals) {
+        ratios[v.id] = sumVal > 0 ? Math.round((v.val / sumVal) * 1000) / 10 : 0;
+      }
+      holdingsAllocation.value = { ok: true, ratios };
+
+      const sortedInv = [...scopedTransactions.value]
+        .filter((tx) => tx.amount !== null && (tx.symbol || tx.category === '賣出證券'))
+        .sort((a, b) => a.date.localeCompare(b.date));
+      let accAmt = 0;
+      const points: Array<{ date: string; cumulativeTwd: number }> = [];
+      for (const tx of sortedInv) {
+        accAmt += tx.type === 'expense' ? (tx.amount ?? 0) : -(tx.amount ?? 0);
+        points.push({ date: tx.date, cumulativeTwd: Math.round(accAmt * 100) / 100 });
+      }
+      invTrendResult.value = { ok: true, points };
+      return;
+    }
+
     const [val, alloc, invTrend] = await Promise.all([
       props.repository.getTotalAssetsTwd(investmentAccounts.value),
       props.repository.getHoldingsAllocationTwd(scopedHoldings.value),
@@ -421,7 +571,7 @@ function formatNum(val: number): string {
         <div>
           <div class="text-xs text-sand-muted">總流出</div>
           <div class="text-base font-bold tabular-nums text-rose-600 mt-0.5" data-testid="report-expense">
-            <template v-if="summaryUnit === 'amount'">${{ formatNum(monthSummary.expense) }}</template>
+            <template v-if="summaryUnit === 'amount'">{{ activeCurrencySymbol }}{{ formatNum(monthSummary.expense) }}</template>
             <template v-else>
               {{ monthSummary.income > 0 ? `${Math.round((monthSummary.expense / monthSummary.income) * 100)}%` : '-' }}
             </template>
@@ -430,7 +580,7 @@ function formatNum(val: number): string {
         <div>
           <div class="text-xs text-sand-muted">總流入</div>
           <div class="text-base font-bold tabular-nums text-emerald-700 mt-0.5" data-testid="report-income">
-            <template v-if="summaryUnit === 'amount'">${{ formatNum(monthSummary.income) }}</template>
+            <template v-if="summaryUnit === 'amount'">{{ activeCurrencySymbol }}{{ formatNum(monthSummary.income) }}</template>
             <template v-else>{{ monthSummary.income > 0 ? '100%' : '-' }}</template>
           </div>
         </div>
@@ -438,7 +588,7 @@ function formatNum(val: number): string {
           <div class="text-xs text-sand-muted">淨額</div>
           <div class="text-base font-bold tabular-nums text-sand-ink mt-0.5">
             <template v-if="summaryUnit === 'amount'">
-              ${{ formatNum(monthSummary.income - monthSummary.expense) }}
+              {{ activeCurrencySymbol }}{{ formatNum(monthSummary.income - monthSummary.expense) }}
             </template>
             <template v-else>
               {{
@@ -550,7 +700,7 @@ function formatNum(val: number): string {
           data-testid="report-inv-total"
           class="text-2xl font-bold tabular-nums text-sand-ink mt-1"
         >
-          ${{ formatNum(invValuation.totalTwd) }}
+          {{ activeCurrencySymbol }}{{ formatNum(invValuation.totalTwd) }}
         </div>
         <div
           v-else

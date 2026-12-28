@@ -302,36 +302,61 @@ async function handleDeleteCurrency(code: string): Promise<void> {
   emit('changed');
 }
 
+let categoryLoadSeq = 0;
+
 async function handleSwitchCategoryType(type: CategoryType): Promise<void> {
+  clearFeedback();
   categoryType.value = type;
   editingCatId.value = null;
-  categories.value = await loadSettingsCategories(type);
+  const seq = ++categoryLoadSeq;
+  const loaded = await loadSettingsCategories(type);
+  if (seq === categoryLoadSeq && categoryType.value === type) {
+    categories.value = loaded;
+  }
 }
 
 async function handleAddCategory(): Promise<void> {
-  if (!newCategoryName.value.trim()) return;
-  await createSettingsCategory(newCategoryName.value.trim(), categoryType.value);
-  newCategoryName.value = '';
-  categories.value = await loadSettingsCategories(categoryType.value);
+  const name = newCategoryName.value.trim();
+  if (!name) return;
+  clearFeedback();
+  try {
+    await createSettingsCategory(name, categoryType.value);
+    newCategoryName.value = '';
+    categories.value = await loadSettingsCategories(categoryType.value);
+    emit('changed');
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '新增分類失敗';
+  }
 }
 
 async function handleSaveCategoryRename(id: number): Promise<void> {
-  if (!editingCatName.value.trim()) return;
-  await renameSettingsCategory(id, editingCatName.value.trim());
-  editingCatId.value = null;
-  categories.value = await loadSettingsCategories(categoryType.value);
+  const name = editingCatName.value.trim();
+  if (!name) return;
+  clearFeedback();
+  try {
+    await renameSettingsCategory(id, name);
+    editingCatId.value = null;
+    categories.value = await loadSettingsCategories(categoryType.value);
+    emit('changed');
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '更新分類失敗';
+  }
 }
 
 async function handlePreferCategory(id?: number): Promise<void> {
   if (id === undefined) return;
+  clearFeedback();
   await preferSettingsCategory(id);
   categories.value = await loadSettingsCategories(categoryType.value);
+  emit('changed');
 }
 
 async function handleRemoveCategory(id?: number): Promise<void> {
   if (id === undefined) return;
+  clearFeedback();
   await removeSettingsCategory(id);
   categories.value = await loadSettingsCategories(categoryType.value);
+  emit('changed');
 }
 
 async function handleAddPayment(): Promise<void> {

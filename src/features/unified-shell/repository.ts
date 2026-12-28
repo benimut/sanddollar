@@ -753,6 +753,14 @@ class TransitionalUnifiedRepository implements UnifiedRepository {
   async listHoldings(): Promise<UnifiedHolding[]> {
     const accounts = await this.listAccounts();
     const accountMap = new Map(accounts.map((a) => [a.id, a]));
+    const legacyAccountMap = new Map<string, string>();
+    for (const acc of accounts) {
+      if (acc.legacyAccountId !== undefined) {
+        legacyAccountMap.set(`${acc.legacyAccountId}:${acc.currency}`, acc.id);
+      }
+    }
+    const normalizeSymbol = (raw: string): string =>
+      raw.trim().toUpperCase().replace(/\.(TW|TWO)$/, '');
     const manualPrices = readJson<Record<string, number>>(MANUAL_PRICES_KEY, {});
     const lotMap = new Map<string, UnifiedHolding>();
 
@@ -764,18 +772,21 @@ class TransitionalUnifiedRepository implements UnifiedRepository {
       ]);
       const replay = replayLedger(invAccounts, invEvents, { priceSnapshots: prices });
       for (const h of replay.holdings) {
+        const mappedId = legacyAccountMap.get(`${h.accountId}:${h.currency}`);
         const accId =
-          h.currency === BASE_CURRENCY_CODE ? `inv:${h.accountId}` : `inv:${h.accountId}:${h.currency}`;
-        const key = `${accId}:${h.symbol}`;
+          mappedId ??
+          (h.currency === BASE_CURRENCY_CODE ? `inv:${h.accountId}` : `inv:${h.accountId}:${h.currency}`);
+        const normSym = normalizeSymbol(h.symbol);
+        const key = `${accId}:${normSym}`;
         const lots: UnifiedHoldingLot[] = replay.openLots
-          .filter((l) => l.accountId === h.accountId && l.symbol === h.symbol)
+          .filter((l) => l.accountId === h.accountId && normalizeSymbol(l.symbol) === normSym)
           .map((l) => ({
             id: `legacy-lot:${l.buyEventId}`,
             buyDate: l.buyDate,
             remainingQuantity: l.remainingQuantity,
             unitCost: l.unitCost,
           }));
-        const currentPrice = manualPrices[h.symbol] ?? h.currentPrice;
+        const currentPrice = manualPrices[h.symbol] ?? manualPrices[normSym] ?? h.currentPrice;
         const mv = currentPrice !== undefined ? h.totalQuantity * currentPrice : (h.marketValue ?? h.totalCost);
         const pnl = currentPrice !== undefined ? mv - h.totalCost : h.unrealizedPnl;
         const pnlRate =
@@ -793,7 +804,10 @@ class TransitionalUnifiedRepository implements UnifiedRepository {
           totalCost: h.totalCost,
           currentPrice,
           priceDate: h.priceDate,
-          priceSource: manualPrices[h.symbol] !== undefined ? '手動輸入' : h.priceSource,
+          priceSource:
+            manualPrices[h.symbol] !== undefined || manualPrices[normSym] !== undefined
+              ? '手動輸入'
+              : h.priceSource,
           marketValue: mv,
           unrealizedPnl: pnl,
           unrealizedPnlRate: pnlRate,
@@ -813,7 +827,8 @@ class TransitionalUnifiedRepository implements UnifiedRepository {
     for (const tx of chronological) {
       if (!tx.symbol || !tx.quantity) continue;
       if (tx.category !== '買入證券' && tx.category !== '新股申購' && tx.category !== '賣出證券') continue;
-      const key = `${tx.accountId}:${tx.symbol}`;
+      const normSym = normalizeSymbol(tx.symbol);
+      const key = `${tx.accountId}:${normSym}`;
       const acc = accountMap.get(tx.accountId);
       const current = lotMap.get(key) ?? {
         id: key,
@@ -863,7 +878,13 @@ class TransitionalUnifiedRepository implements UnifiedRepository {
       current.quantity = totalQty;
       current.totalCost = totalCost;
       current.avgCost = totalQty > 0 ? totalCost / totalQty : 0;
-      const price = manualPrices[tx.symbol] ?? current.currentPrice ?? tx.unitPrice ?? current.avgCost;
+      const price =
+        manualPrices[current.symbol] ??
+        manualPrices[tx.symbol] ??
+        manualPrices[normSym] ??
+        current.currentPrice ??
+        tx.unitPrice ??
+        current.avgCost;
       current.currentPrice = price;
       current.marketValue = totalQty * price;
       current.unrealizedPnl = current.marketValue - totalCost;
@@ -872,7 +893,7 @@ class TransitionalUnifiedRepository implements UnifiedRepository {
     }
 
     for (const sp of splits) {
-      const key = `${sp.accountId}:${sp.symbol}`;
+      const key = `${sp.accountId}:${normalizeSymbol(sp.symbol)}`;
       const target = lotMap.get(key);
       if (!target || sp.denominator <= 0) continue;
       const ratio = sp.numerator / sp.denominator;

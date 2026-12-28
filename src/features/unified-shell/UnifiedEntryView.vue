@@ -147,9 +147,7 @@ const investmentCategories = computed<readonly string[]>(() =>
 );
 
 const isStockTrade = computed(
-  () =>
-    isInvestment.value &&
-    (category.value === '買入證券' || category.value === '新股申購' || category.value === '賣出證券')
+  () => isInvestment.value && (entryType.value === 'expense' || category.value === '賣出證券')
 );
 
 const isSellTrade = computed(() => isInvestment.value && category.value === '賣出證券');
@@ -457,6 +455,7 @@ watch(
     if (pType) entryType.value = pType;
     if (pCat) category.value = pCat;
     if (pSym) symbol.value = pSym;
+    ensureValidCategory();
   },
   { immediate: true },
 );
@@ -1662,7 +1661,7 @@ async function handleSubmit(): Promise<void> {
         </div>
         <div class="grid grid-cols-2 gap-3">
           <div>
-            <label for="inv-div-amount" class="block text-xs font-semibold text-sand-muted mb-1">配息總額</label>
+            <label for="inv-div-amount" class="block text-xs font-semibold text-sand-muted mb-1">金額</label>
             <input
               id="inv-div-amount"
               v-model="amount"
@@ -1672,7 +1671,7 @@ async function handleSubmit(): Promise<void> {
             />
           </div>
           <div>
-            <label for="inv-div-fee" class="block text-xs font-semibold text-sand-muted mb-1">預扣稅費</label>
+            <label for="inv-div-fee" class="block text-xs font-semibold text-sand-muted mb-1">稅費</label>
             <input
               id="inv-div-fee"
               v-model="fee"

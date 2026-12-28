@@ -597,6 +597,9 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
     accSel.value = jpyOpt.value;
     accSel.dispatchEvent(new Event('change'));
     await nextTick();
+    const merchantInput = container.querySelector('#entry-merchant') as HTMLInputElement;
+    merchantInput.value = '東京拉麵';
+    merchantInput.dispatchEvent(new Event('input'));
     const priceInput = container.querySelector('input[placeholder="單價"]') as HTMLInputElement;
     priceInput.value = '5000';
     priceInput.dispatchEvent(new Event('input'));
@@ -620,8 +623,10 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
     (container.querySelector('[data-testid="btn-save-entry"]') as HTMLButtonElement).click();
     await waitFor(() => Boolean(container.textContent?.includes('VOO')));
 
-    // 驗證報表：收支分類佔比顯示無法計算，投資標的佔比顯示無法計算
+    // 驗證報表：切回全部帳戶後，收支分類佔比顯示無法計算，投資標的佔比顯示無法計算
     clickNavTab(container, '報表');
+    await waitFor(() => Boolean(container.querySelector('[data-testid="report-account-all"]')));
+    (container.querySelector('[data-testid="report-account-all"]') as HTMLButtonElement).click();
     await waitFor(() => Boolean(container.querySelector('[data-testid="report-category-fx-error"]')));
     expect(
       container.querySelector('[data-testid="report-category-fx-error"]')?.textContent,
