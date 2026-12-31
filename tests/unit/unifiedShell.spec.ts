@@ -411,16 +411,20 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
 
     clickNavTab(container, '設定');
     await waitFor(() => Boolean(container.querySelector('[aria-label="設定選單"]')));
-    const menuText = container.querySelector('[aria-label="設定選單"]')?.textContent ?? '';
-    expect(menuText).toContain('帳戶管理');
-    expect(menuText).toContain('幣別管理');
-    expect(menuText).toContain('分類與項目');
-    expect(menuText).toContain('標的管理');
-    expect(menuText).toContain('備份與匯入');
-    expect(menuText).toContain('發票模型');
-    expect(menuText).toContain('問題回報');
-    expect(menuText).toContain('Cloudflare 授權');
-    expect(menuText).toContain('清除資料');
+    const menuLabels = Array.from(
+      container.querySelectorAll('[aria-label="設定選單"] button'),
+    ).map((b) => (b.textContent || '').trim());
+    expect(menuLabels).toEqual([
+      '帳戶管理',
+      '幣別管理',
+      '分類與項目',
+      '標的管理',
+      '發票模型',
+      'Cloudflare 授權',
+      '清除資料',
+      '問題回報',
+      '備份與匯入',
+    ]);
   });
 
   it('消費紀錄出現資料庫不存在的分類時，明細頁應明確報錯而非靜默加入篩選選單', async () => {
