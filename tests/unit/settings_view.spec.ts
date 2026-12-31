@@ -1259,5 +1259,40 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
         });
       }
     });
+
+    it('點擊「檢測執行機房」時呼叫 /api/auth?check=1 並顯示回傳的 cf-placement 機房資訊', async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ authenticated: true }), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'cf-placement': 'remote-NRT',
+          },
+        })
+      );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const mounted = mountComponent(SettingsView);
+      activeCleanups.push(mounted.cleanup);
+      await flushAsync(60);
+
+      try {
+        const checkBtn = mounted.container.querySelector(
+          '#btn-check-worker-placement'
+        ) as HTMLButtonElement;
+        expect(checkBtn).not.toBeNull();
+
+        checkBtn.click();
+        await flushAsync(40);
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(String(fetchMock.mock.calls[0][0])).toContain('/api/auth?check=1');
+        const statusEl = mounted.container.querySelector('[data-testid="worker-placement-status"]');
+        expect(statusEl).not.toBeNull();
+        expect(statusEl?.textContent).toContain('remote-NRT');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
   });
 });

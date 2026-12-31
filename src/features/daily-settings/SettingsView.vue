@@ -518,6 +518,62 @@ async function handleCloudflareLogout() {
   }
 }
 
+const isCheckingPlacement = ref(false);
+const workerPlacementMessage = ref('');
+const workerPlacementWarning = ref(false);
+
+async function handleCheckWorkerPlacement() {
+  if (isCheckingPlacement.value) return;
+  workerPlacementMessage.value = '';
+  workerPlacementWarning.value = false;
+
+  if (isBrowserOffline()) {
+    workerPlacementMessage.value = '目前處於離線狀態，無法檢測執行機房。';
+    return;
+  }
+
+  isCheckingPlacement.value = true;
+  try {
+    const response = await fetch('/api/auth?check=1', {
+      method: 'GET',
+      credentials: 'same-origin',
+      redirect: 'manual',
+      cache: 'no-store',
+    });
+
+    const classified = await classifyCloudflareJsonResponse(response);
+    if (classified.kind === 'auth_required') {
+      workerPlacementMessage.value =
+        '尚未完成 Cloudflare 認證，請先於發票掃描頁完成認證後再檢測。';
+      return;
+    }
+
+    if (classified.kind !== 'ok') {
+      workerPlacementMessage.value = classified.message;
+      return;
+    }
+
+    const placement = response.headers?.get?.('cf-placement')?.trim() || '';
+    if (placement) {
+      const isHkg = /hkg/i.test(placement);
+      workerPlacementWarning.value = isHkg;
+      workerPlacementMessage.value = isHkg
+        ? `目前執行機房：${placement}（香港機房可能遭 Gemini API 封鎖）`
+        : `目前執行機房：${placement}`;
+    } else {
+      workerPlacementWarning.value = false;
+      workerPlacementMessage.value =
+        '已連線，未回傳 cf-placement 標頭（本機開發或未啟用 Placement）';
+    }
+  } catch {
+    workerPlacementMessage.value = isBrowserOffline()
+      ? '目前處於離線狀態，無法檢測執行機房。'
+      : CLOUDFLARE_NETWORK_ERROR_MESSAGE;
+  } finally {
+    isCheckingPlacement.value = false;
+  }
+}
+
 const props = withDefaults(
   defineProps<{
     autoOpenBugReport?: boolean;
@@ -928,6 +984,32 @@ onUnmounted(() => {
             {{ selectedResolutionOption?.description }}
           </p>
         </div>
+      </div>
+
+      <div class="pt-3 border-t border-slate-100 space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <p class="text-[11px] text-slate-500 leading-relaxed">
+            檢測目前連線的 Cloudflare Worker 執行機房（需先完成認證）。
+          </p>
+          <button
+            id="btn-check-worker-placement"
+            data-testid="btn-check-worker-placement"
+            type="button"
+            :disabled="isCheckingPlacement"
+            class="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs rounded-xl transition-colors shrink-0 disabled:opacity-50"
+            @click="handleCheckWorkerPlacement"
+          >
+            {{ isCheckingPlacement ? '檢測中...' : '檢測執行機房' }}
+          </button>
+        </div>
+        <p
+          v-if="workerPlacementMessage"
+          data-testid="worker-placement-status"
+          class="text-[11px] font-medium"
+          :class="workerPlacementWarning ? 'text-amber-700' : 'text-teal-700'"
+        >
+          {{ workerPlacementMessage }}
+        </p>
       </div>
 
       <!-- Cloudflare Access 授權管理（僅清除授權 Cookie，不動本機記帳資料） -->

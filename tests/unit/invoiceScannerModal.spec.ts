@@ -590,7 +590,10 @@ describe('InvoiceScannerModal 電子發票相機掃描驗證套件', () => {
       if (url.includes('/api/auth')) {
         return new Response(JSON.stringify({ authenticated: true }), {
           status: 200,
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'cf-placement': 'remote-NRT',
+          },
         });
       }
       if (url.includes('/api/parse-invoice')) {
@@ -669,6 +672,12 @@ describe('InvoiceScannerModal 電子發票相機掃描驗證套件', () => {
       expect(container.querySelector('[data-testid="cropper-qr-hint"]')?.textContent).toContain(
         'AB12345678'
       );
+      expect(
+        fetchMock.mock.calls.some(([url]) => String(url).includes('/api/parse-invoice'))
+      ).toBe(false);
+      const placementBanner = container.querySelector('[data-testid="scanner-worker-placement"]');
+      expect(placementBanner).not.toBeNull();
+      expect(placementBanner?.textContent).toContain('remote-NRT');
 
       const cropImg = container.querySelector('[data-testid="receipt-cropper"] img') as HTMLImageElement;
       expect(cropImg).not.toBeNull();
@@ -709,6 +718,7 @@ describe('InvoiceScannerModal 電子發票相機掃描驗證套件', () => {
       const metricsEl = container.querySelector('[data-testid="paper-parse-metrics"]');
       expect(metricsEl, '辨識結果預覽區應顯示實測效能與花費成本摘要').not.toBeNull();
       expect(metricsEl?.textContent).toContain('gemini-3.8-flash');
+      expect(metricsEl?.textContent).toContain('remote-NRT');
       expect(metricsEl?.textContent).toContain('AI 1.2s');
       expect(metricsEl?.textContent).toContain('12 KB');
       expect(metricsEl?.textContent).toContain('花費成本：輸入 610 / 思考 12 / 輸出 140 token');
