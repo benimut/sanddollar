@@ -65,7 +65,7 @@ export default defineConfig({
         name: 'Sand Dollar',
         short_name: 'Sand Dollar',
         description: '手機記帳應用程式 (PWA)，支援發票掃描、回饋登記與海外消費',
-        theme_color: '#0d9488',
+        theme_color: '#2B7CB8',
         background_color: '#ffffff',
         display: 'standalone',
         orientation: 'portrait',

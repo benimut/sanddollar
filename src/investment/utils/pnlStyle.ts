@@ -35,14 +35,14 @@ export function getPnlTextClass(value: number, scheme: PnlColorScheme = 'green_u
   const dir = resolvePnlDirection(value, scheme);
   if (dir === 'positive') return 'text-emerald-600';
   if (dir === 'negative') return 'text-rose-600';
-  return 'text-slate-500';
+  return 'text-sand-muted';
 }
 
 export function getPnlBadgeClass(value: number, scheme: PnlColorScheme = 'green_up'): string {
   const dir = resolvePnlDirection(value, scheme);
   if (dir === 'positive') return 'bg-emerald-50 text-emerald-700 border border-emerald-200';
   if (dir === 'negative') return 'bg-rose-50 text-rose-700 border border-rose-200';
-  return 'bg-slate-100 text-slate-600 border border-slate-200';
+  return 'bg-sand-soft text-sand-muted border border-sand-border';
 }
 
 function getCurrencyPrefix(currency: string): string {

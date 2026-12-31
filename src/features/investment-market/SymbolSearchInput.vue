@@ -371,7 +371,7 @@ onBeforeUnmount(() => {
         :placeholder="placeholder"
         :required="required"
         :disabled="disabled"
-        class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 pr-8 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500 disabled:bg-slate-100"
+        class="w-full rounded-lg border border-sand-border bg-sand-bg px-3 py-2 pr-8 text-sm text-sand-ink placeholder:text-sand-muted/70 focus:border-primary-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-primary-500/20 disabled:bg-sand-soft"
         @focus="isDropdownOpen = true"
         @input="handleInput"
         @keydown="handleKeydown"
@@ -381,31 +381,29 @@ onBeforeUnmount(() => {
         type="button"
         data-testid="btn-clear-symbol-search"
         aria-label="清除代號"
-        class="absolute right-2 rounded px-1 text-xs font-bold text-slate-400 hover:text-slate-600"
+        class="absolute right-2 rounded px-1 text-xs font-bold text-sand-muted hover:text-sand-ink"
         @click="handleClear"
       >
         ✕
       </button>
     </div>
 
-    <!-- 唯讀公開名稱標籤或未收錄代碼自動補名提示（不提供手動填寫名稱輸入框） -->
     <div
       v-if="resolvedDisplayName"
       data-testid="resolved-asset-name"
-      class="inline-flex items-center gap-1.5 rounded-lg bg-teal-50 border border-teal-200 px-2.5 py-1 text-xs text-teal-900"
+      class="inline-flex items-center gap-1.5 rounded-lg bg-primary-50 border border-primary-200 px-2.5 py-1 text-xs text-primary-700"
     >
-      <span class="text-[11px] font-semibold text-teal-700">公開名稱</span>
+      <span class="text-[11px] font-semibold text-primary-600">公開名稱</span>
       <span class="font-bold">{{ resolvedDisplayName }}</span>
     </div>
     <p
       v-else-if="showUnlistedHint"
       data-testid="unlisted-symbol-hint"
-      class="text-[11px] text-slate-500"
+      class="text-[11px] text-sand-muted"
     >
       未收錄於公開對照表，送出後將以代碼查詢並由系統自動補齊公開名稱。
     </p>
 
-    <!-- 常用／最近標的快捷晶片 -->
     <div
       v-if="quickChips.length > 0"
       :data-testid="quickChipsTestId"
@@ -418,8 +416,8 @@ onBeforeUnmount(() => {
         class="rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors"
         :class="
           chip.isPreferred
-            ? 'bg-amber-50 border border-amber-200 text-amber-800 hover:bg-amber-100'
-            : 'bg-slate-100 text-slate-700 hover:bg-teal-100 hover:text-teal-800'
+            ? 'bg-gold-soft border border-gold/30 text-gold-text hover:opacity-90'
+            : 'bg-sand-soft text-sand-ink hover:bg-primary-50 hover:text-primary-700'
         "
         @click="handleSelectQuickChip(chip.symbol)"
       >
@@ -427,12 +425,11 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <!-- 即時檢索候選清單 -->
     <ul
       v-if="isDropdownOpen && filteredSuggestions.length > 0"
       role="listbox"
       data-testid="symbol-search-dropdown"
-      class="absolute z-30 left-0 right-0 mt-1 max-h-60 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg divide-y divide-slate-100"
+      class="absolute z-30 left-0 right-0 mt-1 max-h-60 overflow-y-auto rounded-xl border border-sand-border bg-white shadow-lg divide-y divide-sand-border"
     >
       <li
         v-for="(item, idx) in filteredSuggestions"
@@ -441,14 +438,14 @@ onBeforeUnmount(() => {
         :aria-selected="idx === activeIndex"
         :data-testid="`symbol-option-${item.symbol}`"
         class="flex items-center justify-between gap-2 px-3 py-2 text-xs cursor-pointer transition-colors"
-        :class="idx === activeIndex ? 'bg-teal-50 text-teal-900' : 'hover:bg-slate-50 text-slate-800'"
+        :class="idx === activeIndex ? 'bg-primary-50 text-primary-700' : 'hover:bg-sand-bg text-sand-ink'"
         @mousedown.prevent="selectItem(item)"
       >
         <div class="min-w-0 flex items-center gap-2">
-          <span class="font-bold text-slate-900 shrink-0">{{ item.symbol }}</span>
-          <span v-if="item.name" class="text-slate-600 truncate">{{ item.name }}</span>
+          <span class="font-bold text-sand-ink shrink-0">{{ item.symbol }}</span>
+          <span v-if="item.name" class="text-sand-muted truncate">{{ item.name }}</span>
         </div>
-        <span class="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+        <span class="shrink-0 rounded bg-sand-soft px-1.5 py-0.5 text-[10px] font-semibold text-sand-muted">
           {{ ASSET_TYPE_BADGE_LABELS[item.assetType] || item.assetType }}
         </span>
       </li>

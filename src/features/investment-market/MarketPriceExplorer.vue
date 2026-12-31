@@ -29,6 +29,7 @@ import {
   type SelectableMarketTarget,
 } from '@/investment/engine/marketChartEngine';
 import {
+  checkAndSyncMarketBackup,
   fetchMarketHistory,
   fetchMarketIntraday,
 } from '@/investment/utils/marketApi';
@@ -106,14 +107,14 @@ const chartCanvasRef = ref<HTMLCanvasElement | null>(null);
 let chartInstance: Chart | null = null;
 
 const MULTI_COLORS = [
-  '#0f766e',
-  '#0284c7',
-  '#d97706',
-  '#7c3aed',
-  '#db2777',
-  '#059669',
-  '#ea580c',
-  '#4f46e5',
+  '#2B7CB8',
+  '#5BA3D9',
+  '#B47B2B',
+  '#0F766E',
+  '#64748B',
+  '#D97706',
+  '#1E5F8A',
+  '#0284C7',
 ];
 
 const selectableTargets = computed<SelectableMarketTarget[]>(() => {
@@ -357,8 +358,8 @@ function renderChart() {
       {
         label: `${intra.symbol} 分時價格 (${intra.interval})`,
         data: prices,
-        borderColor: '#0284c7',
-        backgroundColor: 'rgba(2, 132, 199, 0.10)',
+        borderColor: '#2B7CB8',
+        backgroundColor: 'rgba(43, 124, 184, 0.10)',
         borderWidth: 2,
         pointRadius: labels.length > 80 ? 0 : 2,
         pointHoverRadius: 5,
@@ -441,8 +442,8 @@ function renderChart() {
       {
         label: `${res.targetKey} 收盤價`,
         data: lineData,
-        borderColor: '#0e7490',
-        backgroundColor: 'rgba(14, 116, 144, 0.08)',
+        borderColor: '#2B7CB8',
+        backgroundColor: 'rgba(43, 124, 184, 0.10)',
         borderWidth: 2,
         pointRadius: labels.length > 60 ? 0 : 2.5,
         pointHoverRadius: 5,
@@ -749,8 +750,32 @@ watch(
   { deep: true },
 );
 
+const isSyncingBackup = ref(false);
+const backupSyncNotice = ref('');
+
+async function handleSyncBackup() {
+  if (isSyncingBackup.value) return;
+  isSyncingBackup.value = true;
+  backupSyncNotice.value = '';
+  try {
+    const res = await checkAndSyncMarketBackup();
+    await loadLocalData();
+    if (!res.ok && res.message) {
+      backupSyncNotice.value = res.message;
+    }
+  } catch {
+    backupSyncNotice.value = '暫時無法連線同步雲端行情';
+  } finally {
+    isSyncingBackup.value = false;
+  }
+}
+
 onMounted(async () => {
   await loadLocalData();
+  if (trackedAssets.value.length === 0 && priceSnapshots.value.length === 0) {
+    await checkAndSyncMarketBackup().catch(() => undefined);
+    await loadLocalData();
+  }
   if (activeMode.value === 'single' && singleSelectedKey.value.trim()) {
     if (quickRange.value === '1d') {
       await loadIntradayData();
@@ -769,21 +794,33 @@ onUnmounted(() => {
 
 <template>
   <div class="space-y-4" data-testid="market-price-explorer">
-    <!-- 頂部控制與本地備份狀態 -->
-    <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+    <section class="rounded-2xl border border-sand-border bg-white p-4 space-y-3">
       <div class="flex items-center justify-between gap-2">
         <div>
-          <h3 class="text-sm font-bold text-slate-800">行情報表</h3>
-          <p class="text-[11px] text-slate-500">
+          <h3 class="text-sm font-bold text-sand-ink">行情報表</h3>
+          <p class="text-[11px] text-sand-muted tabular-nums">
             本機快取（{{ priceSnapshots.length }} 筆股價 / {{ fxSnapshots.length }} 筆匯率）｜支援隨選歷史與盤中分時
           </p>
         </div>
-        <span class="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
-          {{ formattedSyncTime }}
-        </span>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <span class="rounded-full bg-sand-soft px-2 py-0.5 text-[10px] font-medium text-sand-muted tabular-nums">
+            {{ formattedSyncTime }}
+          </span>
+          <button
+            type="button"
+            data-testid="btn-sync-market-backup"
+            :disabled="isSyncingBackup"
+            class="rounded-lg border border-sand-border bg-sand-bg px-2.5 py-1 text-[11px] font-bold text-primary-600 hover:bg-primary-50 disabled:opacity-50"
+            @click="handleSyncBackup"
+          >
+            {{ isSyncingBackup ? '同步中...' : '同步行情' }}
+          </button>
+        </div>
       </div>
+      <p v-if="backupSyncNotice" class="text-[11px] text-gold-text">
+        {{ backupSyncNotice }}
+      </p>
 
-      <!-- 模式切換按鈕：單一標的走勢 vs 多標的比較 -->
       <div class="grid grid-cols-2 gap-2">
         <button
           type="button"
@@ -792,8 +829,8 @@ onUnmounted(() => {
           class="rounded-xl border px-3 py-2 text-xs font-bold transition-colors"
           :class="
             activeMode === 'single'
-              ? 'border-cyan-700 bg-cyan-50 text-cyan-900'
-              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              ? 'border-primary-600 bg-primary-50 text-primary-700'
+              : 'border-sand-border bg-white text-sand-muted hover:bg-sand-bg'
           "
           @click="switchExplorerMode('single')"
         >
@@ -806,8 +843,8 @@ onUnmounted(() => {
           class="rounded-xl border px-3 py-2 text-xs font-bold transition-colors"
           :class="
             activeMode === 'multi'
-              ? 'border-cyan-700 bg-cyan-50 text-cyan-900'
-              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              ? 'border-primary-600 bg-primary-50 text-primary-700'
+              : 'border-sand-border bg-white text-sand-muted hover:bg-sand-bg'
           "
           @click="switchExplorerMode('multi')"
         >
@@ -815,7 +852,6 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <!-- 時間區間篩選 -->
       <div class="flex flex-wrap gap-1.5">
         <button
           v-for="item in [
@@ -834,8 +870,8 @@ onUnmounted(() => {
           class="rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors"
           :class="
             quickRange === item.id
-              ? 'bg-cyan-800 text-white'
-              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              ? 'bg-primary-600 text-white'
+              : 'bg-sand-soft text-sand-muted hover:text-sand-ink'
           "
           @click="
             () => {
@@ -855,30 +891,21 @@ onUnmounted(() => {
           v-model="startDate"
           type="date"
           aria-label="起始日期"
-          class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700"
+          class="rounded-lg border border-sand-border bg-sand-bg px-2.5 py-1.5 text-xs text-sand-ink"
         />
         <input
           v-model="endDate"
           type="date"
           aria-label="結束日期"
-          class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700"
+          class="rounded-lg border border-sand-border bg-sand-bg px-2.5 py-1.5 text-xs text-sand-ink"
         />
       </div>
     </section>
 
-    <!-- 無備份資料空狀態 -->
-    <div
-      v-if="!isLoading && selectableTargets.length === 0 && !singleSelectedKey"
-      class="rounded-2xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-500"
-    >
-      目前本機尚無雲端行情快取資料，請先於「⚙️ 管理」頁執行同步備份，或透過持倉更新報價（也可直接於上方選取標的載入歷史日線或盤中分時）。
-    </div>
-
-    <!-- 模式 A：單一標的走勢 -->
-    <template v-else-if="activeMode === 'single'">
-      <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+    <template v-if="activeMode === 'single'">
+      <section class="rounded-2xl border border-sand-border bg-white p-4 space-y-3">
         <div class="space-y-2">
-          <label for="single-target-search" class="block text-xs font-bold text-slate-700">
+          <label for="single-target-search" class="block text-xs font-bold text-sand-muted">
             選擇追蹤標的
           </label>
           <SymbolSearchInput
@@ -897,24 +924,23 @@ onUnmounted(() => {
         <div
           v-if="!singleSelectedKey"
           data-testid="single-empty-prompt"
-          class="rounded-xl bg-slate-50 p-6 text-center text-xs text-slate-500"
+          class="rounded-xl bg-sand-bg p-6 text-center text-xs text-sand-muted"
         >
           請從上方搜尋框或常用標的選擇一檔標的，檢視價格走勢圖與買賣標記。
         </div>
 
-        <!-- 當日（1D）按需盤中分時面板 -->
         <template v-else-if="isIntradayMode">
-          <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-100 bg-sky-50/70 px-3 py-2">
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary-200 bg-primary-50/70 px-3 py-2">
             <div class="flex items-center gap-1.5">
-              <span class="text-[11px] font-bold text-sky-900">盤中粒度</span>
+              <span class="text-[11px] font-bold text-primary-700">盤中粒度</span>
               <button
                 type="button"
                 data-testid="intraday-interval-1m"
                 class="rounded-lg px-2 py-0.5 text-[11px] font-bold transition-colors"
                 :class="
                   intradayInterval === '1m'
-                    ? 'bg-sky-700 text-white'
-                    : 'bg-white text-slate-600 border border-slate-200'
+                    ? 'bg-primary-600 text-white'
+                    : 'bg-white text-sand-muted border border-sand-border'
                 "
                 @click="intradayInterval = '1m'"
               >
@@ -926,8 +952,8 @@ onUnmounted(() => {
                 class="rounded-lg px-2 py-0.5 text-[11px] font-bold transition-colors"
                 :class="
                   intradayInterval === '5m'
-                    ? 'bg-sky-700 text-white'
-                    : 'bg-white text-slate-600 border border-slate-200'
+                    ? 'bg-primary-600 text-white'
+                    : 'bg-white text-sand-muted border border-sand-border'
                 "
                 @click="intradayInterval = '5m'"
               >
@@ -935,12 +961,12 @@ onUnmounted(() => {
               </button>
             </div>
             <div class="flex items-center gap-2">
-              <span class="text-[10px] text-sky-800">Edge Cache 60 秒節流，不寫入歷史快照</span>
+              <span class="text-[10px] text-primary-700">Edge Cache 60 秒節流，不寫入歷史快照</span>
               <button
                 type="button"
                 data-testid="btn-refresh-intraday"
                 :disabled="isLoadingIntraday"
-                class="rounded-lg border border-sky-300 bg-white px-2.5 py-1 text-[11px] font-bold text-sky-900 hover:bg-sky-100 disabled:opacity-50"
+                class="rounded-lg border border-primary-200 bg-white px-2.5 py-1 text-[11px] font-bold text-primary-700 hover:bg-primary-50 disabled:opacity-50"
                 @click="loadIntradayData"
               >
                 {{ isLoadingIntraday ? '更新中...' : '刷新分時' }}
@@ -950,7 +976,7 @@ onUnmounted(() => {
 
           <div
             v-if="isLoadingIntraday && !intradayData"
-            class="rounded-xl bg-slate-50 p-6 text-center text-xs text-slate-500"
+            class="rounded-xl bg-sand-bg p-6 text-center text-xs text-sand-muted"
           >
             正在載入 {{ singleSelectedKey }} 當日盤中分時報價...
           </div>
@@ -958,24 +984,24 @@ onUnmounted(() => {
           <div
             v-else-if="intradayError"
             role="alert"
-            class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-center text-xs text-amber-800"
+            class="rounded-xl border border-gold/30 bg-gold-soft p-4 text-center text-xs text-gold-text"
           >
             {{ intradayError }}
           </div>
 
           <template v-else-if="intradayData">
             <div class="grid grid-cols-2 gap-2 sm:grid-cols-4" data-testid="intraday-summary-cards">
-              <div class="rounded-xl bg-slate-50 p-2.5">
-                <div class="text-[10px] text-slate-500">盤中最新價</div>
-                <div class="text-sm font-extrabold text-slate-900 tabular-nums">
+              <div class="rounded-xl bg-sand-bg p-2.5">
+                <div class="text-[10px] text-sand-muted">盤中最新價</div>
+                <div class="text-sm font-extrabold text-sand-ink tabular-nums">
                   {{ formatPrice(intradayData.latestPrice) }}
                 </div>
-                <div class="text-[10px] text-slate-400 tabular-nums">
+                <div class="text-[10px] text-sand-muted tabular-nums">
                   {{ intradayData.asOfDate }}{{ intradayData.asOfTime ? ` ${intradayData.asOfTime}` : '' }} · {{ intradayData.currency }}
                 </div>
               </div>
-              <div class="rounded-xl bg-slate-50 p-2.5">
-                <div class="text-[10px] text-slate-500">當日漲跌幅</div>
+              <div class="rounded-xl bg-sand-bg p-2.5">
+                <div class="text-[10px] text-sand-muted">當日漲跌幅</div>
                 <div
                   class="text-sm font-extrabold tabular-nums"
                   :class="
@@ -983,12 +1009,12 @@ onUnmounted(() => {
                       ? 'text-emerald-600'
                       : (intradayData.changePercent ?? 0) < 0
                         ? 'text-rose-600'
-                        : 'text-slate-700'
+                        : 'text-sand-muted'
                   "
                 >
                   {{ formatPercent(intradayData.changePercent) }}
                 </div>
-                <div class="text-[10px] text-slate-400 tabular-nums">
+                <div class="text-[10px] text-sand-muted tabular-nums">
                   {{
                     intradayData.changeAmount !== null
                       ? `${intradayData.changeAmount > 0 ? '+' : ''}${formatPrice(intradayData.changeAmount)}`
@@ -996,21 +1022,21 @@ onUnmounted(() => {
                   }}
                 </div>
               </div>
-              <div class="rounded-xl bg-slate-50 p-2.5">
-                <div class="text-[10px] text-slate-500">昨收參考價</div>
-                <div class="text-sm font-bold text-slate-800 tabular-nums">
+              <div class="rounded-xl bg-sand-bg p-2.5">
+                <div class="text-[10px] text-sand-muted">昨收參考價</div>
+                <div class="text-sm font-bold text-sand-ink tabular-nums">
                   {{ formatPrice(intradayData.previousClose) }}
                 </div>
-                <div class="text-[10px] text-slate-400">
+                <div class="text-[10px] text-sand-muted">
                   {{ intradayData.source }}
                 </div>
               </div>
-              <div class="rounded-xl bg-slate-50 p-2.5">
-                <div class="text-[10px] text-slate-500">分時點數</div>
-                <div class="text-sm font-bold text-slate-800 tabular-nums">
+              <div class="rounded-xl bg-sand-bg p-2.5">
+                <div class="text-[10px] text-sand-muted">分時點數</div>
+                <div class="text-sm font-bold text-sand-ink tabular-nums">
                   {{ intradayData.points.length }} 筆
                 </div>
-                <div class="text-[10px] text-slate-400">
+                <div class="text-[10px] text-sand-muted">
                   狀態：{{ intradayData.marketState }}
                 </div>
               </div>
@@ -1025,31 +1051,30 @@ onUnmounted(() => {
         <template v-else>
           <div
             v-if="isLoadingHistory"
-            class="rounded-xl border border-cyan-100 bg-cyan-50 px-3 py-2 text-xs text-cyan-800"
+            class="rounded-xl border border-primary-200 bg-primary-50 px-3 py-2 text-xs text-primary-700"
           >
             正在從雲端資料庫補充 {{ singleSelectedKey }} 歷史日線...
           </div>
           <div
             v-else-if="historyNotice"
-            class="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800"
+            class="rounded-xl border border-gold/30 bg-gold-soft px-3 py-2 text-xs text-gold-text"
           >
             {{ historyNotice }}
           </div>
 
           <template v-if="singleResult">
-          <!-- 統計摘要卡片 -->
           <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <div class="rounded-xl bg-slate-50 p-2.5">
-              <div class="text-[10px] text-slate-500">最新價</div>
-              <div class="text-sm font-extrabold text-slate-900 tabular-nums">
+            <div class="rounded-xl bg-sand-bg p-2.5">
+              <div class="text-[10px] text-sand-muted">最新價</div>
+              <div class="text-sm font-extrabold text-sand-ink tabular-nums">
                 {{ formatPrice(singleResult.summary.latestPrice) }}
               </div>
-              <div class="text-[10px] text-slate-400 tabular-nums">
+              <div class="text-[10px] text-sand-muted tabular-nums">
                 {{ singleResult.summary.latestDate || '—' }}
               </div>
             </div>
-            <div class="rounded-xl bg-slate-50 p-2.5">
-              <div class="text-[10px] text-slate-500">區間漲跌幅</div>
+            <div class="rounded-xl bg-sand-bg p-2.5">
+              <div class="text-[10px] text-sand-muted">區間漲跌幅</div>
               <div
                 class="text-sm font-extrabold tabular-nums"
                 :class="
@@ -1057,45 +1082,43 @@ onUnmounted(() => {
                     ? 'text-emerald-600'
                     : (singleResult.summary.changePercent ?? 0) < 0
                       ? 'text-rose-600'
-                      : 'text-slate-700'
+                      : 'text-sand-muted'
                 "
               >
                 {{ formatPercent(singleResult.summary.changePercent) }}
               </div>
-              <div class="text-[10px] text-slate-400 tabular-nums">
+              <div class="text-[10px] text-sand-muted tabular-nums">
                 {{ singleResult.summary.pointCount }} 筆資料
               </div>
             </div>
-            <div class="rounded-xl bg-slate-50 p-2.5">
-              <div class="text-[10px] text-slate-500">區間最高</div>
-              <div class="text-sm font-bold text-slate-800 tabular-nums">
+            <div class="rounded-xl bg-sand-bg p-2.5">
+              <div class="text-[10px] text-sand-muted">區間最高</div>
+              <div class="text-sm font-bold text-sand-ink tabular-nums">
                 {{ formatPrice(singleResult.summary.maxPrice) }}
               </div>
-              <div class="text-[10px] text-slate-400 tabular-nums">
+              <div class="text-[10px] text-sand-muted tabular-nums">
                 {{ singleResult.summary.maxDate || '—' }}
               </div>
             </div>
-            <div class="rounded-xl bg-slate-50 p-2.5">
-              <div class="text-[10px] text-slate-500">區間最低</div>
-              <div class="text-sm font-bold text-slate-800 tabular-nums">
+            <div class="rounded-xl bg-sand-bg p-2.5">
+              <div class="text-[10px] text-sand-muted">區間最低</div>
+              <div class="text-sm font-bold text-sand-ink tabular-nums">
                 {{ formatPrice(singleResult.summary.minPrice) }}
               </div>
-              <div class="text-[10px] text-slate-400 tabular-nums">
+              <div class="text-[10px] text-sand-muted tabular-nums">
                 {{ singleResult.summary.minDate || '—' }}
               </div>
             </div>
           </div>
 
-          <!-- 折線圖（含買賣標記） -->
           <div class="h-64 w-full" data-testid="single-price-chart-container">
             <canvas ref="chartCanvasRef" />
           </div>
 
-          <!-- 買賣紀錄標記說明（若有） -->
           <div
             v-if="singleTradeMarkers.buyMarkers.length > 0 || singleTradeMarkers.sellMarkers.length > 0"
             data-testid="trade-markers-legend"
-            class="rounded-xl border border-cyan-100 bg-cyan-50/70 px-3 py-2 text-[11px] text-cyan-900 flex flex-wrap gap-3"
+            class="rounded-xl border border-primary-200 bg-primary-50/70 px-3 py-2 text-[11px] text-primary-700 flex flex-wrap gap-3"
           >
             <span>圖表已標記本機交易紀錄：</span>
             <span class="font-semibold text-emerald-700">
@@ -1106,10 +1129,9 @@ onUnmounted(() => {
             </span>
           </div>
 
-          <!-- 每日歷史價格明細表 -->
-          <div class="overflow-x-auto rounded-xl border border-slate-200">
+          <div class="overflow-x-auto rounded-xl border border-sand-border">
             <table class="w-full text-left text-xs" data-testid="single-price-table">
-              <thead class="bg-slate-50 text-[11px] text-slate-500">
+              <thead class="bg-sand-bg text-[11px] text-sand-muted">
                 <tr>
                   <th class="px-3 py-2 font-semibold">日期</th>
                   <th class="px-3 py-2 font-semibold text-right">收盤價</th>
@@ -1117,15 +1139,15 @@ onUnmounted(() => {
                   <th class="px-3 py-2 font-semibold">交易 / 來源</th>
                 </tr>
               </thead>
-              <tbody class="divide-y divide-slate-100">
+              <tbody class="divide-y divide-sand-border">
                 <tr v-if="singleTableRows.length === 0">
-                  <td colspan="4" class="px-3 py-4 text-center text-slate-400">
+                  <td colspan="4" class="px-3 py-4 text-center text-sand-muted">
                     選定區間內無價格資料
                   </td>
                 </tr>
-                <tr v-for="pt in singleTableRows" :key="pt.date" class="hover:bg-slate-50">
-                  <td class="px-3 py-2 font-medium text-slate-800 tabular-nums">{{ pt.date }}</td>
-                  <td class="px-3 py-2 text-right font-bold text-slate-900 tabular-nums">
+                <tr v-for="pt in singleTableRows" :key="pt.date" class="hover:bg-sand-bg">
+                  <td class="px-3 py-2 font-medium text-sand-ink tabular-nums">{{ pt.date }}</td>
+                  <td class="px-3 py-2 text-right font-bold text-sand-ink tabular-nums">
                     {{ formatPrice(pt.price) }}
                   </td>
                   <td
@@ -1135,7 +1157,7 @@ onUnmounted(() => {
                         ? 'text-emerald-600'
                         : (pt.diffFromPrevious ?? 0) < 0
                           ? 'text-rose-600'
-                          : 'text-slate-400'
+                          : 'text-sand-muted'
                     "
                   >
                     {{
@@ -1144,7 +1166,7 @@ onUnmounted(() => {
                         : `${pt.diffFromPrevious > 0 ? '+' : ''}${formatPrice(pt.diffFromPrevious)}`
                     }}
                   </td>
-                  <td class="px-3 py-2 text-[11px] text-slate-500 space-y-0.5">
+                  <td class="px-3 py-2 text-[11px] text-sand-muted space-y-0.5">
                     <div v-if="tradeBadgeByDate.get(pt.date)">
                       <span
                         v-for="(bm, i) in tradeBadgeByDate.get(pt.date)?.buys"
@@ -1161,7 +1183,7 @@ onUnmounted(() => {
                         賣出 {{ formatPrice(sm.totalActualAmount) }}
                       </span>
                     </div>
-                    <div class="text-[10px] text-slate-400">{{ pt.source || '—' }}</div>
+                    <div class="text-[10px] text-sand-muted">{{ pt.source || '—' }}</div>
                   </td>
                 </tr>
               </tbody>
@@ -1172,18 +1194,17 @@ onUnmounted(() => {
       </section>
     </template>
 
-    <!-- 模式 B：多標的比較 -->
     <template v-else>
-      <section class="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+      <section class="rounded-2xl border border-sand-border bg-white p-4 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <span class="text-xs font-bold text-slate-700">
+          <span class="text-xs font-bold text-sand-muted">
             複選比較標的（已選 {{ multiSelectedKeys.length }} 檔）
           </span>
           <div class="flex gap-1.5">
             <button
               v-if="multiSelectedKeys.length > 0"
               type="button"
-              class="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+              class="rounded-lg border border-sand-border bg-white px-2.5 py-1 text-[11px] font-semibold text-sand-muted hover:bg-sand-soft hover:text-sand-ink"
               @click="clearMultiSelection"
             >
               清除
@@ -1191,7 +1212,6 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- 多標的搜尋加入框（共用 SymbolSearchInput，含常用快捷晶片與 focus 展開） -->
         <SymbolSearchInput
           v-model="multiSearchQuery"
           input-name="multiMarketSearch"
@@ -1203,7 +1223,6 @@ onUnmounted(() => {
           @select="handleMultiSymbolSelect"
         />
 
-        <!-- 已選比較標的標籤列（僅顯示已選標的，點一下即移除） -->
         <div
           v-if="visibleMultiChipTargets.length > 0"
           class="flex flex-wrap gap-1.5"
@@ -1215,7 +1234,7 @@ onUnmounted(() => {
             type="button"
             :data-testid="`multi-target-chip-${t.key}`"
             :aria-pressed="true"
-            class="rounded-full border border-cyan-700 bg-cyan-800 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-cyan-900"
+            class="rounded-full border border-primary-600 bg-primary-600 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-primary-700"
             @click="toggleMultiTarget(t.key)"
           >
             {{ t.isPreferred ? '★ ' : '' }}{{ t.symbol }} ✕
@@ -1225,21 +1244,19 @@ onUnmounted(() => {
         <div
           v-if="multiSelectedKeys.length === 0"
           data-testid="multi-empty-prompt"
-          class="rounded-xl bg-slate-50 p-6 text-center text-xs text-slate-500"
+          class="rounded-xl bg-sand-bg p-6 text-center text-xs text-sand-muted"
         >
           請點擊上方常用標的或透過搜尋框加入標的進行比較。
         </div>
 
         <template v-else-if="multiResult">
-          <!-- 多標的基準日漲跌幅比較圖 -->
           <div class="h-64 w-full" data-testid="multi-price-chart-container">
             <canvas ref="chartCanvasRef" />
           </div>
 
-          <!-- 多標的統計比較表 -->
-          <div class="overflow-x-auto rounded-xl border border-slate-200">
+          <div class="overflow-x-auto rounded-xl border border-sand-border">
             <table class="w-full text-left text-xs" data-testid="multi-price-table">
-              <thead class="bg-slate-50 text-[11px] text-slate-500">
+              <thead class="bg-sand-bg text-[11px] text-sand-muted">
                 <tr>
                   <th class="px-3 py-2 font-semibold">標的</th>
                   <th class="px-3 py-2 font-semibold text-right">最新價</th>
@@ -1247,17 +1264,17 @@ onUnmounted(() => {
                   <th class="px-3 py-2 font-semibold text-right">區間高低</th>
                 </tr>
               </thead>
-              <tbody class="divide-y divide-slate-100">
-                <tr v-for="row in multiResult.rows" :key="row.targetKey" class="hover:bg-slate-50">
+              <tbody class="divide-y divide-sand-border">
+                <tr v-for="row in multiResult.rows" :key="row.targetKey" class="hover:bg-sand-bg">
                   <td class="px-3 py-2">
-                    <div class="font-bold text-slate-800">
+                    <div class="font-bold text-sand-ink">
                       {{ targetMap.get(row.targetKey)?.isPreferred ? '★ ' : '' }}{{ row.targetKey }}
                     </div>
-                    <div class="text-[10px] text-slate-400 tabular-nums">
+                    <div class="text-[10px] text-sand-muted tabular-nums">
                       {{ row.latestDate || '—' }}（{{ row.pointCount === 0 && !targetMap.has(row.targetKey) ? '未收錄' : `${row.pointCount} 筆` }}）
                     </div>
                   </td>
-                  <td class="px-3 py-2 text-right font-bold text-slate-900 tabular-nums">
+                  <td class="px-3 py-2 text-right font-bold text-sand-ink tabular-nums">
                     {{ formatPrice(row.latestPrice) }}
                   </td>
                   <td
@@ -1267,13 +1284,13 @@ onUnmounted(() => {
                         ? 'text-emerald-600'
                         : (row.changePercent ?? 0) < 0
                           ? 'text-rose-600'
-                          : 'text-slate-500'
+                          : 'text-sand-muted'
                     "
                   >
                     {{ formatPercent(row.changePercent) }}
                   </td>
-                  <td class="px-3 py-2 text-right text-[11px] text-slate-600 tabular-nums">
-                    {{ formatPrice(row.minPrice) }} ~ {{ formatPrice(row.maxPrice) }}
+                  <td class="px-3 py-2 text-right text-[11px] text-sand-muted tabular-nums">
+                    {{ formatPrice(row.minPrice) }} 至 {{ formatPrice(row.maxPrice) }}
                   </td>
                 </tr>
               </tbody>

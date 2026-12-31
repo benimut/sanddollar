@@ -1,7 +1,7 @@
 <script setup lang="ts">
 
 import { ref, computed, onMounted, onUnmounted } from 'vue';
-import { SwitchCamera, RotateCcw, Crop, ShieldCheck } from 'lucide-vue-next';
+import { SwitchCamera, RotateCcw, Crop, ShieldCheck, Sparkles } from 'lucide-vue-next';
 import jsQR from 'jsqr';
 import { parseInvoiceQRCode, type ParsedInvoiceResult } from '@/utils/invoiceParser';
 import {
@@ -103,7 +103,7 @@ const isAnalyzingPaper = ref(false);
 const isPreparingAiCapture = ref(false);
 
 const aiButtonLabel = computed(() =>
-  qrParsedResult.value ? '✨📷 AI 辨識補充' : '✨📷 AI 辨識'
+  qrParsedResult.value ? 'AI 辨識補充' : 'AI 辨識'
 );
 
 const cropperQrHintText = computed(() => {
@@ -1350,16 +1350,15 @@ onUnmounted(async () => {
 </script>
 
 <template>
-  <div class="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-    <div class="bg-white rounded-2xl max-w-lg w-full p-5 sm:p-6 shadow-xl max-h-[90vh] flex flex-col overflow-hidden">
-      <!-- 標題欄（方案 B+ 單一整合視窗） -->
-      <div class="flex items-center justify-between pb-3 border-b border-slate-100">
-        <h3 id="modal-title" class="text-lg font-bold text-slate-800">
+  <div class="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="bg-white rounded-2xl border border-sand-border max-w-lg w-full p-5 sm:p-6 shadow-xl max-h-[90vh] flex flex-col overflow-hidden text-sand-ink">
+      <div class="flex items-center justify-between pb-3 border-b border-sand-border">
+        <h3 id="modal-title" class="text-sm font-bold text-sand-ink">
           發票掃描與 AI 辨識
         </h3>
         <button
           type="button"
-          class="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
+          class="text-sand-muted hover:text-sand-ink p-1 rounded-lg hover:bg-sand-soft transition-colors"
           @click="handleClose"
           aria-label="關閉"
         >
@@ -1367,17 +1366,15 @@ onUnmounted(async () => {
         </button>
       </div>
 
-      <!-- 內容區 -->
       <div class="py-3 space-y-3 overflow-y-auto flex-1">
-        <!-- 相機預覽容器（預設純離線即時掃描 QR，並提供單顆 AI 辨識快門按鈕） -->
         <div v-show="scannerStep === 'camera'" class="space-y-2.5">
-          <div v-if="cameraStatus" class="text-xs text-teal-600 font-medium">
+          <div v-if="cameraStatus" class="text-xs text-primary-600 font-medium">
             {{ cameraStatus }}
           </div>
 
           <div
             id="qr-reader"
-            class="relative w-full h-72 sm:h-80 bg-slate-950 rounded-xl overflow-hidden border border-slate-200 flex items-center justify-center"
+            class="relative w-full h-72 sm:h-80 bg-sand-ink rounded-xl overflow-hidden border border-sand-border flex items-center justify-center"
           >
             <video
               ref="videoRef"
@@ -1387,12 +1384,11 @@ onUnmounted(async () => {
               class="w-full h-full object-contain"
             ></video>
 
-            <!-- 角落極簡切換鏡頭圖示按鈕（多後置鏡頭時顯示，減少畫面占用） -->
             <button
               v-if="isCameraActive && availableCameras.length > 1"
               type="button"
               data-testid="switch-camera-btn"
-              class="absolute bottom-2.5 right-2.5 w-9 h-9 rounded-full bg-slate-900/75 hover:bg-slate-800 active:scale-95 text-white flex items-center justify-center border border-white/25 shadow-md transition"
+              class="absolute bottom-2.5 right-2.5 w-9 h-9 rounded-full bg-sand-ink/75 hover:bg-sand-ink active:scale-95 text-white flex items-center justify-center border border-white/25 shadow-md transition"
               aria-label="切換鏡頭"
               title="切換鏡頭"
               @click="handleSwitchCamera"
@@ -1400,27 +1396,25 @@ onUnmounted(async () => {
               <SwitchCamera class="w-4 h-4" />
             </button>
 
-            <!-- 相機尚未就緒時之佔位提示 -->
             <div
               v-if="!isCameraActive"
-              class="absolute inset-0 flex items-center justify-center px-4 text-center text-xs text-slate-400"
+              class="absolute inset-0 flex items-center justify-center px-4 text-center text-xs text-white/70"
             >
               <span>{{ cameraError ? '無法開啟相機鏡頭' : '正在開啟相機鏡頭...' }}</span>
             </div>
           </div>
 
-          <!-- 左／右雙碼掃描進度與重新掃描按鈕 -->
           <div class="flex items-center justify-between gap-2 text-[11px]">
             <div class="flex items-center gap-2">
               <span
                 class="px-2 py-0.5 rounded-full font-medium"
-                :class="leftCode.trim() ? 'bg-teal-100 text-teal-800' : 'bg-slate-100 text-slate-500'"
+                :class="leftCode.trim() ? 'bg-primary-50 text-primary-700' : 'bg-sand-soft text-sand-muted'"
               >
                 左側主體碼：{{ leftCode.trim() ? '已讀取' : '待掃描' }}
               </span>
               <span
                 class="px-2 py-0.5 rounded-full font-medium"
-                :class="rightCode.trim() ? 'bg-teal-100 text-teal-800' : 'bg-slate-100 text-slate-500'"
+                :class="rightCode.trim() ? 'bg-primary-50 text-primary-700' : 'bg-sand-soft text-sand-muted'"
               >
                 右側明細碼：{{ rightCode.trim() ? '已讀取' : '選填' }}
               </span>
@@ -1430,7 +1424,7 @@ onUnmounted(async () => {
               v-if="leftCode.trim() || rightCode.trim() || isScanPaused"
               type="button"
               data-testid="rescan-btn"
-              class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-slate-600 hover:bg-slate-100 font-medium"
+              class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-sand-muted hover:bg-sand-soft hover:text-sand-ink font-medium"
               @click="handleRescan"
             >
               <RotateCcw class="w-3 h-3" />
@@ -1438,11 +1432,10 @@ onUnmounted(async () => {
             </button>
           </div>
 
-          <!-- AI 辨識／補充快門與按需 Cloudflare 授權區域（點按 AI 按鈕才進行檢查） -->
           <div class="space-y-2 pt-0.5">
             <div
               v-if="aiAuthState === 'checking'"
-              class="w-full py-2.5 px-4 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600 text-center font-medium"
+              class="w-full py-2.5 px-4 bg-sand-bg border border-sand-border rounded-xl text-xs text-sand-muted text-center font-medium"
             >
               正在確認 AI 辨識授權狀態...
             </div>
@@ -1450,19 +1443,19 @@ onUnmounted(async () => {
             <div
               v-else-if="aiAuthState === 'required'"
               data-testid="paper-auth-prompt"
-              class="p-3.5 bg-teal-50 border border-teal-200 rounded-xl space-y-2.5 text-center"
+              class="p-3.5 bg-primary-50 border border-primary-200 rounded-xl space-y-2.5 text-center"
             >
-              <div class="flex items-center justify-center gap-1.5 text-xs font-bold text-teal-900">
-                <ShieldCheck class="w-4 h-4 text-teal-600" />
+              <div class="flex items-center justify-center gap-1.5 text-xs font-bold text-sand-ink">
+                <ShieldCheck class="w-4 h-4 text-primary-600" />
                 <span>啟用 AI 辨識前需先完成 Cloudflare 認證</span>
               </div>
-              <p class="text-[11px] text-teal-800/80 leading-relaxed">
+              <p class="text-[11px] text-sand-muted leading-relaxed">
                 一般記帳與電子發票 QR 掃描皆免登入；認證通過後 1 個月內使用 AI 辨識皆不需重複登入。
               </p>
               <button
                 type="button"
                 data-testid="paper-auth-btn"
-                class="w-full py-2.5 px-4 bg-teal-600 hover:bg-teal-700 active:scale-[0.99] text-white font-bold text-xs rounded-xl shadow-xs transition"
+                class="w-full py-2.5 px-4 bg-primary-600 hover:bg-primary-700 active:scale-[0.99] text-white font-bold text-xs rounded-xl transition"
                 @click="handleStartPaperAuth"
               >
                 前往 Cloudflare 認證
@@ -1474,12 +1467,13 @@ onUnmounted(async () => {
                 type="button"
                 data-testid="ai-capture-btn"
                 :disabled="!isCameraActive || isPreparingAiCapture || isAnalyzingPaper"
-                class="w-full py-2.5 px-4 bg-teal-600 hover:bg-teal-700 active:scale-[0.99] text-white font-bold text-sm rounded-xl shadow-xs transition flex items-center justify-center gap-1.5 disabled:opacity-50"
+                class="w-full py-2.5 px-4 bg-primary-600 hover:bg-primary-700 active:scale-[0.99] text-white font-bold text-sm rounded-xl transition flex items-center justify-center gap-1.5 disabled:opacity-50"
                 @click="handleAiCaptureClick"
               >
+                <Sparkles class="w-4 h-4" aria-hidden="true" />
                 <span>{{ aiButtonLabel }}</span>
               </button>
-              <p class="text-[11px] text-slate-400 text-center leading-relaxed">
+              <p class="text-[11px] text-sand-muted text-center leading-relaxed">
                 {{
                   qrParsedResult
                     ? '可直接點下方「帶入表單」；若要 AI 補店名與分類，請將發票上方店名納入畫面後點擊'
@@ -1489,18 +1483,15 @@ onUnmounted(async () => {
             </template>
           </div>
 
-          <!-- 非發票 QR Code 即時提醒 -->
-          <div v-if="cameraWarning" class="text-xs text-amber-700 bg-amber-50 p-2 rounded-lg border border-amber-200">
+          <div v-if="cameraWarning" class="text-xs text-gold-text bg-gold-soft p-2 rounded-lg border border-gold/30">
             {{ cameraWarning }}
           </div>
 
-          <!-- 相機錯誤提示 -->
           <div v-if="cameraError" class="text-xs text-rose-600 bg-rose-50 p-2.5 rounded-lg border border-rose-200">
             {{ cameraError }}
           </div>
         </div>
 
-        <!-- 正矩形框選裁切步驟（自動定位初框＋QR 錨點提示） -->
         <ReceiptCropper
           v-if="scannerStep === 'crop' && capturedImageUrl"
           :image-data-url="capturedImageUrl"
@@ -1511,17 +1502,16 @@ onUnmounted(async () => {
           @confirm="handlePaperCropConfirm"
         />
 
-        <!-- AI 辨識完成後之快速重拍／重新裁切操作列 -->
         <div
           v-if="scannerStep === 'result'"
           class="flex items-center justify-between gap-2 text-xs"
         >
-          <span class="text-teal-700 font-semibold">AI 辨識完成，請核對後帶入表單</span>
+          <span class="text-primary-600 font-semibold">AI 辨識完成，請核對後帶入表單</span>
           <div class="flex items-center gap-1.5">
             <button
               type="button"
               data-testid="recrop-paper-btn"
-              class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium"
+              class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sand-soft hover:bg-sand-border text-sand-ink font-medium"
               @click="handlePaperRecrop"
             >
               <Crop class="w-3 h-3" />
@@ -1530,7 +1520,7 @@ onUnmounted(async () => {
             <button
               type="button"
               data-testid="retake-after-result-btn"
-              class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium"
+              class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sand-soft hover:bg-sand-border text-sand-ink font-medium"
               @click="handlePaperRetake"
             >
               <RotateCcw class="w-3 h-3" />
@@ -1539,7 +1529,6 @@ onUnmounted(async () => {
           </div>
         </div>
 
-        <!-- 格式解析／AI 辨識錯誤提示 -->
         <div v-if="errorMessage" class="text-xs text-rose-600 bg-rose-50 p-2.5 rounded-lg border border-rose-200 space-y-2">
           <div>{{ errorMessage }}</div>
           <button
@@ -1552,53 +1541,50 @@ onUnmounted(async () => {
           </button>
         </div>
 
-        <!-- 解析預覽結果（於相機頁掃到 QR 或 AI 辨識完成時顯示；裁切頁隱藏以留出最大操作空間） -->
-        <div v-if="parsedResult && scannerStep !== 'crop'" class="bg-teal-50 border border-teal-200 rounded-xl p-3 space-y-2.5">
-          <div v-if="parsedResult.merchant" class="text-xs text-teal-950 font-bold">
+        <div v-if="parsedResult && scannerStep !== 'crop'" class="bg-primary-50/70 border border-primary-200 rounded-xl p-3 space-y-2.5">
+          <div v-if="parsedResult.merchant" class="text-xs text-sand-ink font-bold">
             店家名稱：{{ parsedResult.merchant }}
           </div>
-          <div class="flex justify-between text-xs text-teal-800 font-semibold gap-2 flex-wrap">
+          <div class="flex justify-between text-xs text-primary-700 font-semibold gap-2 flex-wrap tabular-nums">
             <span>發票號碼：{{ parsedResult.invoiceNumber || '無' }}</span>
             <span>開立日期：{{ parsedResult.date || '未辨識' }}</span>
           </div>
-          <div class="text-xs text-teal-900 font-bold">
+          <div class="text-xs text-sand-ink font-bold tabular-nums">
             總計金額：NT$ {{ parsedResult.totalAmount }}
           </div>
 
-          <!-- 商品明細純預覽（紙本模式一併顯示對應分類標籤） -->
           <div v-if="parsedResult.items && parsedResult.items.length > 0" class="space-y-1.5">
-            <span class="block text-xs font-semibold text-teal-950">
+            <span class="block text-xs font-semibold text-sand-ink">
               商品明細 ({{ parsedResult.items.length }} 項)：
             </span>
             <div class="space-y-1.5 max-h-40 overflow-y-auto pr-1">
               <div
                 v-for="(item, idx) in parsedResult.items"
                 :key="idx"
-                class="flex items-center justify-between p-2 bg-white rounded-lg border border-teal-100 text-xs gap-2"
+                class="flex items-center justify-between p-2 bg-white rounded-lg border border-sand-border text-xs gap-2"
               >
                 <div class="min-w-0 flex items-center gap-1.5">
-                  <span class="font-medium text-slate-800 truncate" :title="item.name">
+                  <span class="font-medium text-sand-ink truncate" :title="item.name">
                     {{ item.name }}
                   </span>
                   <span
                     v-if="item.category"
-                    class="px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 text-[10px] font-medium shrink-0"
+                    class="px-1.5 py-0.5 rounded bg-primary-50 text-primary-700 text-[10px] font-medium shrink-0"
                   >
                     {{ item.category }}
                   </span>
                 </div>
-                <span class="text-slate-500 text-[11px] shrink-0">
+                <span class="text-sand-muted text-[11px] shrink-0 tabular-nums">
                   {{ item.quantity }} × NT$ {{ item.unitPrice }} = NT$ {{ item.subtotal }}
                 </span>
               </div>
             </div>
           </div>
-          <div v-else class="text-xs text-slate-500 italic">
+          <div v-else class="text-xs text-sand-muted italic">
             無商品品項明細（純金額發票）
           </div>
 
-          <!-- 紙本發票辨識出之折扣明細預覽 -->
-          <div v-if="parsedResult.discounts && parsedResult.discounts.length > 0" class="space-y-1.5 pt-1 border-t border-teal-200/70">
+          <div v-if="parsedResult.discounts && parsedResult.discounts.length > 0" class="space-y-1.5 pt-1 border-t border-primary-200/70">
             <span class="block text-xs font-semibold text-rose-700">
               折抵項目 ({{ parsedResult.discounts.length }} 項)：
             </span>
@@ -1609,7 +1595,7 @@ onUnmounted(async () => {
                 class="flex items-center justify-between p-2 bg-white rounded-lg border border-rose-100 text-xs gap-2"
               >
                 <div class="min-w-0 flex items-center gap-1.5">
-                  <span class="font-medium text-slate-700 truncate">
+                  <span class="font-medium text-sand-ink truncate">
                     {{ disc.name || '（未命名，帶入後請填寫）' }}
                   </span>
                   <span
@@ -1619,32 +1605,30 @@ onUnmounted(async () => {
                     {{ disc.category }}
                   </span>
                 </div>
-                <span class="text-rose-600 font-semibold text-[11px] shrink-0">
+                <span class="text-rose-600 font-semibold text-[11px] shrink-0 tabular-nums">
                   -NT$ {{ disc.amount }}
                 </span>
               </div>
             </div>
           </div>
 
-          <!-- 紙本發票 AI 辨識實測效能摘要列（供對比各模型與參數設定速度） -->
           <div
             v-if="parsedResult.source === 'paper' && formattedPaperMetrics"
             data-testid="paper-parse-metrics"
-            class="pt-2 border-t border-teal-200/70 text-[11px] text-teal-800/80 font-mono leading-relaxed break-all"
+            class="pt-2 border-t border-primary-200/70 text-[11px] text-sand-muted font-mono leading-relaxed break-all"
           >
             {{ formattedPaperMetrics }}
           </div>
         </div>
       </div>
 
-      <!-- 操作按鈕（僅於可帶入表單時顯示，關閉操作統一使用右上角 ✕） -->
       <div
         v-if="parsedResult && scannerStep !== 'crop'"
-        class="pt-3 border-t border-slate-100 flex items-center justify-end"
+        class="pt-3 border-t border-sand-border flex items-center justify-end"
       >
         <button
           type="button"
-          class="px-4 py-2 text-sm bg-teal-600 text-white hover:bg-teal-700 rounded-lg shadow-sm"
+          class="px-4 py-2 text-sm font-bold bg-primary-600 text-white hover:bg-primary-700 rounded-xl transition-colors"
           @click="handleApply"
         >
           帶入表單

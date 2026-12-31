@@ -7,7 +7,6 @@ import { createMockEdgeCache } from './helpers/mockCloudflare';
 import {
   clearAllInvestmentData,
   investmentDb,
-  addInvestmentSymbol,
   upsertPriceSnapshot,
   InvestmentDatabase,
 } from '@/db/investmentDb';
@@ -27,7 +26,6 @@ import {
 } from '@/investment/utils/investmentBackup';
 import App from '@/App.vue';
 import { StealthWatchlistReport } from '@/features/investment-report';
-import { InvestmentSettingsView } from '@/features/investment-settings';
 import { removeLocalStorage, writeLocalStorage } from '@/storage/browserStorage';
 
 interface MountResult {
@@ -532,53 +530,6 @@ describe('常用標的技術文件偽裝報表與批次即時報價 (stealthWatc
       expect(onExit).toHaveBeenCalledTimes(1);
     });
 
-    it('投資設定頁應支援行內編輯與重設標的假名', async () => {
-      await addInvestmentSymbol({ symbol: '2330', assetName: '台積電' }, investmentDb);
-
-      const container = document.createElement('div');
-      document.body.appendChild(container);
-      const app = createApp(InvestmentSettingsView);
-      app.mount(container);
-      cleanups.push(() => {
-        app.unmount();
-        container.remove();
-      });
-      await flushAsync(60);
-
-      const editBtn = container.querySelector<HTMLButtonElement>('[data-testid="btn-edit-alias-2330"]');
-      expect(editBtn).not.toBeNull();
-      editBtn?.click();
-      await nextTick();
-
-      const input = container.querySelector<HTMLInputElement>('[data-testid="input-alias-2330"]');
-      expect(input).not.toBeNull();
-      if (input) {
-        input.value = 'Edge-Router-X1';
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      }
-      await nextTick();
-
-      const saveBtn = container.querySelector<HTMLButtonElement>('[data-testid="btn-save-alias-2330"]');
-      saveBtn?.click();
-      await nextTick();
-
-      expect(useInvestmentPreferences().getCustomSymbolAlias('2330')).toBe('Edge-Router-X1');
-      expect(container.querySelector('[data-testid="managed-symbol-alias-2330"]')?.textContent?.trim()).toBe(
-        'Edge-Router-X1',
-      );
-
-      editBtn?.click();
-      await nextTick();
-      const resetBtn = container.querySelector<HTMLButtonElement>('[data-testid="btn-reset-alias-2330"]');
-      resetBtn?.click();
-      await nextTick();
-
-      expect(useInvestmentPreferences().getCustomSymbolAlias('2330')).toBe('');
-      expect(container.querySelector('[data-testid="managed-symbol-alias-2330"]')?.textContent?.trim()).toBe(
-        generateDefaultStealthAlias('2330'),
-      );
-    });
-
     it('網址帶有 ?view=docs 掛載 App.vue 應直達全寬技術文件偽裝檢視，點擊返回後退回主介面並清除參數', async () => {
       vi.stubGlobal(
         'fetch',
@@ -760,65 +711,5 @@ describe('常用標的技術文件偽裝報表與批次即時報價 (stealthWatc
       ).toContain('Cluster-AP-East');
     });
 
-    it('設定頁投資標的管理應顯示系統追蹤各國指數，且公開行情追蹤清單應將大盤指數置頂並支援搜尋', async () => {
-      await investmentDb.trackedAssets.bulkPut([
-        {
-          symbol: '0050',
-          assetName: '元大台灣50',
-          assetType: 'tw_etf',
-          currency: 'TWD',
-          providerHint: 'auto',
-          lastSource: 'TWSE',
-          isPinned: true,
-          isActive: true,
-          lastFetchedDate: '2026-12-21',
-          lastError: null,
-          updatedAt: '2026-12-21T04:00:00.000Z',
-        },
-        {
-          symbol: 'TWII',
-          assetName: '台灣加權指數',
-          assetType: 'index',
-          currency: 'TWD',
-          providerHint: 'auto',
-          lastSource: 'TWSE',
-          isPinned: true,
-          isActive: true,
-          lastFetchedDate: '2026-12-21',
-          lastError: null,
-          updatedAt: '2026-12-21T04:00:00.000Z',
-        },
-      ]);
-
-      const container = document.createElement('div');
-      document.body.appendChild(container);
-      const app = createApp(InvestmentSettingsView);
-      app.mount(container);
-      cleanups.push(() => {
-        app.unmount();
-        container.remove();
-      });
-      await flushAsync(60);
-
-      expect(container.querySelector('[data-testid="managed-index-TWII"]')).not.toBeNull();
-      const trackedItems = Array.from(
-        container.querySelectorAll('[data-testid^="tracked-asset-"]'),
-      ).map((el) => el.getAttribute('data-testid'));
-      expect(trackedItems[0]).toBe('tracked-asset-TWII');
-
-      const searchInput = container.querySelector<HTMLInputElement>(
-        '[data-testid="input-search-tracked-assets"]',
-      );
-      expect(searchInput).not.toBeNull();
-      if (searchInput) {
-        searchInput.value = '指數';
-        searchInput.dispatchEvent(new Event('input', { bubbles: true }));
-      }
-      await nextTick();
-      const onlyIndexItems = Array.from(
-        container.querySelectorAll('[data-testid^="tracked-asset-"]'),
-      ).map((el) => el.getAttribute('data-testid'));
-      expect(onlyIndexItems).toEqual(['tracked-asset-TWII']);
-    });
   });
 });

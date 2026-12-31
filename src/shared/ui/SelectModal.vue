@@ -1,6 +1,7 @@
 <script setup lang="ts" generic="T = unknown">
 
 import { ref, computed, watch } from 'vue';
+import { X } from 'lucide-vue-next';
 import { naturalCompare } from '@/utils/sort';
 
 export interface SelectItem<T = unknown> {
@@ -60,35 +61,34 @@ function handleSelectItem(item: SelectItem<T>) {
 <template>
   <div
     v-if="isOpen"
-    class="fixed inset-0 z-50 bg-white flex flex-col font-sans"
+    class="fixed inset-0 z-50 bg-white flex flex-col font-sans text-sand-ink"
     role="dialog"
     aria-modal="true"
   >
-    <!-- 頂部標題與返回關閉列 -->
-    <header class="bg-teal-700 text-white px-4 py-3.5 flex items-center justify-between shadow-sm">
-      <h2 class="text-base font-bold">{{ title }}</h2>
+    <header class="border-b border-sand-border bg-white px-4 py-3.5 flex items-center justify-between">
+      <h2 class="text-sm font-bold text-sand-ink">{{ title }}</h2>
       <button
         type="button"
-        class="text-sm bg-teal-800/80 hover:bg-teal-800 px-3 py-1 rounded-lg text-teal-100"
+        aria-label="關閉"
+        class="inline-flex items-center gap-1 text-xs font-semibold text-sand-muted hover:bg-sand-soft hover:text-sand-ink px-2 py-1 rounded-lg transition-colors"
         @click="$emit('close')"
       >
-        關閉
+        <X class="w-4 h-4" />
+        <span>關閉</span>
       </button>
     </header>
 
-    <!-- 快速搜尋輸入列 -->
-    <div class="p-4 border-b border-slate-100 bg-slate-50">
+    <div class="p-4 border-b border-sand-border bg-sand-bg">
       <input
         v-model="searchQuery"
         type="text"
         :placeholder="placeholder"
-        class="w-full text-sm border border-slate-200 rounded-xl p-3 bg-white focus:ring-2 focus:ring-teal-500 focus:outline-none shadow-sm"
+        class="w-full text-sm border border-sand-border rounded-lg px-3 py-2.5 bg-white text-sand-ink placeholder:text-sand-muted/70 focus:border-primary-600 focus:ring-2 focus:ring-primary-500/20 focus:outline-none"
       />
     </div>
 
-    <!-- 項目點選列表區塊 -->
     <div class="flex-1 overflow-y-auto p-4 space-y-2">
-      <div v-if="sortedFilteredItems.length === 0" class="text-center py-12 text-slate-400 text-sm">
+      <div v-if="sortedFilteredItems.length === 0" class="text-center py-12 text-sand-muted text-sm">
         尚無符合之項目
       </div>
 
@@ -96,11 +96,11 @@ function handleSelectItem(item: SelectItem<T>) {
         v-for="(item, idx) in sortedFilteredItems"
         :key="`${item.name}-${idx}`"
         type="button"
-        class="w-full text-left p-3.5 bg-slate-50 hover:bg-teal-50 border border-slate-100 rounded-xl transition-all active:scale-[0.99] flex items-center justify-between"
+        class="w-full text-left p-3.5 bg-sand-bg hover:bg-primary-50 border border-sand-border rounded-xl transition-colors active:scale-[0.99] flex items-center justify-between"
         @click="handleSelectItem(item)"
       >
-        <span class="text-sm font-semibold text-slate-800">{{ item.name }}</span>
-        <span v-if="item.detail" class="text-xs text-slate-400 font-medium">{{ item.detail }}</span>
+        <span class="text-sm font-semibold text-sand-ink">{{ item.name }}</span>
+        <span v-if="item.detail" class="text-xs text-sand-muted font-medium tabular-nums">{{ item.detail }}</span>
       </button>
     </div>
   </div>
