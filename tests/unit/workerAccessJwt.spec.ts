@@ -567,7 +567,7 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
 
       const authRes = await worker.fetch(new Request('http://localhost/api/auth?check=1'), env);
       expect(authRes.status).toBe(200);
-      expect(await authRes.json()).toEqual({ authenticated: true });
+      expect(await authRes.json()).toEqual({ authenticated: true, aiGatewayEnabled: false });
 
       const marketRes = await worker.fetch(
         new Request('http://127.0.0.1/api/market/tracked'),
@@ -908,7 +908,7 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         env
       );
       expect(authRes.status).toBe(200);
-      expect(await authRes.json()).toEqual({ authenticated: true });
+      expect(await authRes.json()).toEqual({ authenticated: true, aiGatewayEnabled: false });
 
       const marketRes = await worker.fetch(
         new Request(`${SYNTHETIC_APP_ORIGIN}/api/market/tracked`, {
@@ -1032,7 +1032,7 @@ describe('Worker Cloudflare Access JWT 縱深防禦', () => {
         fullEnv
       );
       expect(multiSlashAuthRes.status).toBe(200);
-      expect(await multiSlashAuthRes.json()).toEqual({ authenticated: true });
+      expect(await multiSlashAuthRes.json()).toEqual({ authenticated: true, aiGatewayEnabled: false });
 
       for (const notFoundRequest of [
         new Request(`${SYNTHETIC_APP_ORIGIN}/API/parse-invoice`, {

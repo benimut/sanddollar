@@ -10,6 +10,9 @@
   },
   "workers_dev": true,
   "preview_urls": true,
+  "placement": {
+    "region": "gcp:asia-northeast1"
+  },
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",

@@ -87,6 +87,7 @@ interface PaperParseMetrics {
   model: AiInvoiceModelId | string;
   thinkingLevel: AiThinkingLevel | string;
   mediaResolution: AiMediaResolution | string;
+  workerPlacement?: string;
   clientTotalMs: number;
   aiDurationMs?: number;
   imageKB: number;
@@ -96,6 +97,12 @@ interface PaperParseMetrics {
 }
 
 const paperParseMetrics = ref<PaperParseMetrics | null>(null);
+const workerPlacement = ref('');
+const aiGatewayEnabled = ref(false);
+
+function isHongKongPlacement(placement: string): boolean {
+  return /hkg/i.test(placement);
+}
 
 /** 是否正在呼叫後端 Gemini API 辨識發票 */
 const isAnalyzingPaper = ref(false);
@@ -133,9 +140,10 @@ const formattedPaperMetrics = computed(() => {
   if (typeof m.thoughtTokens === 'number') tokenParts.push(`思考 ${m.thoughtTokens}`);
   if (typeof m.outputTokens === 'number') tokenParts.push(`輸出 ${m.outputTokens}`);
 
+  const placementSuffix = m.workerPlacement ? ` · ${m.workerPlacement}` : '';
   const costSuffix =
     tokenParts.length > 0 ? ` ｜ 花費成本：${tokenParts.join(' / ')} token` : '';
-  return `${m.model} · ${m.thinkingLevel} · ${m.mediaResolution} ｜ ${timePart} · ${m.imageKB} KB${costSuffix}`;
+  return `${m.model} · ${m.thinkingLevel} · ${m.mediaResolution}${placementSuffix} ｜ ${timePart} · ${m.imageKB} KB${costSuffix}`;
 });
 
 type AiAuthState = 'unknown' | 'checking' | 'authenticated' | 'required';
@@ -935,15 +943,26 @@ async function checkAiAuth(): Promise<boolean> {
   isAuthExpired.value = false;
 
   try {
-    const response = await fetch('/api/auth?check=1', {
+    const response = await fetch('/api/auth?check=1&trace=1', {
       method: 'GET',
       credentials: 'same-origin',
       redirect: 'manual',
       cache: 'no-store',
     });
 
-    const classified = await classifyCloudflareJsonResponse(response);
+    const classified = await classifyCloudflareJsonResponse<{
+      authenticated?: boolean;
+      colo?: string;
+      loc?: string;
+      aiGatewayEnabled?: boolean;
+    }>(response);
     if (classified.kind === 'ok') {
+      aiGatewayEnabled.value = Boolean(classified.data.aiGatewayEnabled);
+      const placement =
+        classified.data.colo?.trim() || response.headers?.get?.('cf-placement')?.trim() || '';
+      if (placement) {
+        workerPlacement.value = placement;
+      }
       aiAuthState.value = 'authenticated';
       return true;
     }
@@ -1261,11 +1280,16 @@ async function handlePaperCropConfirm(payload: CroppedImagePayload) {
         : Date.now();
     const clientTotalMs = Math.max(0, Math.round(requestEndMs - requestStartMs));
     const effectiveBytes = data.meta?.imageBytes ?? payload.sizeBytes ?? payload.imageBlob.size;
+    const placement = response.headers?.get?.('cf-placement')?.trim() || workerPlacement.value;
+    if (placement) {
+      workerPlacement.value = placement;
+    }
 
     paperParseMetrics.value = {
       model: data.meta?.model || aiSettings.model,
       thinkingLevel: data.meta?.thinkingLevel || aiSettings.thinkingLevel,
       mediaResolution: data.meta?.mediaResolution || aiSettings.mediaResolution,
+      workerPlacement: placement || undefined,
       clientTotalMs,
       aiDurationMs:
         typeof data.meta?.aiDurationMs === 'number' ? data.meta.aiDurationMs : undefined,
@@ -1498,6 +1522,28 @@ onUnmounted(async () => {
           <div v-if="cameraError" class="text-xs text-rose-600 bg-rose-50 p-2.5 rounded-lg border border-rose-200">
             {{ cameraError }}
           </div>
+        </div>
+
+        <div
+          v-if="scannerStep === 'crop' && workerPlacement"
+          data-testid="scanner-worker-placement"
+          class="text-[11px] font-medium px-2.5 py-1.5 rounded-lg border"
+          :class="
+            !aiGatewayEnabled && isHongKongPlacement(workerPlacement)
+              ? 'text-amber-800 bg-amber-50 border-amber-200'
+              : aiGatewayEnabled
+                ? 'text-teal-700 bg-teal-50 border-teal-200'
+                : 'text-slate-600 bg-slate-50 border-slate-200'
+          "
+        >
+          Worker 執行機房：{{ workerPlacement
+          }}{{
+            aiGatewayEnabled
+              ? '（已啟用 AI Gateway）'
+              : isHongKongPlacement(workerPlacement)
+                ? '（香港機房可能遭 Gemini 封鎖）'
+                : ''
+          }}
         </div>
 
         <!-- 正矩形框選裁切步驟（自動定位初框＋QR 錨點提示） -->

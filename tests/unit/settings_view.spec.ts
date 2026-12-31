@@ -1160,6 +1160,46 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       );
     });
 
+    it('選取 gemini-helium 時應提供 minimal 至 high 思考層級、維持 minimal 並於重新掛載後還原', async () => {
+      window.localStorage.removeItem('sanddollar_ai_invoice_settings');
+
+      const firstMount = mountComponent(SettingsView);
+      activeCleanups.push(firstMount.cleanup);
+      await flushAsync(60);
+
+      const modelSelect = firstMount.container.querySelector('#ai-invoice-model-select') as HTMLSelectElement;
+      const thinkingSelect = firstMount.container.querySelector('#ai-invoice-thinking-select') as HTMLSelectElement;
+
+      expect(modelSelect).not.toBeNull();
+      expect(thinkingSelect).not.toBeNull();
+
+      modelSelect.value = 'gemini-helium';
+      modelSelect.dispatchEvent(new Event('change'));
+      await flushAsync(40);
+
+      const thinkingValues = Array.from(thinkingSelect.options).map((opt) => opt.value);
+      expect(thinkingValues).toEqual(['minimal', 'low', 'medium', 'high']);
+      expect(thinkingSelect.value).toBe('minimal');
+
+      const storedRaw = window.localStorage.getItem('sanddollar_ai_invoice_settings');
+      expect(storedRaw).not.toBeNull();
+      const stored = JSON.parse(storedRaw as string) as { model?: string; thinkingLevel?: string };
+      expect(stored.model).toBe('gemini-helium');
+      expect(stored.thinkingLevel).toBe('minimal');
+
+      firstMount.cleanup();
+      const secondMount = mountComponent(SettingsView);
+      activeCleanups.push(secondMount.cleanup);
+      await flushAsync(60);
+
+      expect((secondMount.container.querySelector('#ai-invoice-model-select') as HTMLSelectElement).value).toBe(
+        'gemini-helium'
+      );
+      expect((secondMount.container.querySelector('#ai-invoice-thinking-select') as HTMLSelectElement).value).toBe(
+        'minimal'
+      );
+    });
+
     it('點擊「登出 Cloudflare 授權」時應先檢查授權狀態：未授權僅提示不跳轉，已授權則導向動態登出端點', async () => {
       const originalLocation = window.location;
       const assignMock = vi.fn();
@@ -1217,6 +1257,51 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
           value: originalLocation,
           configurable: true,
         });
+      }
+    });
+
+    it('點擊「檢測執行機房」時呼叫 /api/auth?check=1&trace=1 並顯示機房與 AI Gateway 狀態', async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            authenticated: true,
+            colo: 'NRT',
+            loc: 'JP',
+            aiGatewayEnabled: true,
+          }),
+          {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              'cf-placement': 'remote-NRT',
+            },
+          }
+        )
+      );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const mounted = mountComponent(SettingsView);
+      activeCleanups.push(mounted.cleanup);
+      await flushAsync(60);
+
+      try {
+        const checkBtn = mounted.container.querySelector(
+          '#btn-check-worker-placement'
+        ) as HTMLButtonElement;
+        expect(checkBtn).not.toBeNull();
+
+        checkBtn.click();
+        await flushAsync(40);
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(String(fetchMock.mock.calls[0][0])).toContain('/api/auth?check=1&trace=1');
+        const statusEl = mounted.container.querySelector('[data-testid="worker-placement-status"]');
+        expect(statusEl).not.toBeNull();
+        expect(statusEl?.textContent).toContain('NRT（JP）');
+        expect(statusEl?.textContent).toContain('remote-NRT');
+        expect(statusEl?.textContent).toContain('AI Gateway：已啟用');
+      } finally {
+        vi.unstubAllGlobals();
       }
     });
   });
