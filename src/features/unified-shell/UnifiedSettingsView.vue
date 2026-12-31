@@ -598,7 +598,7 @@ async function handleConfirmClear(): Promise<void> {
   emit('changed');
 }
 
-const sections: ReadonlyArray<{ key: SettingsSection; label: string; danger?: boolean }> = [
+const sections: ReadonlyArray<{ key: SettingsSection; label: string }> = [
   { key: 'accounts', label: '帳戶管理' },
   { key: 'currencies', label: '幣別管理' },
   { key: 'categories', label: '分類與項目' },
@@ -607,7 +607,6 @@ const sections: ReadonlyArray<{ key: SettingsSection; label: string; danger?: bo
   { key: 'auth', label: 'Cloudflare 授權' },
   { key: 'feedback', label: '問題回報' },
   { key: 'backup', label: '備份與匯入' },
-  { key: 'clear', label: '清除資料', danger: true },
 ];
 </script>
 
@@ -626,23 +625,32 @@ const sections: ReadonlyArray<{ key: SettingsSection; label: string; danger?: bo
       {{ errorMsg }}
     </div>
 
-    <div
-      v-if="activeSection === 'menu'"
-      class="divide-y divide-sand-border border-y border-sand-border bg-white rounded-xl overflow-hidden"
-      aria-label="設定選單"
-    >
-      <button
-        v-for="sec in sections"
-        :key="sec.key"
-        type="button"
-        class="w-full px-4 py-3.5 flex items-center justify-between text-left hover:bg-sand-bg"
-        @click="activeSection = sec.key; clearFeedback();"
-      >
-        <span class="text-sm font-semibold" :class="sec.danger ? 'text-rose-600' : 'text-sand-ink'">
-          {{ sec.label }}
-        </span>
-        <ChevronRight class="w-4 h-4 text-sand-muted" />
-      </button>
+    <div v-if="activeSection === 'menu'" class="space-y-4" aria-label="設定選單">
+      <div class="divide-y divide-sand-border border border-sand-border bg-white rounded-xl overflow-hidden">
+        <button
+          v-for="sec in sections"
+          :key="sec.key"
+          type="button"
+          class="w-full px-4 py-3.5 flex items-center justify-between text-left hover:bg-sand-bg"
+          @click="activeSection = sec.key; clearFeedback();"
+        >
+          <span class="text-sm font-semibold text-sand-ink">
+            {{ sec.label }}
+          </span>
+          <ChevronRight class="w-4 h-4 text-sand-muted" />
+        </button>
+      </div>
+
+      <div class="bg-white border border-rose-200 rounded-xl overflow-hidden">
+        <button
+          type="button"
+          class="w-full px-4 py-3.5 flex items-center justify-between text-left hover:bg-rose-50 transition-colors"
+          @click="activeSection = 'clear'; clearFeedback();"
+        >
+          <span class="text-sm font-bold text-rose-600">清除資料</span>
+          <ChevronRight class="w-4 h-4 text-rose-400" />
+        </button>
+      </div>
     </div>
 
     <template v-else>
