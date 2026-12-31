@@ -66,7 +66,7 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
   ): Promise<void> {
     const pmBtn = container.querySelector('[data-testid="btn-confirm-inline-payment"]') as HTMLButtonElement | null;
     if (pmBtn) {
-      const pmInput = container.querySelector('input[placeholder="輸入支付方式"]') as HTMLInputElement;
+      const pmInput = container.querySelector('input[placeholder="新增支付方式"]') as HTMLInputElement;
       pmInput.value = paymentName;
       pmInput.dispatchEvent(new Event('input'));
       pmBtn.click();
@@ -75,7 +75,7 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
 
     const catBtn = container.querySelector('[data-testid="btn-confirm-inline-category"]') as HTMLButtonElement | null;
     if (catBtn) {
-      const catInput = container.querySelector('input[placeholder="輸入支出分類"]') as HTMLInputElement;
+      const catInput = container.querySelector('input[placeholder="新增支出分類"]') as HTMLInputElement;
       catInput.value = categoryName;
       catInput.dispatchEvent(new Event('input'));
       catBtn.click();
@@ -355,7 +355,7 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
     expect(container.textContent).toContain('元大證券・200股');
   });
 
-  it('支援負金額商品自然表達折扣，報表行情頁空快取仍顯示搜尋框，且設定頁為單一 7 組選單', async () => {
+  it('支援負金額商品自然表達折扣，報表行情頁空快取仍顯示搜尋框，且設定頁為獨立分組選單', async () => {
     const { container } = mountApp();
     await waitFor(() => Boolean(container.querySelector('#entry-merchant')));
     await ensureInlinePaymentAndCategory(container);
@@ -415,9 +415,11 @@ describe('統一精簡前端介面與規劃合規驗證 (unifiedShell.spec.ts)',
     expect(menuText).toContain('帳戶管理');
     expect(menuText).toContain('幣別管理');
     expect(menuText).toContain('分類與項目');
-    expect(menuText).toContain('標的與匯入');
-    expect(menuText).toContain('發票與回報');
-    expect(menuText).toContain('備份與匯出');
+    expect(menuText).toContain('標的管理');
+    expect(menuText).toContain('備份與匯入');
+    expect(menuText).toContain('發票模型');
+    expect(menuText).toContain('問題回報');
+    expect(menuText).toContain('Cloudflare 授權');
     expect(menuText).toContain('清除資料');
   });
 

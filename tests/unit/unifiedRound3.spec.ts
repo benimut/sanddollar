@@ -187,4 +187,39 @@ describe('統一介面第三輪人工審閱修正', () => {
     expect(all.container.querySelector('[data-testid="report-fx-error"]')).not.toBeNull();
     all.unmount();
   });
+
+  it('問題回報與匯入交易明細彈窗已套用極簡留白與海砂深青樣式（無舊版 teal 標題列）', async () => {
+    const [{ BugReportModal }, { InvestmentImportWizardModal }] = await Promise.all([
+      import('@/features/daily-settings'),
+      import('@/features/investment-import'),
+    ]);
+
+    const mountModal = (Comp: unknown, props: Record<string, unknown>) => {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const app = createApp(Comp as never, props);
+      app.mount(container);
+      return {
+        container,
+        unmount: () => {
+          app.unmount();
+          container.remove();
+        },
+      };
+    };
+
+    const bug = mountModal(BugReportModal, { isOpen: true });
+    await nextTick();
+    expect(bug.container.innerHTML).not.toContain('bg-teal-');
+    expect(bug.container.innerHTML).toContain('border-sand-border');
+    expect(bug.container.innerHTML).toContain('bg-primary-600');
+    bug.unmount();
+
+    const imp = mountModal(InvestmentImportWizardModal, { isOpen: true });
+    await nextTick();
+    expect(imp.container.innerHTML).not.toContain('bg-teal-');
+    expect(imp.container.innerHTML).toContain('border-sand-border');
+    expect(imp.container.innerHTML).toContain('bg-primary-600');
+    imp.unmount();
+  });
 });

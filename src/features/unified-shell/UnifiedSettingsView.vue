@@ -83,8 +83,10 @@ type SettingsSection =
   | 'currencies'
   | 'categories'
   | 'symbols'
-  | 'invoice'
   | 'backup'
+  | 'invoice'
+  | 'feedback'
+  | 'auth'
   | 'clear';
 
 const props = defineProps<{
@@ -99,7 +101,7 @@ const emit = defineEmits<{
   (e: 'bugReportHandled'): void;
 }>();
 
-const activeSection = ref<SettingsSection>(props.autoOpenBugReport ? 'invoice' : 'menu');
+const activeSection = ref<SettingsSection>(props.autoOpenBugReport ? 'feedback' : 'menu');
 const showBugReport = ref(props.autoOpenBugReport);
 const showImportWizard = ref(false);
 
@@ -600,9 +602,11 @@ const sections: ReadonlyArray<{ key: SettingsSection; label: string; danger?: bo
   { key: 'accounts', label: '帳戶管理' },
   { key: 'currencies', label: '幣別管理' },
   { key: 'categories', label: '分類與項目' },
-  { key: 'symbols', label: '標的與匯入' },
-  { key: 'invoice', label: '發票與回報' },
-  { key: 'backup', label: '備份與匯出' },
+  { key: 'symbols', label: '標的管理' },
+  { key: 'backup', label: '備份與匯入' },
+  { key: 'invoice', label: '發票模型' },
+  { key: 'feedback', label: '問題回報' },
+  { key: 'auth', label: 'Cloudflare 授權' },
   { key: 'clear', label: '清除資料', danger: true },
 ];
 </script>
@@ -955,7 +959,7 @@ const sections: ReadonlyArray<{ key: SettingsSection; label: string; danger?: bo
             <input
               v-model="newPaymentName"
               type="text"
-              placeholder="新增支付"
+              placeholder="新增支付方式"
               class="flex-1 rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
             />
             <button
@@ -1097,7 +1101,7 @@ const sections: ReadonlyArray<{ key: SettingsSection; label: string; danger?: bo
             <input
               v-model="newIncomeSourceName"
               type="text"
-              placeholder="新增來源"
+              placeholder="新增收入來源"
               class="flex-1 rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
             />
             <button
@@ -1185,14 +1189,6 @@ const sections: ReadonlyArray<{ key: SettingsSection; label: string; danger?: bo
             </button>
           </div>
         </div>
-
-        <button
-          type="button"
-          class="w-full py-2.5 rounded-xl bg-white border border-sand-border text-sm font-bold text-primary-600"
-          @click="showImportWizard = true"
-        >
-          匯入交易明細
-        </button>
 
         <div class="bg-white border border-sand-border rounded-xl p-3 space-y-2.5 text-xs">
           <div class="font-bold text-sand-muted">新增常用標的</div>
@@ -1325,12 +1321,25 @@ const sections: ReadonlyArray<{ key: SettingsSection; label: string; danger?: bo
             </div>
           </div>
         </div>
+      </div>
 
+      <div v-else-if="activeSection === 'feedback'" class="bg-white border border-sand-border rounded-xl p-4 space-y-3">
+        <button
+          type="button"
+          data-testid="btn-open-bug-report"
+          class="w-full py-2.5 rounded-lg bg-primary-600 text-white text-sm font-bold inline-flex items-center justify-center gap-1.5"
+          @click="showBugReport = true"
+        >
+          <Bug class="w-4 h-4" /> 問題與錯誤回報
+        </button>
+      </div>
+
+      <div v-else-if="activeSection === 'auth'" class="bg-white border border-sand-border rounded-xl p-4 space-y-3">
         <button
           id="btn-cloudflare-logout"
           type="button"
           :disabled="isCheckingLogout"
-          class="w-full py-2.5 rounded-xl bg-white border border-sand-border text-sm font-bold text-sand-ink inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
+          class="w-full py-2.5 rounded-lg border border-sand-border bg-sand-bg text-sm font-bold text-sand-ink inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
           @click="handleCloudflareLogout"
         >
           <LogOut class="w-4 h-4 text-sand-muted" />
@@ -1343,14 +1352,6 @@ const sections: ReadonlyArray<{ key: SettingsSection; label: string; danger?: bo
         >
           {{ cloudflareLogoutMsg }}
         </p>
-
-        <button
-          type="button"
-          class="w-full py-2.5 rounded-xl bg-white border border-sand-border text-sm font-bold text-sand-ink inline-flex items-center justify-center gap-1.5"
-          @click="showBugReport = true"
-        >
-          <Bug class="w-4 h-4 text-primary-600" /> 問題回報
-        </button>
       </div>
 
       <div v-else-if="activeSection === 'backup'" class="bg-white border border-sand-border rounded-xl p-4 space-y-3">
@@ -1378,6 +1379,15 @@ const sections: ReadonlyArray<{ key: SettingsSection; label: string; danger?: bo
           @click="importFileRef?.click()"
         >
           <Upload class="w-4 h-4" /> 匯入備份
+        </button>
+
+        <button
+          type="button"
+          data-testid="btn-open-import-wizard"
+          class="w-full py-2.5 rounded-lg border border-sand-border bg-white text-sm font-bold text-primary-600 inline-flex items-center justify-center gap-1.5"
+          @click="showImportWizard = true"
+        >
+          <Upload class="w-4 h-4" /> 匯入交易明細
         </button>
 
         <div class="pt-2 border-t border-sand-border grid grid-cols-2 gap-2">

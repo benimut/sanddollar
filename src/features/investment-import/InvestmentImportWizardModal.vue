@@ -1,6 +1,7 @@
 <script setup lang="ts">
 
 import { computed, onMounted, ref, watch } from 'vue';
+import { X } from 'lucide-vue-next';
 import {
   addCategory,
   addIncomeSource,
@@ -1168,143 +1169,136 @@ onMounted(async () => {
     ref="dialogRef"
     data-testid="investment-import-wizard-dialog"
     aria-labelledby="import-wizard-title"
-    class="inv-wizard-dialog m-auto w-[calc(100%-2rem)] max-w-2xl rounded-2xl border border-slate-200 bg-white p-0 text-slate-800 shadow-xl"
+    class="inv-wizard-dialog m-auto w-[calc(100%-2rem)] max-w-2xl rounded-2xl border border-sand-border bg-white p-0 text-sand-ink shadow-xl"
     @close="handleDialogClose"
     @cancel="handleDialogCancel"
   >
     <div class="flex max-h-[88dvh] flex-col">
-      <!-- 頂部標題列 -->
-      <header class="flex items-center justify-between bg-teal-700 px-4 py-3.5 text-white shrink-0">
+      <header class="flex items-center justify-between border-b border-sand-border bg-white px-4 py-3.5 shrink-0">
         <div>
-          <h1 id="import-wizard-title" class="text-base font-bold">
+          <h1 id="import-wizard-title" class="text-sm font-bold text-sand-ink">
             匯入外部交易明細
           </h1>
-          <p class="text-[11px] text-teal-100 mt-0.5">
+          <p class="text-[11px] text-sand-muted mt-0.5 tabular-nums">
             步驟 {{ currentStep }} / 3
           </p>
         </div>
         <button
           type="button"
           data-testid="wizard-close-btn"
+          aria-label="關閉"
           :disabled="isProcessing"
-          class="rounded-lg bg-teal-800/80 px-3 py-1 text-xs font-medium text-teal-100 hover:bg-teal-800 disabled:opacity-50"
+          class="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-sand-muted hover:bg-sand-soft hover:text-sand-ink disabled:opacity-50"
           @click="handleRequestClose"
         >
-          關閉
+          <X class="w-4 h-4" />
+          <span>關閉</span>
         </button>
       </header>
 
-      <!-- 步驟進度條 -->
-      <div class="grid grid-cols-3 border-b border-slate-100 bg-slate-50 text-center text-xs font-semibold shrink-0">
+      <div class="grid grid-cols-3 border-b border-sand-border bg-sand-bg text-center text-xs font-semibold shrink-0">
         <div
           class="py-2.5 px-2 border-b-2 transition-colors"
-          :class="currentStep === 1 ? 'border-teal-600 text-teal-700 bg-white' : 'border-transparent text-slate-500'"
+          :class="currentStep === 1 ? 'border-primary-600 text-primary-600 bg-white font-bold' : 'border-transparent text-sand-muted'"
         >
           1. 選擇格式
         </div>
         <div
           class="py-2.5 px-2 border-b-2 transition-colors"
-          :class="currentStep === 2 ? 'border-teal-600 text-teal-700 bg-white' : 'border-transparent text-slate-500'"
+          :class="currentStep === 2 ? 'border-primary-600 text-primary-600 bg-white font-bold' : 'border-transparent text-sand-muted'"
         >
           2. 目標帳戶
         </div>
         <div
           class="py-2.5 px-2 border-b-2 transition-colors"
-          :class="currentStep === 3 ? 'border-teal-600 text-teal-700 bg-white' : 'border-transparent text-slate-500'"
+          :class="currentStep === 3 ? 'border-primary-600 text-primary-600 bg-white font-bold' : 'border-transparent text-sand-muted'"
         >
           3. 上傳與預覽
         </div>
       </div>
 
-      <!-- 主內容區域 -->
       <div class="flex-1 overflow-y-auto p-4 space-y-4">
-        <!-- 步驟 1：選擇內建格式 -->
         <section v-if="currentStep === 1" class="space-y-4">
           <div class="space-y-1.5">
-            <label for="import-format-select" class="block text-xs font-bold text-slate-700">
+            <label for="import-format-select" class="block text-xs font-bold text-sand-muted">
               選擇內建交易檔案格式
             </label>
             <select
               id="import-format-select"
               v-model="selectedPluginId"
               data-testid="import-format-select"
-              class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-800 focus:border-teal-500 focus:outline-none"
+              class="w-full rounded-lg border border-sand-border bg-sand-bg px-3 py-2.5 text-sm font-semibold text-sand-ink focus:border-primary-600 focus:bg-white focus:outline-none"
               @change="handlePluginSelectionChange"
             >
               <option v-for="plugin in plugins" :key="plugin.id" :value="plugin.id">
                 {{ plugin.name }}
               </option>
             </select>
-            <p v-if="selectedPlugin" class="text-xs text-slate-500 leading-relaxed">
+            <p v-if="selectedPlugin" class="text-xs text-sand-muted leading-relaxed">
               {{ selectedPlugin.description }}
             </p>
           </div>
         </section>
 
-        <!-- 步驟 2：選擇目標帳戶 -->
         <section v-else-if="currentStep === 2" class="space-y-4">
           <div class="space-y-1.5">
-            <label for="import-account-select" class="block text-xs font-bold text-slate-700">
+            <label for="import-account-select" class="block text-xs font-bold text-sand-muted">
               選擇匯入目標投資帳戶
             </label>
             <select
               id="import-account-select"
               v-model.number="selectedAccountId"
               data-testid="import-account-select"
-              class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-800 focus:border-teal-500 focus:outline-none"
+              class="w-full rounded-lg border border-sand-border bg-sand-bg px-3 py-2.5 text-sm font-semibold text-sand-ink focus:border-primary-600 focus:bg-white focus:outline-none"
             >
               <option v-for="acc in availableAccounts" :key="acc.id" :value="acc.id">
                 {{ acc.name }}（基準日 {{ acc.initialCapitalDate }}）
               </option>
             </select>
             <p v-if="availableAccounts.length === 0" class="text-xs text-rose-600 font-medium">
-              尚未建立任何投資帳戶，請先於投資設定中新增帳戶後再匯入交易。
+              尚未建立任何投資帳戶，請先於資產或設定中新增投資帳戶後再匯入交易。
             </p>
           </div>
         </section>
 
-        <!-- 步驟 3：檔案上傳、防呆預覽與寫入完成摘要 -->
         <section v-else class="space-y-4">
-          <!-- 寫入完成摘要畫面 -->
           <div
             v-if="commitSummary"
             data-testid="import-commit-success"
-            class="rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-center space-y-2"
+            class="rounded-xl border border-primary-200 bg-primary-50 p-5 text-center space-y-2"
           >
-            <div class="text-base font-extrabold text-emerald-800">
+            <div class="text-base font-bold text-primary-700">
               匯入完成
             </div>
-            <p class="text-xs text-emerald-700">
-              已成功寫入 <span class="font-bold">{{ commitSummary.importedCount }}</span> 筆交易事件至帳戶「{{ commitSummary.accountName }}」。
+            <p class="text-xs text-sand-ink">
+              已成功寫入 <span class="font-bold tabular-nums">{{ commitSummary.importedCount }}</span> 筆交易事件至帳戶「{{ commitSummary.accountName }}」。
             </p>
           </div>
 
           <template v-else>
-            <!-- 步驟三：國泰 CSV 線上查詢 Cloudflare Access 認證引導（僅在尚未通過認證時顯示） -->
             <div
               v-if="isCathayPluginSelected && accessAuthState === 'required'"
               data-testid="import-access-auth-prompt"
               role="status"
-              class="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2.5"
+              class="rounded-xl border border-gold/30 bg-gold-soft p-3.5 text-xs text-gold-text flex flex-wrap items-center justify-between gap-2.5"
             >
               <div class="space-y-0.5">
                 <div class="font-bold">需要登入 Cloudflare Access 以啟用自動查代號與歷史分割</div>
-                <p class="text-[11px] text-amber-800">
+                <p class="text-[11px] opacity-90">
                   目前尚未通過 Cloudflare Access 登入或授權已過期，完成登入後即可自動對應台股代號並查詢歷史分割（亦可略過並於下方手動補填）。
                 </p>
               </div>
               <button
                 type="button"
                 data-testid="btn-import-access-login"
-                class="shrink-0 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-700"
+                class="shrink-0 rounded-lg bg-primary-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-primary-700"
                 @click="handleStartAccessAuth"
               >
                 前往 Cloudflare Access 登入
               </button>
             </div>
 
-            <!-- 檔案上傳區塊 -->
-            <div class="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 space-y-2">
+            <div class="rounded-xl border border-dashed border-sand-border bg-sand-bg p-4 space-y-2">
               <input
                 ref="fileInputRef"
                 id="import-csv-file-input"
@@ -1312,19 +1306,19 @@ onMounted(async () => {
                 accept=".csv,text/csv"
                 aria-label="上傳外部交易明細 CSV 檔案"
                 data-testid="import-csv-file-input"
-                class="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-teal-600 file:px-3 file:py-2 file:text-xs file:font-bold file:text-white hover:file:bg-teal-700"
+                class="block w-full text-xs text-sand-muted file:mr-3 file:rounded-lg file:border-0 file:bg-primary-600 file:px-3 file:py-2 file:text-xs file:font-bold file:text-white hover:file:bg-primary-700"
                 @change="handleFileSelected"
               />
-              <p v-if="selectedFileName" class="text-[11px] text-slate-500">
+              <p v-if="selectedFileName" class="text-[11px] text-sand-muted">
                 已載入檔案：{{ selectedFileName }}
               </p>
-              <div v-if="symbolDirectoryNotice" class="flex flex-wrap items-center gap-2 text-[11px] text-amber-700">
+              <div v-if="symbolDirectoryNotice" class="flex flex-wrap items-center gap-2 text-[11px] text-gold-text">
                 <span>{{ symbolDirectoryNotice }}</span>
                 <button
                   v-if="isCathayPluginSelected && accessAuthState !== 'required'"
                   type="button"
                   data-testid="btn-retry-symbol-directory"
-                  class="rounded border border-amber-300 bg-white px-2 py-0.5 font-semibold text-amber-800 hover:bg-amber-50"
+                  class="rounded border border-sand-border bg-white px-2 py-0.5 font-semibold text-sand-ink hover:bg-sand-soft"
                   @click="handleRetrySymbolDirectory"
                 >
                   重新載入名冊
@@ -1332,14 +1326,12 @@ onMounted(async () => {
               </div>
             </div>
 
-            <!-- 預覽結果區 -->
             <div v-if="previewResult" class="space-y-3">
-              <!-- 非阻斷性警告橫幅（如國泰 50 筆上限截斷提示） -->
               <div
                 v-if="previewResult.warnings && previewResult.warnings.length > 0"
                 data-testid="import-warnings-banner"
                 role="status"
-                class="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 space-y-1"
+                class="rounded-xl border border-gold/30 bg-gold-soft p-3 text-xs text-gold-text space-y-1"
               >
                 <div class="font-bold">匯入提醒</div>
                 <ul class="list-disc pl-4 space-y-0.5">
@@ -1347,7 +1339,6 @@ onMounted(async () => {
                 </ul>
               </div>
 
-              <!-- 檔案級錯誤 -->
               <div
                 v-if="previewResult.fileErrors.length > 0"
                 role="alert"
@@ -1359,7 +1350,6 @@ onMounted(async () => {
                 </ul>
               </div>
 
-              <!-- 帳務全時間序防呆衝突（紅燈警示） -->
               <div
                 v-if="previewResult.ledgerIssues.length > 0"
                 role="alert"
@@ -1374,34 +1364,32 @@ onMounted(async () => {
                 </ul>
               </div>
 
-              <!-- 統計摘要卡片 -->
               <div class="grid grid-cols-3 gap-2 text-center text-xs">
-                <div class="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
-                  <div class="text-[11px] text-slate-500">解析總列數</div>
-                  <div class="text-base font-bold text-slate-800">{{ previewResult.rows.length }}</div>
+                <div class="rounded-xl border border-sand-border bg-sand-bg p-2.5">
+                  <div class="text-[11px] text-sand-muted">解析總列數</div>
+                  <div class="text-base font-bold text-sand-ink tabular-nums">{{ previewResult.rows.length }}</div>
                 </div>
-                <div class="rounded-xl border border-amber-200 bg-amber-50 p-2.5">
-                  <div class="text-[11px] text-amber-700">疑似重複列</div>
-                  <div class="text-base font-bold text-amber-800">{{ previewResult.duplicateCount }}</div>
+                <div class="rounded-xl border border-gold/30 bg-gold-soft p-2.5">
+                  <div class="text-[11px] text-gold-text">疑似重複列</div>
+                  <div class="text-base font-bold text-gold-text tabular-nums">{{ previewResult.duplicateCount }}</div>
                 </div>
-                <div class="rounded-xl border border-teal-200 bg-teal-50 p-2.5">
-                  <div class="text-[11px] text-teal-700">預計寫入筆數</div>
-                  <div class="text-base font-bold text-teal-800">{{ previewResult.eventsToCommit.length }}</div>
+                <div class="rounded-xl border border-primary-200 bg-primary-50 p-2.5">
+                  <div class="text-[11px] text-primary-700">預計寫入筆數</div>
+                  <div class="text-base font-bold text-primary-700 tabular-nums">{{ previewResult.eventsToCommit.length }}</div>
                 </div>
               </div>
 
-              <!-- 獨立逐筆日常同步設定區塊（比照未自動對應面板設計，支援全選／全不選／個別選擇是否同步至日常） -->
               <div
                 v-if="dailySyncPanelRows.length > 0"
                 data-testid="daily-sync-rows-panel"
-                class="rounded-xl border border-teal-200 bg-teal-50/70 p-3.5 space-y-2.5"
+                class="rounded-xl border border-primary-200 bg-primary-50/50 p-3.5 space-y-2.5"
               >
                 <div class="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <h2 class="text-xs font-bold text-teal-900">
+                    <h2 class="text-xs font-bold text-sand-ink">
                       同步日常消費／收入設定
                     </h2>
-                    <p class="text-[11px] text-teal-700 mt-0.5">
+                    <p class="text-[11px] text-sand-muted mt-0.5">
                       勾選欲同步至日常帳本的交易列並補齊分類／支付方式（取消勾選則僅寫入投資帳本）。
                     </p>
                   </div>
@@ -1409,7 +1397,7 @@ onMounted(async () => {
                     <button
                       type="button"
                       data-testid="btn-daily-sync-select-all"
-                      class="rounded-lg border border-teal-300 bg-white px-2.5 py-1 text-[11px] font-bold text-teal-700 hover:bg-teal-50"
+                      class="rounded-lg border border-primary-200 bg-white px-2.5 py-1 text-[11px] font-bold text-primary-600 hover:bg-primary-50"
                       @click="selectAllDailySyncRows"
                     >
                       全選
@@ -1417,7 +1405,7 @@ onMounted(async () => {
                     <button
                       type="button"
                       data-testid="btn-daily-sync-deselect-all"
-                      class="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-50"
+                      class="rounded-lg border border-sand-border bg-white px-2.5 py-1 text-[11px] font-bold text-sand-muted hover:bg-sand-soft"
                       @click="deselectAllDailySyncRows"
                     >
                       全不選
@@ -1431,23 +1419,23 @@ onMounted(async () => {
                     :key="item.row.rowIndex"
                     :data-testid="`row-daily-sync-${item.row.rowIndex}`"
                     class="rounded-lg border bg-white p-2.5 text-xs space-y-2"
-                    :class="item.enabled ? 'border-teal-200' : 'border-slate-200 bg-slate-50/70'"
+                    :class="item.enabled ? 'border-primary-200' : 'border-sand-border bg-sand-bg'"
                   >
                     <div class="flex flex-wrap items-center justify-between gap-2">
-                      <label class="inline-flex items-center gap-2 font-semibold text-slate-800 cursor-pointer">
+                      <label class="inline-flex items-center gap-2 font-semibold text-sand-ink cursor-pointer">
                         <input
                           type="checkbox"
                           :data-testid="`row-daily-sync-toggle-${item.row.rowIndex}`"
                           :checked="item.enabled"
-                          class="rounded border-teal-400 text-teal-600 focus:ring-teal-500"
+                          class="rounded border-sand-border accent-primary-600"
                           @change="toggleRowDailySync(item.row.rowIndex, $event)"
                         />
-                        <span class="text-slate-400">#{{ item.row.lineNumber }}</span>
+                        <span class="text-sand-muted tabular-nums">#{{ item.row.lineNumber }}</span>
                         <template v-if="item.row.event">
-                          <span>{{ item.row.event.date }}</span>
-                          <span class="text-slate-400">·</span>
+                          <span class="tabular-nums">{{ item.row.event.date }}</span>
+                          <span class="text-sand-muted">·</span>
                           <span>{{ getInvestmentEventDisplayLabel(item.row.event, EVENT_TYPE_LABELS) }}</span>
-                          <span v-if="item.row.event.amount !== undefined" class="text-teal-700 font-bold">
+                          <span v-if="item.row.event.amount !== undefined" class="text-primary-600 font-bold tabular-nums">
                             {{ item.row.event.amount }} {{ item.row.event.currency }}
                           </span>
                         </template>
@@ -1456,8 +1444,8 @@ onMounted(async () => {
                         class="rounded-full px-2 py-0.5 text-[10px] font-bold"
                         :class="
                           item.enabled
-                            ? 'bg-teal-100 text-teal-800'
-                            : 'bg-slate-200 text-slate-600'
+                            ? 'bg-primary-50 text-primary-700'
+                            : 'bg-sand-soft text-sand-muted'
                         "
                       >
                         {{
@@ -1469,11 +1457,10 @@ onMounted(async () => {
                     </div>
 
                     <div v-if="item.enabled" class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      <!-- 逐筆日常分類（無請選擇，支援 + 新增分類...） -->
                       <div class="space-y-1">
                         <label
                           :for="`row-daily-category-${item.row.rowIndex}`"
-                          class="block text-[11px] font-semibold text-slate-700"
+                          class="block text-[11px] font-semibold text-sand-muted"
                         >
                           {{ item.meta.targetDailyType === 'expense' ? '日常支出分類' : '日常收入分類' }}
                           <span class="text-rose-600">*</span>
@@ -1486,7 +1473,7 @@ onMounted(async () => {
                               ? '__add_new__'
                               : (item.meta.category ?? '')
                           "
-                          class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
+                          class="w-full rounded-lg border border-sand-border bg-sand-bg px-2 py-1 text-xs text-sand-ink focus:border-primary-600 focus:bg-white focus:outline-none"
                           @change="handleRowDailyCategoryChange(item.row.rowIndex, $event)"
                         >
                           <option
@@ -1514,11 +1501,10 @@ onMounted(async () => {
                         </select>
                       </div>
 
-                      <!-- 支出模式：逐筆支付方式（無請選擇，支援 + 新增支付方式...） -->
                       <div v-if="item.meta.targetDailyType === 'expense'" class="space-y-1">
                         <label
                           :for="`row-daily-payment-method-${item.row.rowIndex}`"
-                          class="block text-[11px] font-semibold text-slate-700"
+                          class="block text-[11px] font-semibold text-sand-muted"
                         >
                           支付方式 <span class="text-rose-600">*</span>
                         </label>
@@ -1530,7 +1516,7 @@ onMounted(async () => {
                               ? '__add_new__'
                               : (item.meta.paymentMethod ?? '')
                           "
-                          class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
+                          class="w-full rounded-lg border border-sand-border bg-sand-bg px-2 py-1 text-xs text-sand-ink focus:border-primary-600 focus:bg-white focus:outline-none"
                           @change="handleRowDailyPaymentChange(item.row.rowIndex, $event)"
                         >
                           <option
@@ -1549,11 +1535,10 @@ onMounted(async () => {
                         </select>
                       </div>
 
-                      <!-- 收入模式：逐筆收入來源（無請選擇，支援 + 新增收入來源...） -->
                       <div v-else class="space-y-1">
                         <label
                           :for="`row-daily-income-source-${item.row.rowIndex}`"
-                          class="block text-[11px] font-semibold text-slate-700"
+                          class="block text-[11px] font-semibold text-sand-muted"
                         >
                           收入來源 <span class="text-rose-600">*</span>
                         </label>
@@ -1565,7 +1550,7 @@ onMounted(async () => {
                               ? '__add_new__'
                               : (item.meta.incomeSource ?? '')
                           "
-                          class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
+                          class="w-full rounded-lg border border-sand-border bg-sand-bg px-2 py-1 text-xs text-sand-ink focus:border-primary-600 focus:bg-white focus:outline-none"
                           @change="handleRowDailySourceChange(item.row.rowIndex, $event)"
                         >
                           <option
@@ -1584,11 +1569,10 @@ onMounted(async () => {
                         </select>
                       </div>
 
-                      <!-- 支出模式：逐筆消費店家（自動帶入 CSV dailyMerchant） -->
                       <div v-if="item.meta.targetDailyType === 'expense'" class="space-y-1">
                         <label
                           :for="`row-daily-merchant-${item.row.rowIndex}`"
-                          class="block text-[11px] font-semibold text-slate-700"
+                          class="block text-[11px] font-semibold text-sand-muted"
                         >
                           消費店家（選填）
                         </label>
@@ -1598,17 +1582,16 @@ onMounted(async () => {
                           type="text"
                           :value="item.meta.merchant ?? ''"
                           placeholder="未填預設投資帳戶名稱"
-                          class="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
+                          class="w-full rounded-lg border border-sand-border bg-sand-bg px-2 py-1 text-xs text-sand-ink focus:border-primary-600 focus:bg-white focus:outline-none"
                           @change="handleRowDailyMerchantChange(item.row.rowIndex, $event)"
                         />
                       </div>
                     </div>
 
-                    <!-- 單列內嵌新增分類／支付方式／收入來源區 -->
                     <div
                       v-if="item.enabled && rowAddFieldState[item.row.rowIndex]?.mode"
                       :data-testid="`row-daily-add-panel-${item.row.rowIndex}`"
-                      class="rounded-lg border border-teal-200 bg-teal-50/40 p-2 space-y-1.5"
+                      class="rounded-lg border border-primary-200 bg-primary-50/40 p-2 space-y-1.5"
                     >
                       <div class="flex items-center gap-1.5">
                         <input
@@ -1617,26 +1600,26 @@ onMounted(async () => {
                           :value="rowAddFieldState[item.row.rowIndex]?.inputValue ?? ''"
                           :placeholder="
                             rowAddFieldState[item.row.rowIndex]?.mode === 'category'
-                              ? '輸入新分類名稱'
+                              ? '新增分類'
                               : rowAddFieldState[item.row.rowIndex]?.mode === 'payment'
-                                ? '輸入新支付方式名稱'
-                                : '輸入新收入來源名稱'
+                                ? '新增支付方式'
+                                : '新增收入來源'
                           "
-                          class="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
+                          class="flex-1 rounded-lg border border-sand-border bg-white px-2.5 py-1 text-xs text-sand-ink focus:border-primary-600 focus:outline-none"
                           @input="updateRowAddInput(item.row.rowIndex, ($event.target as HTMLInputElement).value)"
                           @keyup.enter.prevent="handleConfirmRowAddDailyItem(item.row.rowIndex, item.meta.targetDailyType)"
                         />
                         <button
                           type="button"
                           :data-testid="`row-daily-add-confirm-${item.row.rowIndex}`"
-                          class="shrink-0 rounded-lg bg-teal-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-teal-700"
+                          class="shrink-0 rounded-lg bg-primary-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-primary-700"
                           @click="handleConfirmRowAddDailyItem(item.row.rowIndex, item.meta.targetDailyType)"
                         >
                           確認新增
                         </button>
                         <button
                           type="button"
-                          class="shrink-0 px-1.5 py-1 text-xs text-slate-500 hover:text-slate-700"
+                          class="shrink-0 px-1.5 py-1 text-xs text-sand-muted hover:text-sand-ink"
                           @click="setRowAddFieldMode(item.row.rowIndex, null)"
                         >
                           取消
@@ -1650,17 +1633,16 @@ onMounted(async () => {
                 </div>
               </div>
 
-              <!-- 未對應股名手動補填代號區塊 -->
               <div
                 v-if="previewResult.unresolvedSymbols && previewResult.unresolvedSymbols.length > 0"
                 data-testid="unresolved-symbols-panel"
-                class="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 space-y-2.5"
+                class="rounded-xl border border-gold/30 bg-gold-soft p-3.5 space-y-2.5"
               >
                 <div>
-                  <h2 class="text-xs font-bold text-amber-900">
+                  <h2 class="text-xs font-bold text-gold-text">
                     未自動對應之股票名稱（請手動補填代號）
                   </h2>
-                  <p class="text-[11px] text-amber-700 mt-0.5">
+                  <p class="text-[11px] text-gold-text/90 mt-0.5">
                     系統無法於台股名冊或本機字典找到下列股名，請輸入正確股票代號並套用（寫入後將自動存入本機字典）。
                   </p>
                 </div>
@@ -1669,25 +1651,25 @@ onMounted(async () => {
                   <div
                     v-for="item in previewResult.unresolvedSymbols"
                     :key="item.normalizedName"
-                    class="flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-white p-2.5 text-xs"
+                    class="flex flex-wrap items-center gap-2 rounded-lg border border-sand-border bg-white p-2.5 text-xs"
                   >
                     <div class="min-w-[120px] flex-1">
-                      <span class="font-bold text-slate-800">{{ item.rawName }}</span>
-                      <span class="ml-1.5 text-[11px] text-slate-500">（{{ item.rowCount }} 筆）</span>
+                      <span class="font-bold text-sand-ink">{{ item.rawName }}</span>
+                      <span class="ml-1.5 text-[11px] text-sand-muted tabular-nums">（{{ item.rowCount }} 筆）</span>
                     </div>
                     <input
                       v-if="manualDraftInputs[item.normalizedName]"
                       v-model="manualDraftInputs[item.normalizedName].symbol"
                       type="text"
                       :data-testid="`unresolved-symbol-input-${item.normalizedName}`"
-                      placeholder="輸入代號，例如 2330"
-                      class="w-32 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
+                      placeholder="代號，例如 2330"
+                      class="w-32 rounded-lg border border-sand-border bg-sand-bg px-2.5 py-1 text-xs text-sand-ink focus:border-primary-600 focus:bg-white focus:outline-none"
                     />
                     <select
                       v-if="manualDraftInputs[item.normalizedName]"
                       v-model="manualDraftInputs[item.normalizedName].assetType"
                       :data-testid="`unresolved-symbol-type-${item.normalizedName}`"
-                      class="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800 focus:border-teal-500 focus:outline-none"
+                      class="rounded-lg border border-sand-border bg-sand-bg px-2 py-1 text-xs text-sand-ink focus:border-primary-600 focus:bg-white focus:outline-none"
                     >
                       <option
                         v-for="opt in INVESTMENT_ASSET_TYPE_OPTIONS"
@@ -1700,7 +1682,7 @@ onMounted(async () => {
                     <button
                       type="button"
                       :data-testid="`unresolved-symbol-apply-${item.normalizedName}`"
-                      class="rounded-lg bg-teal-600 px-3 py-1 text-xs font-bold text-white hover:bg-teal-700"
+                      class="rounded-lg bg-primary-600 px-3 py-1 text-xs font-bold text-white hover:bg-primary-700"
                       @click="applyManualSymbolOverride(item)"
                     >
                       套用
@@ -1709,22 +1691,21 @@ onMounted(async () => {
                 </div>
               </div>
 
-              <!-- 歷史股票分割建議面板（僅送出標的代號去識別化查詢，不含日期或股數） -->
               <div
                 v-if="splitSuggestions.length > 0 || splitLookupMessage"
                 data-testid="split-suggestions-panel"
-                class="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 space-y-2.5"
+                class="rounded-xl border border-primary-200 bg-primary-50/50 p-3.5 space-y-2.5"
               >
                 <div>
-                  <h2 class="text-xs font-bold text-indigo-900">
+                  <h2 class="text-xs font-bold text-sand-ink">
                     歷史股票分割／反分割建議
                   </h2>
-                  <p class="text-[11px] text-indigo-700 mt-0.5">
+                  <p class="text-[11px] text-sand-muted mt-0.5">
                     系統依代號查詢持有期間內之市場公開分割事件，勾選並確認比例後可與本次交易一併寫入帳務。
                   </p>
                 </div>
 
-                <p v-if="splitLookupMessage" class="text-[11px] text-amber-800">
+                <p v-if="splitLookupMessage" class="text-[11px] text-gold-text">
                   {{ splitLookupMessage }}
                 </p>
 
@@ -1732,33 +1713,33 @@ onMounted(async () => {
                   <div
                     v-for="item in splitSuggestions"
                     :key="item.key"
-                    class="rounded-lg border border-indigo-200 bg-white p-2.5 text-xs space-y-1.5"
+                    class="rounded-lg border border-sand-border bg-white p-2.5 text-xs space-y-1.5"
                   >
                     <div class="flex flex-wrap items-center justify-between gap-2">
-                      <label class="inline-flex items-center gap-2 font-semibold text-slate-800 cursor-pointer">
+                      <label class="inline-flex items-center gap-2 font-semibold text-sand-ink cursor-pointer">
                         <input
                           type="checkbox"
                           :checked="item.selected"
-                          class="rounded border-indigo-400 text-teal-600 focus:ring-teal-500"
+                          class="rounded border-sand-border accent-primary-600"
                           @change="handleSplitToggle(item.key, $event)"
                         />
-                        <span class="font-bold text-teal-700">{{ item.symbol }}</span>
-                        <span v-if="item.assetName" class="text-slate-600">{{ item.assetName }}</span>
-                        <span class="text-slate-400">·</span>
-                        <span>{{ item.date }}</span>
-                        <span class="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                        <span class="font-bold text-primary-600">{{ item.symbol }}</span>
+                        <span v-if="item.assetName" class="text-sand-muted">{{ item.assetName }}</span>
+                        <span class="text-sand-muted">·</span>
+                        <span class="tabular-nums">{{ item.date }}</span>
+                        <span class="rounded-full bg-primary-50 px-2 py-0.5 text-[10px] font-bold text-primary-700">
                           {{ item.actionKind === 'split' ? '股票分割' : '反分割' }}
                         </span>
                       </label>
 
-                      <div class="flex items-center gap-1.5 text-[11px] text-slate-700">
+                      <div class="flex items-center gap-1.5 text-[11px] text-sand-muted">
                         <span>比例：分子</span>
                         <input
                           type="number"
                           min="0.0001"
                           step="any"
                           :value="item.ratioNumerator"
-                          class="w-16 rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                          class="w-16 rounded border border-sand-border bg-sand-bg px-2 py-1 text-xs text-sand-ink tabular-nums"
                           @input="handleSplitRatioChange(item.key, 'ratioNumerator', $event)"
                           @change="handleSplitRatioChange(item.key, 'ratioNumerator', $event)"
                         />
@@ -1768,7 +1749,7 @@ onMounted(async () => {
                           min="0.0001"
                           step="any"
                           :value="item.ratioDenominator"
-                          class="w-16 rounded border border-slate-300 px-2 py-1 text-xs text-slate-800"
+                          class="w-16 rounded border border-sand-border bg-sand-bg px-2 py-1 text-xs text-sand-ink tabular-nums"
                           @input="handleSplitRatioChange(item.key, 'ratioDenominator', $event)"
                           @change="handleSplitRatioChange(item.key, 'ratioDenominator', $event)"
                         />
@@ -1777,7 +1758,7 @@ onMounted(async () => {
 
                     <p
                       v-if="item.nearExistingWarning"
-                      class="text-[11px] font-medium text-amber-800 bg-amber-50 rounded px-2 py-1"
+                      class="text-[11px] font-medium text-gold-text bg-gold-soft rounded px-2 py-1"
                     >
                       {{ item.nearExistingWarning }}
                     </p>
@@ -1785,16 +1766,15 @@ onMounted(async () => {
                 </div>
               </div>
 
-              <!-- 逐列預覽明細 -->
-              <div class="rounded-xl border border-slate-200 overflow-hidden">
-                <div class="bg-slate-50 px-3 py-2 text-xs font-bold text-slate-700 border-b border-slate-200 flex items-center justify-between gap-2">
+              <div class="rounded-xl border border-sand-border overflow-hidden">
+                <div class="bg-sand-bg px-3 py-2 text-xs font-bold text-sand-muted border-b border-sand-border flex items-center justify-between gap-2">
                   <span>交易列預覽明細</span>
                   <div class="flex items-center gap-1.5">
                     <button
                       type="button"
                       data-testid="preview-filter-all"
                       class="rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors"
-                      :class="previewFilterMode === 'all' ? 'bg-teal-600 text-white' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'"
+                      :class="previewFilterMode === 'all' ? 'bg-primary-600 text-white' : 'bg-white text-sand-muted border border-sand-border hover:bg-sand-soft'"
                       @click="previewFilterMode = 'all'"
                     >
                       全部
@@ -1803,28 +1783,28 @@ onMounted(async () => {
                       type="button"
                       data-testid="preview-filter-issues"
                       class="rounded-lg px-2.5 py-1 text-[11px] font-semibold transition-colors"
-                      :class="previewFilterMode === 'issues' ? 'bg-teal-600 text-white' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'"
+                      :class="previewFilterMode === 'issues' ? 'bg-primary-600 text-white' : 'bg-white text-sand-muted border border-sand-border hover:bg-sand-soft'"
                       @click="previewFilterMode = 'issues'"
                     >
                       僅錯誤與重複
                     </button>
                   </div>
                 </div>
-                <ul class="divide-y divide-slate-100 max-h-60 overflow-y-auto">
+                <ul class="divide-y divide-sand-border max-h-60 overflow-y-auto">
                   <li
                     v-for="row in filteredPreviewRows"
                     :key="row.rowIndex"
                     class="p-3 text-xs space-y-1.5"
-                    :class="row.errors.length > 0 ? 'bg-rose-50/50' : row.isDuplicate && !row.included ? 'bg-amber-50/40' : ''"
+                    :class="row.errors.length > 0 ? 'bg-rose-50/50' : row.isDuplicate && !row.included ? 'bg-gold-soft/50' : ''"
                   >
                     <div class="flex items-center justify-between gap-2">
-                      <div class="font-semibold text-slate-800">
-                        <span class="text-slate-400 mr-1.5">#{{ row.lineNumber }}</span>
+                      <div class="font-semibold text-sand-ink">
+                        <span class="text-sand-muted mr-1.5 tabular-nums">#{{ row.lineNumber }}</span>
                         <template v-if="row.event">
-                          <span>{{ row.event.date }}</span>
-                          <span class="mx-1.5">·</span>
+                          <span class="tabular-nums">{{ row.event.date }}</span>
+                          <span class="mx-1.5 text-sand-muted">·</span>
                           <span>{{ getInvestmentEventDisplayLabel(row.event, EVENT_TYPE_LABELS) }}</span>
-                          <span v-if="row.event.symbol" class="ml-1.5 font-bold text-teal-700">
+                          <span v-if="row.event.symbol" class="ml-1.5 font-bold text-primary-600">
                             {{ row.event.symbol }}
                           </span>
                         </template>
@@ -1833,10 +1813,9 @@ onMounted(async () => {
                         </template>
                       </div>
                       <div class="flex items-center gap-2 shrink-0">
-                        <!-- 賣出交易預設採先進先出（FIFO）批次成本配對 -->
                         <span
                           v-if="row.event?.type === 'sell'"
-                          class="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700"
+                          class="rounded-full bg-primary-50 px-2 py-0.5 text-[10px] font-bold text-primary-700"
                         >
                           FIFO 預設配對
                         </span>
@@ -1848,42 +1827,40 @@ onMounted(async () => {
                         </span>
                         <span
                           v-else-if="row.isDuplicate"
-                          class="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800"
+                          class="rounded-full bg-gold-soft px-2 py-0.5 text-[10px] font-bold text-gold-text"
                         >
                           疑似重複
                         </span>
                         <span
                           v-else
-                          class="rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-bold text-teal-700"
+                          class="rounded-full bg-primary-50 px-2 py-0.5 text-[10px] font-bold text-primary-700"
                         >
                           預計寫入
                         </span>
                       </div>
                     </div>
 
-                    <div v-if="row.event" class="text-[11px] text-slate-500 flex flex-wrap gap-x-3">
+                    <div v-if="row.event" class="text-[11px] text-sand-muted flex flex-wrap gap-x-3 tabular-nums">
                       <span v-if="row.event.quantity !== undefined">股數：{{ row.event.quantity }}</span>
                       <span v-if="row.event.unitPrice !== undefined">單價：{{ row.event.unitPrice }}</span>
                       <span v-if="row.event.amount !== undefined">金額：{{ row.event.amount }}</span>
                       <span>幣別：{{ row.event.currency }}</span>
                     </div>
 
-                    <!-- 重複列強匯切換核取方塊 -->
                     <label
                       v-if="row.isDuplicate && row.errors.length === 0"
-                      class="inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-900 cursor-pointer"
+                      class="inline-flex items-center gap-1.5 text-[11px] font-medium text-gold-text cursor-pointer"
                     >
                       <input
                         type="checkbox"
                         :data-testid="`toggle-force-duplicate-${row.rowIndex}`"
                         :checked="row.included"
-                        class="rounded border-amber-400 text-teal-600 focus:ring-teal-500"
+                        class="rounded border-sand-border accent-primary-600"
                         @change="toggleForceDuplicate(row.rowIndex)"
                       />
                       <span>強制納入本次匯入（忽略重複提醒）</span>
                     </label>
 
-                    <!-- 列級錯誤訊息 -->
                     <ul v-if="row.errors.length > 0" class="list-disc pl-4 text-[11px] text-rose-700 space-y-0.5">
                       <li v-for="(err, idx) in row.errors" :key="idx">{{ err }}</li>
                     </ul>
@@ -1892,7 +1869,6 @@ onMounted(async () => {
               </div>
             </div>
 
-            <!-- 操作階段錯誤訊息 -->
             <div
               v-if="actionError"
               role="alert"
@@ -1904,12 +1880,11 @@ onMounted(async () => {
         </section>
       </div>
 
-      <!-- 底部導覽與執行按鈕 -->
-      <footer class="flex items-center justify-between gap-2.5 border-t border-slate-100 bg-slate-50/70 p-4 shrink-0">
+      <footer class="flex items-center justify-between gap-2.5 border-t border-sand-border bg-white p-4 shrink-0">
         <template v-if="commitSummary">
           <button
             type="button"
-            class="w-full min-h-[44px] rounded-xl bg-teal-600 px-4 py-2 text-xs font-bold text-white hover:bg-teal-700"
+            class="w-full min-h-[44px] rounded-xl bg-primary-600 px-4 py-2 text-xs font-bold text-white hover:bg-primary-700"
             @click="handleRequestClose"
           >
             完成並關閉
@@ -1921,7 +1896,7 @@ onMounted(async () => {
             type="button"
             data-testid="wizard-prev-step"
             :disabled="isProcessing"
-            class="min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+            class="min-h-[44px] rounded-xl border border-sand-border bg-white px-4 py-2 text-xs font-semibold text-sand-muted hover:bg-sand-soft hover:text-sand-ink disabled:opacity-50"
             @click="goToPrevStep"
           >
             上一步
@@ -1934,7 +1909,7 @@ onMounted(async () => {
               type="button"
               data-testid="wizard-next-step"
               :disabled="currentStep === 2 && selectedAccountId === undefined"
-              class="min-h-[44px] rounded-xl bg-teal-600 px-5 py-2 text-xs font-bold text-white hover:bg-teal-700 disabled:opacity-50 disabled:cursor-not-allowed"
+              class="min-h-[44px] rounded-xl bg-primary-600 px-5 py-2 text-xs font-bold text-white hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed"
               @click="goToNextStep"
             >
               下一步
@@ -1944,7 +1919,7 @@ onMounted(async () => {
               type="button"
               data-testid="btn-commit-import"
               :disabled="!canCommit"
-              class="min-h-[44px] rounded-xl bg-teal-600 px-5 py-2 text-xs font-bold text-white hover:bg-teal-700 disabled:opacity-50 disabled:cursor-not-allowed"
+              class="min-h-[44px] rounded-xl bg-primary-600 px-5 py-2 text-xs font-bold text-white hover:bg-primary-700 disabled:opacity-50 disabled:cursor-not-allowed"
               @click="handleCommitImport"
             >
               {{ isProcessing ? '寫入中...' : '確認匯入' }}
@@ -1957,13 +1932,12 @@ onMounted(async () => {
 </template>
 
 <style>
-/* 原生 <dialog> 背景捲動隔離：於 modal 與 ::backdrop 同時設定 overscroll-behavior: contain */
 .inv-wizard-dialog:modal {
   overscroll-behavior: contain;
 }
 
 .inv-wizard-dialog::backdrop {
-  background: rgba(15, 23, 42, 0.55);
+  background: rgba(15, 23, 42, 0.4);
   overflow: hidden;
   overscroll-behavior: contain;
 }

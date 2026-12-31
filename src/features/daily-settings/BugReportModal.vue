@@ -2,6 +2,7 @@
 /// <reference types="vite/client" />
 
 import { ref, computed, watch, onMounted, nextTick } from 'vue';
+import { Bug, X, CheckCircle2, AlertTriangle } from 'lucide-vue-next';
 import { loadAiInvoiceSettings } from '@/utils/aiInvoiceSettings';
 import {
   classifyCloudflareJsonResponse,
@@ -507,29 +508,29 @@ onMounted(() => {
     ref="dialogRef"
     data-testid="bug-report-dialog"
     aria-labelledby="bug-report-dialog-title"
-    class="bug-report-dialog m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl border border-slate-200 bg-white p-0 text-slate-800 shadow-xl"
+    class="bug-report-dialog m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl border border-sand-border bg-white p-0 text-sand-ink shadow-xl"
     @close="handleDialogClose"
     @cancel="handleDialogCancel"
   >
     <div class="flex max-h-[85dvh] flex-col">
-      <!-- 頂部標題列 -->
-      <header class="flex items-center justify-between bg-teal-700 px-4 py-3.5 text-white shrink-0">
+      <header class="flex items-center justify-between border-b border-sand-border bg-white px-4 py-3.5 shrink-0">
         <div class="flex items-center gap-2">
-          <span aria-hidden="true">🐛</span>
-          <h2 id="bug-report-dialog-title" class="text-base font-bold">問題與錯誤回報</h2>
+          <Bug class="w-4 h-4 text-primary-600" aria-hidden="true" />
+          <h2 id="bug-report-dialog-title" class="text-sm font-bold text-sand-ink">問題與錯誤回報</h2>
         </div>
         <button
           type="button"
           data-testid="bug-report-close-btn"
+          aria-label="關閉"
           :disabled="isSubmitting"
-          class="rounded-lg bg-teal-800/80 px-3 py-1 text-sm text-teal-100 hover:bg-teal-800 disabled:opacity-50"
+          class="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-sand-muted hover:bg-sand-soft hover:text-sand-ink disabled:opacity-50"
           @click="handleRequestClose"
         >
-          關閉
+          <X class="w-4 h-4" />
+          <span>關閉</span>
         </button>
       </header>
 
-      <!-- 成功送出狀態畫面（僅顯示成功訊息與追蹤編號，不顯示外部連結） -->
       <div
         v-if="submittedIssueNumber !== null"
         data-testid="bug-report-success"
@@ -537,17 +538,17 @@ onMounted(() => {
         aria-live="polite"
         class="space-y-4 p-5 text-center"
       >
-        <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-teal-50 text-2xl">
-          ✅
+        <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-primary-50 text-primary-600">
+          <CheckCircle2 class="w-6 h-6" aria-hidden="true" />
         </div>
         <div class="space-y-1.5">
-          <h3 class="text-base font-bold text-slate-800">錯誤回報已送出！</h3>
-          <p class="text-xs text-slate-600 leading-relaxed">
+          <h3 class="text-base font-bold text-sand-ink">錯誤回報已送出！</h3>
+          <p class="text-xs text-sand-muted leading-relaxed">
             感謝您的回饋，我們已自動建立追蹤單並將儘快處理。
           </p>
           <p
             data-testid="bug-report-issue-number"
-            class="inline-block rounded-lg bg-teal-50 px-3 py-1.5 text-sm font-bold text-teal-800 border border-teal-200"
+            class="inline-block rounded-lg bg-primary-50 px-3 py-1.5 text-sm font-bold text-primary-700 border border-primary-200 tabular-nums"
           >
             追蹤編號：#{{ submittedIssueNumber }}
           </p>
@@ -555,25 +556,23 @@ onMounted(() => {
         <button
           type="button"
           data-testid="bug-report-done-btn"
-          class="w-full min-h-[48px] rounded-xl bg-teal-600 px-4 py-2.5 text-sm font-bold text-white shadow-xs transition-colors hover:bg-teal-700"
+          class="w-full min-h-[44px] rounded-xl bg-primary-600 px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-primary-700"
           @click="handleRequestClose"
         >
           完成並關閉
         </button>
       </div>
 
-      <!-- 回報填寫表單 -->
       <form
         v-else
         action="/api/report-bug"
         method="POST"
         novalidate
-        class="flex-1 overflow-y-auto p-4 space-y-5"
+        class="flex-1 overflow-y-auto p-4 space-y-4"
         @submit.prevent="handleSubmit"
       >
-        <!-- 1. 問題類型（5 個選項採語意化 radio 卡片群組） -->
         <fieldset class="space-y-2">
-          <legend class="text-xs font-bold text-slate-700">
+          <legend class="text-xs font-bold text-sand-muted">
             問題類型 <span aria-hidden="true" class="text-rose-600">*</span>
           </legend>
           <div class="grid grid-cols-2 gap-2">
@@ -594,26 +593,25 @@ onMounted(() => {
                 class="bug-radio-card flex h-full flex-col justify-center rounded-xl border p-2.5 transition-colors"
                 :class="
                   category === opt.value
-                    ? 'border-teal-600 bg-teal-50/80 text-teal-900'
-                    : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100/70'
+                    ? 'border-primary-600 bg-primary-50 text-primary-700'
+                    : 'border-sand-border bg-sand-bg text-sand-ink hover:bg-sand-soft'
                 "
               >
                 <span class="text-xs font-bold">{{ opt.label }}</span>
-                <span class="mt-0.5 text-[11px] leading-snug text-slate-500">{{ opt.hint }}</span>
+                <span class="mt-0.5 text-[11px] leading-snug text-sand-muted">{{ opt.hint }}</span>
               </span>
             </label>
           </div>
         </fieldset>
 
-        <!-- 2. 問題標題 -->
         <div class="space-y-1.5">
           <div class="flex items-center justify-between gap-2">
-            <label for="bug-report-title-input" class="block text-xs font-bold text-slate-700">
+            <label for="bug-report-title-input" class="block text-xs font-bold text-sand-muted">
               問題標題 <span aria-hidden="true" class="text-rose-600">*</span>
             </label>
-            <span class="text-[11px] text-slate-400">{{ title.length }}/{{ MAX_TITLE_LENGTH }}</span>
+            <span class="text-[11px] text-sand-muted tabular-nums">{{ title.length }}/{{ MAX_TITLE_LENGTH }}</span>
           </div>
-          <span id="bug-report-title-hint" class="block text-[11px] text-slate-500">
+          <span id="bug-report-title-hint" class="block text-[11px] text-sand-muted">
             請用一句話簡述遇到的狀況（最多 {{ MAX_TITLE_LENGTH }} 字）。
           </span>
           <input
@@ -629,7 +627,7 @@ onMounted(() => {
             placeholder="例如：掃描紙本發票後無法自動帶入金額"
             :aria-invalid="titleErrorMessage ? 'true' : 'false'"
             :aria-describedby="titleDescribedBy"
-            class="bug-form-control w-full min-h-[48px] rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-base text-slate-800 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+            class="bug-form-control w-full min-h-[44px] rounded-lg border border-sand-border bg-sand-bg px-3 py-2 text-sm text-sand-ink placeholder:text-sand-muted/70 focus:border-primary-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-primary-500/20"
             :class="{ 'bug-field-invalid': Boolean(titleErrorMessage) }"
             @input="handleTitleInput"
             @blur="handleTitleBlur"
@@ -640,22 +638,21 @@ onMounted(() => {
             data-testid="bug-report-title-error"
             class="flex items-start gap-1 text-xs font-medium text-rose-600"
           >
-            <span role="img" aria-label="錯誤">⚠️</span>
+            <AlertTriangle class="w-3.5 h-3.5 shrink-0 mt-0.5" aria-label="錯誤" />
             <span>{{ titleErrorMessage }}</span>
           </div>
         </div>
 
-        <!-- 3. 詳細說明與重現步驟 -->
         <div class="space-y-1.5">
           <div class="flex items-center justify-between gap-2">
-            <label for="bug-report-description-input" class="block text-xs font-bold text-slate-700">
+            <label for="bug-report-description-input" class="block text-xs font-bold text-sand-muted">
               詳細說明與重現步驟 <span aria-hidden="true" class="text-rose-600">*</span>
             </label>
-            <span class="text-[11px] text-slate-400">
+            <span class="text-[11px] text-sand-muted tabular-nums">
               {{ description.length }}/{{ MAX_DESCRIPTION_LENGTH }}
             </span>
           </div>
-          <span id="bug-report-description-hint" class="block text-[11px] text-slate-500">
+          <span id="bug-report-description-hint" class="block text-[11px] text-sand-muted">
             請描述操作步驟、預期結果與實際發生的狀況。
           </span>
           <textarea
@@ -669,7 +666,7 @@ onMounted(() => {
             placeholder="1. 開啟某頁面...&#10;2. 點擊某按鈕...&#10;3. 發生異常現象..."
             :aria-invalid="descriptionErrorMessage ? 'true' : 'false'"
             :aria-describedby="descriptionDescribedBy"
-            class="bug-form-control w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-base leading-relaxed text-slate-800 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+            class="bug-form-control w-full rounded-lg border border-sand-border bg-sand-bg px-3 py-2 text-sm leading-relaxed text-sand-ink placeholder:text-sand-muted/70 focus:border-primary-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-primary-500/20"
             :class="{ 'bug-field-invalid': Boolean(descriptionErrorMessage) }"
             @input="handleDescriptionInput"
             @blur="handleDescriptionBlur"
@@ -680,71 +677,70 @@ onMounted(() => {
             data-testid="bug-report-description-error"
             class="flex items-start gap-1 text-xs font-medium text-rose-600"
           >
-            <span role="img" aria-label="錯誤">⚠️</span>
+            <AlertTriangle class="w-3.5 h-3.5 shrink-0 mt-0.5" aria-label="錯誤" />
             <span>{{ descriptionErrorMessage }}</span>
           </div>
         </div>
 
-        <!-- 4. 環境診斷資訊（預設勾選、可取消，並可展開查閱） -->
-        <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+        <div class="rounded-xl border border-sand-border bg-sand-bg p-3 space-y-2">
           <div class="flex items-start gap-2.5">
             <input
               id="bug-report-include-diagnostics"
               v-model="includeDiagnostics"
               name="includeDiagnostics"
               type="checkbox"
-              class="mt-0.5 h-5 w-5 shrink-0 rounded accent-teal-600 cursor-pointer"
+              class="mt-0.5 h-4 w-4 shrink-0 rounded accent-primary-600 cursor-pointer"
             />
             <label
               for="bug-report-include-diagnostics"
-              class="text-xs font-semibold text-slate-700 leading-snug cursor-pointer"
+              class="text-xs font-semibold text-sand-ink leading-snug cursor-pointer"
             >
               附加裝置與版本診斷資訊（不含任何記帳資料）
             </label>
           </div>
 
-          <details class="text-[11px] text-slate-500">
-            <summary class="cursor-pointer select-none font-medium text-teal-700 hover:underline">
+          <details class="text-[11px] text-sand-muted">
+            <summary class="cursor-pointer select-none font-semibold text-primary-600 hover:underline">
               檢視將附帶的診斷資訊
             </summary>
-            <dl class="mt-2 space-y-1 rounded-lg bg-white p-2.5 border border-slate-200 text-[11px]">
+            <dl class="mt-2 space-y-1 rounded-lg bg-white p-2.5 border border-sand-border text-[11px]">
               <div class="flex justify-between gap-2">
-                <dt class="text-slate-400 shrink-0">App 版本</dt>
-                <dd class="font-mono text-slate-700 text-right">{{ diagnosticsSnapshot.appVersion }}</dd>
+                <dt class="text-sand-muted shrink-0">App 版本</dt>
+                <dd class="font-mono text-sand-ink text-right">{{ diagnosticsSnapshot.appVersion }}</dd>
               </div>
               <div class="flex justify-between gap-2">
-                <dt class="text-slate-400 shrink-0">回報時間</dt>
-                <dd class="font-mono text-slate-700 text-right">
+                <dt class="text-sand-muted shrink-0">回報時間</dt>
+                <dd class="font-mono text-sand-ink text-right">
                   {{ diagnosticsSnapshot.reportedAt }}（送出時更新）
                 </dd>
               </div>
               <div class="flex justify-between gap-2">
-                <dt class="text-slate-400 shrink-0">裝置與瀏覽器</dt>
-                <dd class="font-mono text-slate-700 text-right">
+                <dt class="text-sand-muted shrink-0">裝置與瀏覽器</dt>
+                <dd class="font-mono text-sand-ink text-right">
                   {{ diagnosticsSnapshot.browserSummary }}
                 </dd>
               </div>
               <div class="flex justify-between gap-2">
-                <dt class="text-slate-400 shrink-0">顯示模式</dt>
-                <dd class="font-mono text-slate-700 text-right">{{ diagnosticsSnapshot.displayMode }}</dd>
+                <dt class="text-sand-muted shrink-0">顯示模式</dt>
+                <dd class="font-mono text-sand-ink text-right">{{ diagnosticsSnapshot.displayMode }}</dd>
               </div>
               <div class="flex justify-between gap-2">
-                <dt class="text-slate-400 shrink-0">螢幕／視窗</dt>
-                <dd class="font-mono text-slate-700 text-right">{{ diagnosticsSnapshot.viewport }}</dd>
+                <dt class="text-sand-muted shrink-0">螢幕／視窗</dt>
+                <dd class="font-mono text-sand-ink text-right">{{ diagnosticsSnapshot.viewport }}</dd>
               </div>
               <div class="flex justify-between gap-2">
-                <dt class="text-slate-400 shrink-0">系統語系</dt>
-                <dd class="font-mono text-slate-700 text-right">{{ diagnosticsSnapshot.language }}</dd>
+                <dt class="text-sand-muted shrink-0">系統語系</dt>
+                <dd class="font-mono text-sand-ink text-right">{{ diagnosticsSnapshot.language }}</dd>
               </div>
               <div class="flex justify-between gap-2">
-                <dt class="text-slate-400 shrink-0">AI 設定</dt>
-                <dd class="font-mono text-slate-700 text-right break-all">
+                <dt class="text-sand-muted shrink-0">AI 設定</dt>
+                <dd class="font-mono text-sand-ink text-right break-all">
                   {{ diagnosticsSnapshot.aiSettings }}
                 </dd>
               </div>
-              <div class="pt-1 border-t border-slate-100">
-                <dt class="text-slate-400">完整 User-Agent（備註）</dt>
-                <dd class="mt-0.5 font-mono text-[10px] text-slate-600 break-all">
+              <div class="pt-1 border-t border-sand-border">
+                <dt class="text-sand-muted">完整 User-Agent（備註）</dt>
+                <dd class="mt-0.5 font-mono text-[10px] text-sand-muted break-all">
                   {{ diagnosticsSnapshot.userAgent }}
                 </dd>
               </div>
@@ -752,7 +748,6 @@ onMounted(() => {
           </details>
         </div>
 
-        <!-- 送出錯誤或授權過期提示（使用 aria-live 播報） -->
         <div
           v-if="submitErrorMessage"
           data-testid="bug-report-error-banner"
@@ -765,19 +760,18 @@ onMounted(() => {
             v-if="isAuthExpired"
             type="button"
             data-testid="bug-report-reauth-btn"
-            class="w-full min-h-[44px] rounded-lg bg-rose-600 px-3 py-2 text-xs font-bold text-white hover:bg-rose-700 transition-colors"
+            class="w-full min-h-[40px] rounded-lg bg-rose-600 px-3 py-2 text-xs font-bold text-white hover:bg-rose-700 transition-colors"
             @click="handleReauthenticate"
           >
             前往 Cloudflare 認證
           </button>
         </div>
 
-        <!-- 底部操作按鈕列 -->
         <div class="flex gap-2.5 pt-1">
           <button
             type="button"
             :disabled="isSubmitting"
-            class="flex-1 min-h-[48px] rounded-xl bg-slate-100 px-4 py-2.5 text-sm font-bold text-slate-700 transition-colors hover:bg-slate-200 disabled:opacity-50"
+            class="flex-1 min-h-[44px] rounded-xl border border-sand-border bg-white px-4 py-2 text-sm font-semibold text-sand-muted transition-colors hover:bg-sand-soft hover:text-sand-ink disabled:opacity-50"
             @click="handleRequestClose"
           >
             取消
@@ -786,7 +780,7 @@ onMounted(() => {
             type="submit"
             data-testid="bug-report-submit-btn"
             :disabled="isSubmitting"
-            class="flex-1 min-h-[48px] rounded-xl bg-teal-600 px-4 py-2.5 text-sm font-bold text-white shadow-xs transition-colors hover:bg-teal-700 disabled:opacity-60"
+            class="flex-1 min-h-[44px] rounded-xl bg-primary-600 px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-primary-700 disabled:opacity-60"
           >
             {{ isSubmitting ? '送出中...' : '送出回報' }}
           </button>
@@ -797,18 +791,16 @@ onMounted(() => {
 </template>
 
 <style>
-/* 原生 <dialog> 背景捲動隔離：於 modal 與 ::backdrop 同時設定 overscroll-behavior: contain，不鎖定 html/body */
 .bug-report-dialog:modal {
   overscroll-behavior: contain;
 }
 
 .bug-report-dialog::backdrop {
-  background: rgba(15, 23, 42, 0.55);
+  background: rgba(15, 23, 42, 0.4);
   overflow: hidden;
   overscroll-behavior: contain;
 }
 
-/* 保留於無障礙樹中的視覺隱藏樣式（取代 display: none，並透過相鄰卡片 :focus-visible 呈現焦點指示） */
 .bug-visually-hidden {
   position: absolute;
   clip-path: inset(50%);
@@ -821,13 +813,11 @@ onMounted(() => {
   white-space: nowrap;
 }
 
-/* Radio 卡片鍵盤焦點外框指示 */
 .bug-radio-input:focus-visible + .bug-radio-card {
-  outline: 3px solid #0d9488;
+  outline: 2px solid #2b7cb8;
   outline-offset: 2px;
 }
 
-/* 僅在使用者互動無效後套用錯誤邊框（不單獨使用 :invalid 以免初始空白紅框） */
 .bug-form-control:is(:user-invalid, .bug-field-invalid) {
   border-color: #e11d48;
   background-color: #fff1f2;

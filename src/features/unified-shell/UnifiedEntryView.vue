@@ -1155,7 +1155,7 @@ async function handleSubmit(): Promise<void> {
             <input
               v-model="newPaymentName"
               type="text"
-              placeholder="輸入支付方式"
+              placeholder="新增支付方式"
               class="flex-1 rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
             />
             <button
@@ -1220,7 +1220,7 @@ async function handleSubmit(): Promise<void> {
             <input
               v-model="newCategoryName"
               type="text"
-              placeholder="輸入支出分類"
+              placeholder="新增支出分類"
               class="flex-1 rounded-lg bg-sand-bg border border-primary-200 px-2.5 py-2 text-xs font-semibold"
             />
             <button
@@ -1415,7 +1415,7 @@ async function handleSubmit(): Promise<void> {
             <input
               v-model="newCategoryName"
               type="text"
-              placeholder="輸入收入分類"
+              placeholder="新增收入分類"
               class="flex-1 rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
             />
             <button
@@ -1467,7 +1467,7 @@ async function handleSubmit(): Promise<void> {
             <input
               v-model="newSourceName"
               type="text"
-              placeholder="輸入收入來源"
+              placeholder="新增收入來源"
               class="flex-1 rounded-lg bg-sand-bg border border-sand-border px-2.5 py-2 text-xs font-semibold"
             />
             <button
