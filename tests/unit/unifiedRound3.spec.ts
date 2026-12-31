@@ -221,5 +221,65 @@ describe('統一介面第三輪人工審閱修正', () => {
     expect(imp.container.innerHTML).toContain('border-sand-border');
     expect(imp.container.innerHTML).toContain('bg-primary-600');
     imp.unmount();
+
+    const [{ default: SelectModal }, { PriceHistoryModal }, { SymbolSearchInput, MarketPriceExplorer }] =
+      await Promise.all([
+        import('@/shared/ui/SelectModal.vue'),
+        import('@/features/daily-ledger'),
+        import('@/features/investment-market'),
+      ]);
+
+    const sel = mountModal(SelectModal, { isOpen: true, title: '選店家', items: [{ name: '咖啡店' }] });
+    await nextTick();
+    expect(sel.container.innerHTML).not.toContain('bg-teal-');
+    expect(sel.container.innerHTML).toContain('border-sand-border');
+    sel.unmount();
+
+    const ph = mountModal(PriceHistoryModal, {
+      isOpen: true,
+      expenses: [],
+      initialMerchant: '',
+      initialProductName: '',
+    });
+    await nextTick();
+    expect(ph.container.innerHTML).not.toContain('bg-teal-');
+    expect(ph.container.innerHTML).toContain('border-sand-border');
+    ph.unmount();
+
+    const sym = mountModal(SymbolSearchInput, { modelValue: '' });
+    await nextTick();
+    expect(sym.container.innerHTML).not.toContain('ring-teal-');
+    expect(sym.container.innerHTML).toContain('border-sand-border');
+    sym.unmount();
+
+    const mkt = mountModal(MarketPriceExplorer, {});
+    await nextTick();
+    expect(mkt.container.innerHTML).not.toContain('bg-cyan-');
+    expect(mkt.container.innerHTML).not.toContain('bg-sky-');
+    expect(mkt.container.innerHTML).toContain('border-sand-border');
+    mkt.unmount();
+
+    const [{ InvoiceScannerModal }, { default: ReceiptCropper }] = await Promise.all([
+      import('@/features/invoice-scanner'),
+      import('@/features/invoice-scanner/ReceiptCropper.vue'),
+    ]);
+
+    const invScan = mountModal(InvoiceScannerModal, {});
+    await nextTick();
+    expect(invScan.container.innerHTML).not.toContain('bg-teal-');
+    expect(invScan.container.innerHTML).not.toContain('✨');
+    expect(invScan.container.innerHTML).not.toContain('📷');
+    expect(invScan.container.innerHTML).toContain('border-sand-border');
+    invScan.unmount();
+
+    const cropper = mountModal(ReceiptCropper, {
+      imageDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+      isSubmitting: false,
+    });
+    await nextTick();
+    expect(cropper.container.innerHTML).not.toContain('bg-teal-');
+    expect(cropper.container.innerHTML).not.toContain('border-teal-');
+    expect(cropper.container.innerHTML).toContain('bg-primary-600');
+    cropper.unmount();
   });
 });

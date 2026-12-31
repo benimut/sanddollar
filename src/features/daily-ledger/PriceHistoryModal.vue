@@ -85,7 +85,7 @@ const descendingHistoryPoints = computed(() => [...historyResult.value.points].r
 const changeDisplay = computed(() => {
   const { totalDiff, changePercent } = historyResult.value.summary;
   if (totalDiff === null) {
-    return { text: '--', className: 'text-slate-400', subText: '需至少 2 筆紀錄' };
+    return { text: '--', className: 'text-sand-muted', subText: '需至少 2 筆紀錄' };
   }
   const pctText =
     changePercent !== null
@@ -107,7 +107,7 @@ const changeDisplay = computed(() => {
   }
   return {
     text: '持平',
-    className: 'text-slate-600',
+    className: 'text-sand-muted',
     subText: '與首次相同 (0.0%)',
   };
 });
@@ -119,7 +119,7 @@ function formatPrice(val: number | null): string {
 
 function getDiffBadge(diff: number | null): { text: string; className: string } {
   if (diff === null) {
-    return { text: '首次', className: 'bg-slate-100 text-slate-500' };
+    return { text: '首次', className: 'bg-sand-soft text-sand-muted' };
   }
   if (diff > 0) {
     return { text: `+$${diff.toLocaleString()}`, className: 'bg-rose-50 text-rose-600 border border-rose-100' };
@@ -127,7 +127,7 @@ function getDiffBadge(diff: number | null): { text: string; className: string } 
   if (diff < 0) {
     return { text: `-$${Math.abs(diff).toLocaleString()}`, className: 'bg-emerald-50 text-emerald-600 border border-emerald-100' };
   }
-  return { text: '持平', className: 'bg-slate-100 text-slate-600' };
+  return { text: '持平', className: 'bg-sand-soft text-sand-muted' };
 }
 
 function destroyChart() {
@@ -158,14 +158,14 @@ function renderPriceChart() {
         {
           label: `${historyResult.value.productName} 單價`,
           data: prices,
-          borderColor: '#0F766E',
-          backgroundColor: 'rgba(15, 118, 110, 0.12)',
+          borderColor: '#2B7CB8',
+          backgroundColor: 'rgba(43, 124, 184, 0.12)',
           borderWidth: 2.5,
           fill: true,
           tension: 0.2,
           pointRadius: 5,
           pointHoverRadius: 7,
-          pointBackgroundColor: '#0F766E',
+          pointBackgroundColor: '#2B7CB8',
           pointBorderColor: '#FFFFFF',
           pointBorderWidth: 2,
         },
@@ -294,19 +294,19 @@ onUnmounted(() => {
 <template>
   <div
     v-if="isOpen"
-    class="fixed inset-0 z-50 bg-slate-100 flex flex-col font-sans"
+    class="fixed inset-0 z-50 bg-sand-bg flex flex-col font-sans text-sand-ink"
     role="dialog"
     aria-modal="true"
     aria-label="商品價格趨勢"
     data-testid="price-history-modal"
   >
-    <!-- 頂部標題列 -->
-    <header class="bg-teal-700 text-white shadow-sm shrink-0">
+    <header class="border-b border-sand-border bg-white shrink-0">
       <div class="max-w-md mx-auto px-4 py-3.5 flex items-center justify-between">
-        <h2 class="text-base font-bold">商品價格趨勢</h2>
+        <h2 class="text-sm font-bold text-sand-ink">商品價格趨勢</h2>
         <button
           type="button"
-          class="text-sm bg-teal-800/80 hover:bg-teal-800 px-3 py-1 rounded-lg text-teal-100 transition-colors"
+          aria-label="關閉"
+          class="text-xs font-semibold text-sand-muted hover:bg-sand-soft hover:text-sand-ink px-2.5 py-1 rounded-lg transition-colors"
           data-testid="btn-close-price-history"
           @click="$emit('close')"
         >
@@ -315,77 +315,69 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <!-- 主內容區 -->
     <main class="flex-1 overflow-y-auto">
       <div class="max-w-md mx-auto p-4 space-y-4">
-        <!-- 商店與產品挑選卡片 -->
-        <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-2.5">
-          <!-- 商店選擇按鈕 -->
+        <div class="bg-white rounded-2xl p-4 border border-sand-border space-y-2.5">
           <button
             type="button"
             data-testid="btn-pick-merchant"
-            class="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-slate-50 hover:bg-teal-50/70 border border-slate-200 transition-colors text-left"
+            class="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-sand-bg hover:bg-primary-50 border border-sand-border transition-colors text-left"
             @click="isMerchantModalOpen = true"
           >
             <div class="flex items-center gap-2 min-w-0">
-              <Store class="w-4 h-4 text-teal-700 shrink-0" aria-hidden="true" />
+              <Store class="w-4 h-4 text-primary-600 shrink-0" aria-hidden="true" />
               <div class="min-w-0">
-                <span class="block text-[10px] text-slate-400">商店</span>
-                <span class="block text-sm font-bold text-slate-800 truncate" data-testid="selected-merchant-label">
+                <span class="block text-[10px] text-sand-muted">商店</span>
+                <span class="block text-sm font-bold text-sand-ink truncate" data-testid="selected-merchant-label">
                   {{ selectedMerchant || '請選擇商店' }}
                 </span>
               </div>
             </div>
-            <ChevronDown class="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+            <ChevronDown class="w-4 h-4 text-sand-muted shrink-0" aria-hidden="true" />
           </button>
 
-          <!-- 產品選擇按鈕 -->
           <button
             type="button"
             data-testid="btn-pick-product"
             :disabled="!selectedMerchant || productSelectItems.length === 0"
-            class="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-slate-50 hover:bg-teal-50/70 border border-slate-200 transition-colors text-left disabled:opacity-50 disabled:cursor-not-allowed"
+            class="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-sand-bg hover:bg-primary-50 border border-sand-border transition-colors text-left disabled:opacity-50 disabled:cursor-not-allowed"
             @click="isProductModalOpen = true"
           >
             <div class="flex items-center gap-2 min-w-0">
-              <Package class="w-4 h-4 text-teal-700 shrink-0" aria-hidden="true" />
+              <Package class="w-4 h-4 text-primary-600 shrink-0" aria-hidden="true" />
               <div class="min-w-0">
-                <span class="block text-[10px] text-slate-400">產品</span>
-                <span class="block text-sm font-bold text-slate-800 truncate" data-testid="selected-product-label">
+                <span class="block text-[10px] text-sand-muted">產品</span>
+                <span class="block text-sm font-bold text-sand-ink truncate" data-testid="selected-product-label">
                   {{ selectedProduct || '請選擇產品' }}
                 </span>
               </div>
             </div>
-            <ChevronDown class="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+            <ChevronDown class="w-4 h-4 text-sand-muted shrink-0" aria-hidden="true" />
           </button>
         </div>
 
-        <!-- 無資料狀態 -->
         <div
           v-if="historyResult.points.length === 0"
-          class="bg-white rounded-2xl p-8 text-center text-slate-400 text-xs border border-slate-100"
+          class="bg-white rounded-2xl p-8 text-center text-sand-muted text-xs border border-sand-border"
           data-testid="price-history-empty"
         >
           尚無此商店商品的購買紀錄，請選擇其他商店或產品。
         </div>
 
         <template v-else>
-          <!-- 價格摘要指標 (2x2 網格) -->
           <div class="grid grid-cols-2 gap-3" data-testid="price-history-summary">
-            <!-- 最新單價 -->
-            <div class="bg-white rounded-2xl p-3.5 shadow-sm border border-slate-100">
-              <span class="block text-[11px] text-slate-400 font-medium">最新單價</span>
-              <span class="block text-lg font-extrabold text-teal-700 tabular-nums mt-0.5" data-testid="summary-latest-price">
+            <div class="bg-white rounded-2xl p-3.5 border border-sand-border">
+              <span class="block text-[11px] text-sand-muted font-medium">最新單價</span>
+              <span class="block text-lg font-extrabold text-primary-600 tabular-nums mt-0.5" data-testid="summary-latest-price">
                 {{ formatPrice(historyResult.summary.latestPrice) }}
               </span>
-              <span class="block text-[10px] text-slate-400 mt-0.5">
+              <span class="block text-[10px] text-sand-muted mt-0.5 tabular-nums">
                 {{ historyResult.summary.latestDate }} · 共 {{ historyResult.summary.purchaseCount }} 次
               </span>
             </div>
 
-            <!-- 累計漲跌幅 -->
-            <div class="bg-white rounded-2xl p-3.5 shadow-sm border border-slate-100">
-              <span class="block text-[11px] text-slate-400 font-medium">累計漲跌幅</span>
+            <div class="bg-white rounded-2xl p-3.5 border border-sand-border">
+              <span class="block text-[11px] text-sand-muted font-medium">累計漲跌幅</span>
               <span
                 class="block text-lg font-extrabold tabular-nums mt-0.5"
                 :class="changeDisplay.className"
@@ -393,39 +385,36 @@ onUnmounted(() => {
               >
                 {{ changeDisplay.text }}
               </span>
-              <span class="block text-[10px] text-slate-400 mt-0.5">
+              <span class="block text-[10px] text-sand-muted mt-0.5">
                 {{ changeDisplay.subText }}
               </span>
             </div>
 
-            <!-- 歷史最低價 -->
-            <div class="bg-white rounded-2xl p-3.5 shadow-sm border border-slate-100">
-              <span class="block text-[11px] text-slate-400 font-medium">歷史最低價</span>
+            <div class="bg-white rounded-2xl p-3.5 border border-sand-border">
+              <span class="block text-[11px] text-sand-muted font-medium">歷史最低價</span>
               <span class="block text-base font-extrabold text-emerald-700 tabular-nums mt-0.5" data-testid="summary-min-price">
                 {{ formatPrice(historyResult.summary.minPrice) }}
               </span>
-              <span class="block text-[10px] text-slate-400 mt-0.5">
+              <span class="block text-[10px] text-sand-muted mt-0.5 tabular-nums">
                 {{ historyResult.summary.minDate }}
               </span>
             </div>
 
-            <!-- 歷史最高價 -->
-            <div class="bg-white rounded-2xl p-3.5 shadow-sm border border-slate-100">
-              <span class="block text-[11px] text-slate-400 font-medium">歷史最高價</span>
+            <div class="bg-white rounded-2xl p-3.5 border border-sand-border">
+              <span class="block text-[11px] text-sand-muted font-medium">歷史最高價</span>
               <span class="block text-base font-extrabold text-rose-700 tabular-nums mt-0.5" data-testid="summary-max-price">
                 {{ formatPrice(historyResult.summary.maxPrice) }}
               </span>
-              <span class="block text-[10px] text-slate-400 mt-0.5">
+              <span class="block text-[10px] text-sand-muted mt-0.5 tabular-nums">
                 {{ historyResult.summary.maxDate }}
               </span>
             </div>
           </div>
 
-          <!-- 價格變化折線圖卡片 -->
-          <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-2.5">
+          <div class="bg-white rounded-2xl p-4 border border-sand-border space-y-2.5">
             <div class="flex items-center justify-between">
-              <h3 class="text-sm font-bold text-slate-800">單價變化曲線</h3>
-              <span class="text-[11px] text-slate-400">單位：新台幣 (NT$)</span>
+              <h3 class="text-sm font-bold text-sand-ink">單價變化曲線</h3>
+              <span class="text-[11px] text-sand-muted">單位：新台幣 (NT$)</span>
             </div>
 
             <div class="h-56 relative">
@@ -434,20 +423,19 @@ onUnmounted(() => {
 
             <p
               v-if="historyResult.points.length === 1"
-              class="text-[11px] text-slate-500 bg-slate-50 rounded-lg px-3 py-2 text-center"
+              class="text-[11px] text-sand-muted bg-sand-bg rounded-lg px-3 py-2 text-center"
               data-testid="single-point-notice"
             >
               目前僅有 1 筆購買紀錄，未來再次購買後即可呈現價格變化曲線
             </p>
           </div>
 
-          <!-- 歷史購買紀錄列表（最新在上） -->
-          <div class="bg-white rounded-2xl p-4 shadow-sm border border-slate-100 space-y-2.5">
-            <h3 class="text-sm font-bold text-slate-800">
+          <div class="bg-white rounded-2xl p-4 border border-sand-border space-y-2.5">
+            <h3 class="text-sm font-bold text-sand-ink">
               歷史購買紀錄（{{ descendingHistoryPoints.length }} 筆）
             </h3>
 
-            <div class="divide-y divide-slate-100" data-testid="price-history-list">
+            <div class="divide-y divide-sand-border" data-testid="price-history-list">
               <div
                 v-for="(pt, idx) in descendingHistoryPoints"
                 :key="`${pt.expenseId ?? 'exp'}-${pt.date}-${idx}`"
@@ -456,10 +444,10 @@ onUnmounted(() => {
               >
                 <div class="min-w-0">
                   <div class="flex items-center gap-2">
-                    <span class="text-xs font-semibold text-slate-700 tabular-nums">{{ pt.date }}</span>
-                    <span class="text-[11px] text-slate-400 tabular-nums">數量 ×{{ pt.quantity }}</span>
+                    <span class="text-xs font-semibold text-sand-ink tabular-nums">{{ pt.date }}</span>
+                    <span class="text-[11px] text-sand-muted tabular-nums">數量 ×{{ pt.quantity }}</span>
                   </div>
-                  <p v-if="pt.note" class="text-[11px] text-slate-400 truncate mt-0.5">
+                  <p v-if="pt.note" class="text-[11px] text-sand-muted truncate mt-0.5">
                     備註：{{ pt.note }}
                   </p>
                 </div>
@@ -471,7 +459,7 @@ onUnmounted(() => {
                   >
                     {{ getDiffBadge(pt.diffFromPrevious).text }}
                   </span>
-                  <span class="text-sm font-extrabold text-slate-800">
+                  <span class="text-sm font-extrabold text-sand-ink">
                     NT$ {{ pt.unitPrice.toLocaleString() }}
                   </span>
                 </div>

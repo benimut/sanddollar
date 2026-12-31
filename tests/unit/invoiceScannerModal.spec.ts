@@ -534,7 +534,7 @@ describe('InvoiceScannerModal 電子發票相機掃描驗證套件', () => {
 
       const aiBtn = container.querySelector('[data-testid="ai-capture-btn"]') as HTMLButtonElement;
       expect(aiBtn).not.toBeNull();
-      expect(aiBtn.textContent).toContain('✨📷 AI 辨識');
+      expect(aiBtn.textContent).toContain('AI 辨識');
 
       aiBtn.click();
       await flushAsyncWork(60);
@@ -659,7 +659,7 @@ describe('InvoiceScannerModal 電子發票相機掃描驗證套件', () => {
 
       const aiBtn = container.querySelector('[data-testid="ai-capture-btn"]') as HTMLButtonElement;
       expect(aiBtn).not.toBeNull();
-      expect(aiBtn.textContent).toContain('✨📷 AI 辨識補充');
+      expect(aiBtn.textContent).toContain('AI 辨識補充');
       expect(container.querySelector('select'), '掃描彈窗應保持極簡，不應出現選單').toBeNull();
 
       aiBtn.click();
