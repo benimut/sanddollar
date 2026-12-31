@@ -605,9 +605,9 @@ const sections: ReadonlyArray<{ key: SettingsSection; label: string; danger?: bo
   { key: 'symbols', label: '標的管理' },
   { key: 'invoice', label: '發票模型' },
   { key: 'auth', label: 'Cloudflare 授權' },
-  { key: 'clear', label: '清除資料', danger: true },
   { key: 'feedback', label: '問題回報' },
   { key: 'backup', label: '備份與匯入' },
+  { key: 'clear', label: '清除資料', danger: true },
 ];
 </script>
 
