@@ -5,6 +5,7 @@ type SupportedImageMimeType = 'image/jpeg' | 'image/png' | 'image/webp';
 /** 支援之 Gemini 模型白名單 */
 type SupportedModelId =
   | 'gemini-3.6-flash'
+  | 'gemini-helium'
   | 'gemini-3.8-flash'
   | 'gemini-3.5-flash-lite'
   | 'gemini-4-hydrogen';
@@ -145,6 +146,10 @@ const MODEL_THINKING_RULES: Record<
   { allowed: readonly ThinkingLevel[]; defaultLevel: ThinkingLevel }
 > = {
   'gemini-3.6-flash': {
+    allowed: ['minimal', 'low', 'medium', 'high'],
+    defaultLevel: 'minimal',
+  },
+  'gemini-helium': {
     allowed: ['minimal', 'low', 'medium', 'high'],
     defaultLevel: 'minimal',
   },

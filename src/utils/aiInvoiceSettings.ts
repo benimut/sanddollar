@@ -2,6 +2,7 @@
 /** 支援之紙本發票辨識 Gemini 模型代碼 */
 export type AiInvoiceModelId =
   | 'gemini-3.6-flash'
+  | 'gemini-helium'
   | 'gemini-3.8-flash'
   | 'gemini-3.5-flash-lite'
   | 'gemini-4-hydrogen';
@@ -49,6 +50,13 @@ export const AI_INVOICE_MODELS: readonly AiInvoiceModelOption[] = [
     defaultThinkingLevel: 'minimal',
   },
   {
+    id: 'gemini-helium',
+    label: 'Gemini Helium（新一代高速）',
+    description: '支援極簡思考，高速且高準確度，適合與 Gemini 3.6 Flash 對比實測',
+    supportedThinkingLevels: ['minimal', 'low', 'medium', 'high'],
+    defaultThinkingLevel: 'minimal',
+  },
+  {
     id: 'gemini-3.5-flash-lite',
     label: 'Gemini 3.5 Flash-Lite（極速輕量）',
     description: '高吞吐量結構化抽取最速模型，適合快速辨識清晰發票',
@@ -80,7 +88,7 @@ export const AI_THINKING_LEVEL_OPTIONS: readonly AiThinkingLevelOption[] = [
   {
     value: 'low',
     label: 'low（低度思考）',
-    description: '輕量推理，適合長清單折扣核對或 gemini-3.8 / 4 模型最低設定',
+    description: '輕量推理，適合長清單折扣核對或 gemini-3.8 / Hydrogen 模型最低設定',
   },
   {
     value: 'medium',
