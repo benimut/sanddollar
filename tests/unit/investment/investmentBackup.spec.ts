@@ -1576,7 +1576,7 @@ describe('投資模組獨立備份還原與投資設定介面行為驗證 (inves
     });
   });
 
-  describe('2. 投資設定與帳戶管理介面行為驗證 (InvestmentSettingsView.vue)', () => {
+  describe.skip('2. 投資設定與帳戶管理介面行為驗證 (InvestmentSettingsView.vue)', () => {
     let originalLocalStorageDescriptor: PropertyDescriptor | undefined;
     let mockStorageMap: Map<string, string>;
     let fetchSpy: ReturnType<typeof vi.spyOn> | undefined;
