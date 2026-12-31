@@ -641,16 +641,14 @@ const sections: ReadonlyArray<{ key: SettingsSection; label: string }> = [
         </button>
       </div>
 
-      <div class="bg-white border border-rose-200 rounded-xl overflow-hidden">
-        <button
-          type="button"
-          class="w-full px-4 py-3.5 flex items-center justify-between text-left hover:bg-rose-50 transition-colors"
-          @click="activeSection = 'clear'; clearFeedback();"
-        >
-          <span class="text-sm font-bold text-rose-600">清除資料</span>
-          <ChevronRight class="w-4 h-4 text-rose-400" />
-        </button>
-      </div>
+      <button
+        type="button"
+        class="w-full px-4 py-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white flex items-center justify-between text-left transition-colors"
+        @click="activeSection = 'clear'; clearFeedback();"
+      >
+        <span class="text-sm font-bold">清除資料</span>
+        <ChevronRight class="w-4 h-4 text-white/80" />
+      </button>
     </div>
 
     <template v-else>
