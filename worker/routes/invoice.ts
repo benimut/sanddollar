@@ -873,6 +873,32 @@ async function checkAndConsumeParseInvoiceQuota(
   }
 }
 
+function resolveGeminiInteractionsEndpoint(rawBaseUrl?: string): string {
+  if (typeof rawBaseUrl !== 'string') {
+    return GEMINI_INTERACTIONS_ENDPOINT;
+  }
+  const trimmed = rawBaseUrl.trim();
+  if (!trimmed) {
+    return GEMINI_INTERACTIONS_ENDPOINT;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') {
+      return GEMINI_INTERACTIONS_ENDPOINT;
+    }
+  } catch {
+    return GEMINI_INTERACTIONS_ENDPOINT;
+  }
+  const normalized = trimmed.replace(/\/+$/, '');
+  if (normalized.endsWith('/v1beta/interactions')) {
+    return normalized;
+  }
+  if (normalized.endsWith('/v1beta')) {
+    return `${normalized}/interactions`;
+  }
+  return `${normalized}/v1beta/interactions`;
+}
+
 async function handleParseInvoice(request: Request, env: Env): Promise<Response> {
   if (request.method !== 'POST') {
     return jsonResponse({ error: '僅支援 POST 請求' }, 405);
@@ -914,15 +940,22 @@ async function handleParseInvoice(request: Request, env: Env): Promise<Response>
   } = extracted.data;
   const prepDurationMs = Math.max(0, Math.round(performance.now() - reqStartMs));
 
+  const endpoint = resolveGeminiInteractionsEndpoint(env.GEMINI_API_BASE_URL);
+  const cfAigToken = typeof env.CF_AIG_TOKEN === 'string' ? env.CF_AIG_TOKEN.trim() : '';
+  const requestHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-goog-api-key': apiKey,
+    'Api-Revision': GEMINI_API_REVISION,
+  };
+  if (cfAigToken && endpoint !== GEMINI_INTERACTIONS_ENDPOINT) {
+    requestHeaders['cf-aig-authorization'] = `Bearer ${cfAigToken}`;
+  }
+
   try {
     const aiStartMs = performance.now();
-    const geminiResponse = await fetch(GEMINI_INTERACTIONS_ENDPOINT, {
+    const geminiResponse = await fetch(endpoint, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-        'Api-Revision': GEMINI_API_REVISION,
-      },
+      headers: requestHeaders,
       body: JSON.stringify({
         model,
         store: false,

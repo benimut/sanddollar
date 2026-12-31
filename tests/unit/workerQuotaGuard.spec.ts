@@ -13,6 +13,8 @@ import {
 interface TestQuotaWorkerEnv {
   ASSETS: { fetch: (request: Request) => Promise<Response> };
   GEMINI_API_KEY?: string;
+  GEMINI_API_BASE_URL?: string;
+  CF_AIG_TOKEN?: string;
   MARKET_KV?: KVNamespaceLike;
   DAILY_PARSE_INVOICE_LIMIT?: string;
 }
@@ -242,6 +244,69 @@ describe('POST /api/parse-invoice 每日呼叫上限保護 (workerQuotaGuard.spe
     };
     expect(body.meta?.model).toBe('gemini-helium');
     expect(body.meta?.thinkingLevel).toBe('minimal');
+  });
+
+  it('設定 GEMINI_API_BASE_URL 與 CF_AIG_TOKEN 時，應轉發至 AI Gateway 端點並附帶 cf-aig-authorization 標頭', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => createMockGeminiSuccessResponse());
+
+    const env: TestQuotaWorkerEnv = {
+      ASSETS: createStubAssets(),
+      GEMINI_API_KEY: 'test-gemini-key',
+      GEMINI_API_BASE_URL:
+        'https://gateway.ai.cloudflare.com/v1/acc123/gw-sanddollar/google-ai-studio',
+      CF_AIG_TOKEN: 'aig-secret',
+    };
+
+    const res = await invokeWorker(createValidParseInvoiceRequest(), env);
+    expect(res.status).toBe(200);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    const [targetUrl, fetchInit] = fetchSpy.mock.calls[0];
+    expect(targetUrl).toBe(
+      'https://gateway.ai.cloudflare.com/v1/acc123/gw-sanddollar/google-ai-studio/v1beta/interactions'
+    );
+    const headers = fetchInit?.headers as Record<string, string>;
+    expect(headers['x-goog-api-key']).toBe('test-gemini-key');
+    expect(headers['cf-aig-authorization']).toBe('Bearer aig-secret');
+  });
+
+  it('GET /api/auth?check=1&trace=1 應解析 cloudflare.com/cdn-cgi/trace 的 colo 與 loc 並回傳 aiGatewayEnabled', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response('fl=29f123\nh=www.cloudflare.com\ncolo=NRT\nloc=JP\n', {
+        status: 200,
+        headers: { 'Content-Type': 'text/plain' },
+      })
+    );
+
+    const env: TestQuotaWorkerEnv = {
+      ASSETS: createStubAssets(),
+      GEMINI_API_BASE_URL:
+        'https://gateway.ai.cloudflare.com/v1/acc123/gw-sanddollar/google-ai-studio',
+    };
+
+    const request = new Request('http://localhost:8788/api/auth?check=1&trace=1', {
+      method: 'GET',
+    });
+
+    const res = await invokeWorker(request, env);
+    expect(res.status).toBe(200);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(String(fetchSpy.mock.calls[0][0])).toBe('https://www.cloudflare.com/cdn-cgi/trace');
+
+    const body = (await res.json()) as {
+      authenticated?: boolean;
+      aiGatewayEnabled?: boolean;
+      colo?: string;
+      loc?: string;
+    };
+    expect(body).toEqual({
+      authenticated: true,
+      aiGatewayEnabled: true,
+      colo: 'NRT',
+      loc: 'JP',
+    });
   });
 });
 

@@ -14,6 +14,8 @@ export interface Env {
   ENFORCE_ACCESS_JWT?: string;
   /** 透過 Cloudflare Worker Secret 注入之 Gemini API 金鑰 */
   GEMINI_API_KEY?: string;
+  GEMINI_API_BASE_URL?: string;
+  CF_AIG_TOKEN?: string;
   DAILY_PARSE_INVOICE_LIMIT?: string;
   /** 透過 Cloudflare Worker Secret 注入之 GitHub Fine-grained PAT（僅需 Issues 讀寫權限） */
   GITHUB_TOKEN?: string;

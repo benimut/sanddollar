@@ -534,14 +534,19 @@ async function handleCheckWorkerPlacement() {
 
   isCheckingPlacement.value = true;
   try {
-    const response = await fetch('/api/auth?check=1', {
+    const response = await fetch('/api/auth?check=1&trace=1', {
       method: 'GET',
       credentials: 'same-origin',
       redirect: 'manual',
       cache: 'no-store',
     });
 
-    const classified = await classifyCloudflareJsonResponse(response);
+    const classified = await classifyCloudflareJsonResponse<{
+      authenticated?: boolean;
+      colo?: string;
+      loc?: string;
+      aiGatewayEnabled?: boolean;
+    }>(response);
     if (classified.kind === 'auth_required') {
       workerPlacementMessage.value =
         '尚未完成 Cloudflare 認證，請先於發票掃描頁完成認證後再檢測。';
@@ -553,18 +558,21 @@ async function handleCheckWorkerPlacement() {
       return;
     }
 
-    const placement = response.headers?.get?.('cf-placement')?.trim() || '';
-    if (placement) {
-      const isHkg = /hkg/i.test(placement);
-      workerPlacementWarning.value = isHkg;
-      workerPlacementMessage.value = isHkg
-        ? `目前執行機房：${placement}（香港機房可能遭 Gemini API 封鎖）`
-        : `目前執行機房：${placement}`;
-    } else {
-      workerPlacementWarning.value = false;
-      workerPlacementMessage.value =
-        '已連線，未回傳 cf-placement 標頭（本機開發或未啟用 Placement）';
-    }
+    const colo = classified.data.colo?.trim() || '';
+    const loc = classified.data.loc?.trim() || '';
+    const aiGatewayEnabled = Boolean(classified.data.aiGatewayEnabled);
+    const placementHeader = response.headers?.get?.('cf-placement')?.trim() || '';
+
+    const locationText = colo
+      ? `${loc ? `${colo}（${loc}）` : colo}${placementHeader ? ` [${placementHeader}]` : ''}`
+      : placementHeader || '未知';
+    const gatewayText = aiGatewayEnabled ? 'AI Gateway：已啟用' : 'AI Gateway：未啟用';
+    const isHkg = /hkg/i.test(colo) || /hkg/i.test(placementHeader);
+
+    workerPlacementWarning.value = !aiGatewayEnabled && isHkg;
+    workerPlacementMessage.value = `目前執行機房：${locationText} ｜ ${gatewayText}${
+      workerPlacementWarning.value ? '（香港機房可能遭 Gemini API 封鎖）' : ''
+    }`;
   } catch {
     workerPlacementMessage.value = isBrowserOffline()
       ? '目前處於離線狀態，無法檢測執行機房。'

@@ -47,6 +47,64 @@ function resolveSafeInternalRedirectUrl(rawReturnTo: string | null, origin: stri
   }
 }
 
+function isValidHttpsUrl(raw?: string): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+async function detectWorkerEgressTrace(request: Request): Promise<{ colo?: string; loc?: string }> {
+  const cf = (request as Request & { cf?: { colo?: string; country?: string } }).cf;
+  const fallbackColo = typeof cf?.colo === 'string' ? cf.colo.trim() : '';
+  const fallbackLoc = typeof cf?.country === 'string' ? cf.country.trim() : '';
+
+  try {
+    const signal =
+      typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(1500)
+        : undefined;
+    const response = await fetch(
+      'https://www.cloudflare.com/cdn-cgi/trace',
+      signal ? { signal } : undefined
+    );
+    if (response.ok) {
+      const text = await response.text();
+      let colo = '';
+      let loc = '';
+      for (const line of text.split(/\r?\n/)) {
+        if (line.startsWith('colo=')) {
+          colo = line.slice(5).trim();
+        } else if (line.startsWith('loc=')) {
+          loc = line.slice(4).trim();
+        }
+      }
+      if (colo) {
+        const resolvedLoc = loc || fallbackLoc;
+        return {
+          colo,
+          ...(resolvedLoc ? { loc: resolvedLoc } : {}),
+        };
+      }
+    }
+  } catch {
+    return {
+      ...(fallbackColo ? { colo: fallbackColo } : {}),
+      ...(fallbackLoc ? { loc: fallbackLoc } : {}),
+    };
+  }
+
+  return {
+    ...(fallbackColo ? { colo: fallbackColo } : {}),
+    ...(fallbackLoc ? { loc: fallbackLoc } : {}),
+  };
+}
+
 /**
  * 處理 AI 認證檢查、動態登出與登入導回端點 (GET /api/auth)
  * 由於位於受 Cloudflare Access 保護之 /api/* 路徑下：
@@ -54,13 +112,26 @@ function resolveSafeInternalRedirectUrl(rawReturnTo: string | null, origin: stri
  * - ?logout=1：僅依受信任環境變數 `CF_ACCESS_TEAM_DOMAIN` 清除本站 Cookie，302 導向全域登出後返回站內。
  * - 一般瀏覽器導向：完成 Cloudflare Access 驗證後安全導回站內頁面（預設首頁 /）。
  */
-function handleAuthEndpoint(request: Request, url: URL, env: Env): Response {
+async function handleAuthEndpoint(request: Request, url: URL, env: Env): Promise<Response> {
   if (request.method !== 'GET') {
     return jsonResponse({ error: '僅支援 GET 請求' }, 405);
   }
 
   if (url.searchParams.get('check') === '1') {
-    return jsonResponse({ authenticated: true }, 200);
+    const aiGatewayEnabled = isValidHttpsUrl(env.GEMINI_API_BASE_URL);
+    if (url.searchParams.get('trace') === '1') {
+      const trace = await detectWorkerEgressTrace(request);
+      return jsonResponse(
+        {
+          authenticated: true,
+          aiGatewayEnabled,
+          ...(trace.colo ? { colo: trace.colo } : {}),
+          ...(trace.loc ? { loc: trace.loc } : {}),
+        },
+        200
+      );
+    }
+    return jsonResponse({ authenticated: true, aiGatewayEnabled }, 200);
   }
 
   const redirectTarget = resolveSafeInternalRedirectUrl(url.searchParams.get('returnTo'), url.origin);

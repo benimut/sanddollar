@@ -98,6 +98,7 @@ interface PaperParseMetrics {
 
 const paperParseMetrics = ref<PaperParseMetrics | null>(null);
 const workerPlacement = ref('');
+const aiGatewayEnabled = ref(false);
 
 function isHongKongPlacement(placement: string): boolean {
   return /hkg/i.test(placement);
@@ -942,16 +943,23 @@ async function checkAiAuth(): Promise<boolean> {
   isAuthExpired.value = false;
 
   try {
-    const response = await fetch('/api/auth?check=1', {
+    const response = await fetch('/api/auth?check=1&trace=1', {
       method: 'GET',
       credentials: 'same-origin',
       redirect: 'manual',
       cache: 'no-store',
     });
 
-    const classified = await classifyCloudflareJsonResponse(response);
+    const classified = await classifyCloudflareJsonResponse<{
+      authenticated?: boolean;
+      colo?: string;
+      loc?: string;
+      aiGatewayEnabled?: boolean;
+    }>(response);
     if (classified.kind === 'ok') {
-      const placement = response.headers?.get?.('cf-placement')?.trim() || '';
+      aiGatewayEnabled.value = Boolean(classified.data.aiGatewayEnabled);
+      const placement =
+        classified.data.colo?.trim() || response.headers?.get?.('cf-placement')?.trim() || '';
       if (placement) {
         workerPlacement.value = placement;
       }
@@ -1521,13 +1529,21 @@ onUnmounted(async () => {
           data-testid="scanner-worker-placement"
           class="text-[11px] font-medium px-2.5 py-1.5 rounded-lg border"
           :class="
-            isHongKongPlacement(workerPlacement)
+            !aiGatewayEnabled && isHongKongPlacement(workerPlacement)
               ? 'text-amber-800 bg-amber-50 border-amber-200'
-              : 'text-slate-600 bg-slate-50 border-slate-200'
+              : aiGatewayEnabled
+                ? 'text-teal-700 bg-teal-50 border-teal-200'
+                : 'text-slate-600 bg-slate-50 border-slate-200'
           "
         >
           Worker 執行機房：{{ workerPlacement
-          }}{{ isHongKongPlacement(workerPlacement) ? '（香港機房可能遭 Gemini 封鎖）' : '' }}
+          }}{{
+            aiGatewayEnabled
+              ? '（已啟用 AI Gateway）'
+              : isHongKongPlacement(workerPlacement)
+                ? '（香港機房可能遭 Gemini 封鎖）'
+                : ''
+          }}
         </div>
 
         <!-- 正矩形框選裁切步驟（自動定位初框＋QR 錨點提示） -->

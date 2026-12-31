@@ -1260,15 +1260,23 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
       }
     });
 
-    it('點擊「檢測執行機房」時呼叫 /api/auth?check=1 並顯示回傳的 cf-placement 機房資訊', async () => {
+    it('點擊「檢測執行機房」時呼叫 /api/auth?check=1&trace=1 並顯示機房與 AI Gateway 狀態', async () => {
       const fetchMock = vi.fn().mockResolvedValueOnce(
-        new Response(JSON.stringify({ authenticated: true }), {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/json',
-            'cf-placement': 'remote-NRT',
-          },
-        })
+        new Response(
+          JSON.stringify({
+            authenticated: true,
+            colo: 'NRT',
+            loc: 'JP',
+            aiGatewayEnabled: true,
+          }),
+          {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              'cf-placement': 'remote-NRT',
+            },
+          }
+        )
       );
       vi.stubGlobal('fetch', fetchMock);
 
@@ -1286,10 +1294,12 @@ describe('Sand Dollar 設定頁面與導覽整合單元測試 (settings_view.spe
         await flushAsync(40);
 
         expect(fetchMock).toHaveBeenCalledTimes(1);
-        expect(String(fetchMock.mock.calls[0][0])).toContain('/api/auth?check=1');
+        expect(String(fetchMock.mock.calls[0][0])).toContain('/api/auth?check=1&trace=1');
         const statusEl = mounted.container.querySelector('[data-testid="worker-placement-status"]');
         expect(statusEl).not.toBeNull();
+        expect(statusEl?.textContent).toContain('NRT（JP）');
         expect(statusEl?.textContent).toContain('remote-NRT');
+        expect(statusEl?.textContent).toContain('AI Gateway：已啟用');
       } finally {
         vi.unstubAllGlobals();
       }
